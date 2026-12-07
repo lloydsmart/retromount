@@ -166,17 +166,20 @@ uses one sibling name. A collision left by the naming policy fails preparation.
 Nested ZIP members contribute their leaf name to file naming. The grouped
 layout allocates parent directories separately.
 
-The v1 compiler includes the emitting rule index and semantic content ID in
-single-output and playlist IDs. A self-contained multi-disc CHD or CUE/BIN
-rule gives each disc set an ID built from a distinct disc prefix, its sorted
-position and its owning playlist ID. Each playlist references only the sets
-from that rule, even when another rule emits the same game elsewhere.
+The v1 compiler numbers the normalized input occurrences in the order supplied
+to a single plan. Each single output or playlist is identified by its input
+position and emitting rule index. Two entries can share a semantic content ID
+and a backing source and still produce independent outputs. These IDs are local
+to the plan and can change when inputs or rules are reordered.
 
-Separate legacy `MultiDiscGames` disc and playlist rules share targets by game
-ID and sorted part position. Repeated display numbers can refer to different
-parts. If two legacy disc rules emit the same target, preparation rejects the
-duplicate ID. A missing target also fails preparation. Encoders receive paths
-relative to the referring primary's parent directory.
+A self-contained multi-disc CHD or CUE/BIN rule identifies each disc set by
+its owning playlist ID and sorted part position. Separate legacy
+`MultiDiscGames` disc and playlist rules share targets by input position and
+sorted part position. Distinct ID prefixes separate rule outputs, owned discs
+and legacy targets. Repeated display numbers can refer to different parts.
+If two legacy disc rules emit the same target for one input, preparation
+rejects the duplicate ID. A missing target also fails preparation. Encoders
+receive paths relative to the referring primary's parent directory.
 
 A set encoder returns its entire directory in one call. All member names must
 be legal and unique, and exactly one must match the reserved primary. Inline

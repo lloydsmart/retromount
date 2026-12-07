@@ -258,6 +258,43 @@ mod flat_parity_tests {
     }
 
     #[test]
+    fn legacy_playlists_bind_discs_within_each_input_occurrence() {
+        let mut game = multi_disc_game("shared");
+        let NormalizedContent::Game(content) = &mut game else {
+            unreachable!()
+        };
+        let directory = tempfile::tempdir().unwrap();
+        for part in &mut content.parts {
+            let GamePart::Disc(disc) = part else {
+                unreachable!()
+            };
+            let path = directory.path().join(format!("disc{}", disc.disc_number));
+            std::fs::write(&path, [disc.disc_number as u8]).unwrap();
+            disc.source = SourceRef::new(path.to_str().unwrap());
+        }
+        // Both occurrences share every semantic field and source. The naming policy
+        // allocates distinct leaves for the second copy in this flat presentation.
+        let plan = compile_presentation_spec(
+            &flat_spec_for_multi_disc(),
+            &[game.clone(), game],
+            &suffix_conflict_policy(),
+        );
+        let root = retromount::output::materialize::materialize_plan(&plan).unwrap();
+        for suffix in ["", " (1)"] {
+            let list = root
+                .find_file(&format!("Final Fantasy VII.m3u{suffix}"))
+                .unwrap();
+            let expected = format!(
+                "Final Fantasy VII (Disc 1).cue{suffix}\nFinal Fantasy VII (Disc 2).cue{suffix}\n"
+            );
+            assert_eq!(
+                list.backing,
+                retromount::core::vfs::FileBacking::Inline(expected.into_bytes())
+            );
+        }
+    }
+
+    #[test]
     fn equal_disc_numbers_reference_each_allocated_file_in_order() {
         let mut game = multi_disc_game("same-disc-number");
         let NormalizedContent::Game(ref mut content) = game else {
@@ -321,8 +358,10 @@ mod flat_parity_tests {
             ],
         );
 
-        let PlanEntry::File(playlist) = &compiled_plan.entries[2] else {
-            panic!("expected playlist file");
+        let [PlanEntry::File(first), PlanEntry::File(second), PlanEntry::File(playlist)] =
+            compiled_plan.entries.as_slice()
+        else {
+            panic!("expected two discs and a playlist");
         };
         let retromount::output::plan::PlannedArtifactKind::Generated(
             retromount::output::plan::GeneratedArtifact::Playlist(playlist),
@@ -330,12 +369,12 @@ mod flat_parity_tests {
         else {
             panic!("expected generated playlist artifact");
         };
-        let references: Vec<&str> = playlist
+        let references: Vec<_> = playlist
             .entries
             .iter()
-            .map(|entry| entry.artifact_id.0.as_str())
+            .map(|entry| &entry.artifact_id)
             .collect();
-        assert_eq!(references, ["game:ff7:disc:1", "game:ff7:disc:2"]);
+        assert_eq!(references, [&first.artifact.id, &second.artifact.id]);
     }
 
     #[test]
@@ -348,7 +387,11 @@ mod flat_parity_tests {
         let err = retromount::output::materialize::materialize_plan(&plan).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("duplicate artifact ID"), "{err}");
-        assert!(err.to_string().contains("game:ambiguous:disc:1"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("copy/Final Fantasy VII (Disc 1).cue"),
+            "{err}"
+        );
     }
 
     #[test]

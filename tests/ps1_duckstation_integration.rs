@@ -398,9 +398,13 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
     let mut other = game.clone();
     other.id = ContentId::new(format!("{}:disc:1", game.id));
     other.title = "Other Game".into();
+    // One source can also yield two games with exactly the same semantic ID.
+    let mut shared_id = game.clone();
+    shared_id.title = "Another Game".into();
     let content = [
         NormalizedContent::Game(game.clone()),
         NormalizedContent::Game(other),
+        NormalizedContent::Game(shared_id),
     ];
     let rule = components
         .presentation
@@ -461,7 +465,7 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
             }
         }
     }
-    assert_eq!(ids.len(), 12); // Two rules × two games × (two discs + one playlist).
+    assert_eq!(ids.len(), 18); // Two rules × three games × (two discs + one playlist).
 }
 
 #[test]

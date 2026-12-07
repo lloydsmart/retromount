@@ -25,88 +25,56 @@ pub fn compile_presentation_spec(
     content: &[NormalizedContent],
     policy: &PolicySet,
 ) -> PresentationPlan {
-    match &spec.layout {
-        LayoutSpec::Flat => compile_flat(spec, content, policy),
-        LayoutSpec::GroupedByPlatformAndGame => {
-            compile_grouped_by_platform_and_game(spec, content, policy)
-        }
-        LayoutSpec::LiteralRoot(name) => {
-            let flat = compile_flat(spec, content, policy);
-            PresentationPlan::new(vec![PlanEntry::Directory(PlanDirectory::new(
-                name.clone(),
-                flat.entries,
-            ))])
-        }
-    }
-}
-
-fn compile_flat(
-    spec: &PresentationSpec,
-    content: &[NormalizedContent],
-    policy: &PolicySet,
-) -> PresentationPlan {
     let mut root = PlanDirectory::new("", Vec::new());
-
-    for item in content {
+    for (input_index, item) in content.iter().enumerate() {
+        let parent = match &spec.layout {
+            LayoutSpec::GroupedByPlatformAndGame => grouped_parent(&mut root, item, policy),
+            LayoutSpec::Flat | LayoutSpec::LiteralRoot(_) => &mut root,
+        };
         for (rule_index, rule) in spec.files.iter().enumerate() {
-            let directory = ensure_directory(&mut root, &rule.directory, policy);
+            let directory = ensure_directory(parent, &rule.directory, policy);
             let mut names = child_names(directory);
-
-            directory
-                .entries
-                .extend(try_compile_rule(rule_index, rule, item, policy, &mut names));
+            directory.entries.extend(try_compile_rule(
+                input_index,
+                rule_index,
+                rule,
+                item,
+                policy,
+                &mut names,
+            ));
         }
     }
 
+    if let LayoutSpec::LiteralRoot(name) = &spec.layout {
+        return PresentationPlan::new(vec![PlanEntry::Directory(PlanDirectory::new(
+            name.clone(),
+            root.entries,
+        ))]);
+    }
     PresentationPlan::new(root.entries)
 }
 
-fn compile_grouped_by_platform_and_game(
-    spec: &PresentationSpec,
-    content: &[NormalizedContent],
+fn grouped_parent<'a>(
+    root: &'a mut PlanDirectory,
+    item: &NormalizedContent,
     policy: &PolicySet,
-) -> PresentationPlan {
-    let mut root = PlanDirectory::new("", Vec::new());
-
-    for item in content {
-        match item {
-            NormalizedContent::Game(game) => {
-                let platform_name =
-                    policy.format_name(&policy.naming().platform_name(&game.platform));
-                let game_dir_name = policy.format_name(&policy.naming().game_name(game));
-
-                let platform_dir = ensure_directory(&mut root, &[platform_name], policy);
-                let game_dir =
-                    ensure_distinct_child_directory(platform_dir, &game_dir_name, policy);
-                for (rule_index, rule) in spec.files.iter().enumerate() {
-                    let directory = ensure_directory(game_dir, &rule.directory, policy);
-                    let mut names = child_names(directory);
-
-                    directory
-                        .entries
-                        .extend(try_compile_rule(rule_index, rule, item, policy, &mut names));
-                }
-            }
-            NormalizedContent::Bytes(_) | NormalizedContent::Text(_) => {
-                let (parents, _) = split_parent_dirs(&item.id().to_string());
-                let content_directory = ensure_directory(&mut root, &parents, policy);
-
-                for (rule_index, rule) in spec.files.iter().enumerate() {
-                    let directory = ensure_directory(content_directory, &rule.directory, policy);
-                    let mut names = child_names(directory);
-
-                    directory
-                        .entries
-                        .extend(try_compile_rule(rule_index, rule, item, policy, &mut names));
-                }
-            }
+) -> &'a mut PlanDirectory {
+    match item {
+        NormalizedContent::Game(game) => {
+            let platform_name = policy.format_name(&policy.naming().platform_name(&game.platform));
+            let game_dir_name = policy.format_name(&policy.naming().game_name(game));
+            let platform_dir = ensure_directory(root, &[platform_name], policy);
+            ensure_distinct_child_directory(platform_dir, &game_dir_name, policy)
+        }
+        NormalizedContent::Bytes(_) | NormalizedContent::Text(_) => {
+            let (parents, _) = split_parent_dirs(&item.id().to_string());
+            ensure_directory(root, &parents, policy)
         }
     }
-
-    PresentationPlan::new(root.entries)
 }
 
 fn try_compile_rule(
+    input_index: usize,
     rule_index: usize,
     rule: &FileRuleSpec,
     item: &NormalizedContent,
@@ -116,9 +84,16 @@ fn try_compile_rule(
     if !matches_source_format_filters(rule, item) {
         return Vec::new();
     }
-    let artifact_id = ArtifactId::new(format!("rule:{rule_index}:{}", item.id()));
+    let artifact_id = ArtifactId::new(format!("rule:{rule_index}:input:{input_index}"));
     if rule.select == SelectSpec::MultiDiscGames {
-        return try_compile_multi_disc_rule(rule, item, policy, root_names, artifact_id);
+        return try_compile_multi_disc_rule(
+            rule,
+            item,
+            policy,
+            root_names,
+            artifact_id,
+            input_index,
+        );
     }
     if matches!(rule.select, SelectSpec::MultiDiscGamesByPlatform { .. }) {
         if rule.artifact.format == Some(Format::Chd) && rule.source_formats.contains(&Format::Chd) {
@@ -252,20 +227,26 @@ fn source_format(source: &SourceRef) -> Option<Format> {
     }
 }
 
-// A self-contained rule owns its discs. Separate legacy rules can identify
-// a disc only by the game and its position in the same stable sorted sequence.
+// Legacy disc and playlist rules bind across rules within one input occurrence.
+enum DiscScope<'a> {
+    Playlist(&'a ArtifactId),
+    LegacyInput(usize),
+}
+
 fn planned_discs<'a>(
     game: &'a GameContent,
-    owning_playlist: Option<&'a ArtifactId>,
+    scope: DiscScope<'a>,
 ) -> impl Iterator<Item = (ArtifactId, &'a DiscPart)> {
     sorted_disc_parts(game)
         .into_iter()
         .enumerate()
         .map(move |(index, part)| {
             let position = index + 1;
-            let id = match owning_playlist {
-                Some(playlist) => format!("disc:{position}:{}", playlist.0),
-                None => format!("game:{}:disc:{position}", game.id),
+            let id = match scope {
+                DiscScope::Playlist(playlist) => format!("disc:{position}:{}", playlist.0),
+                DiscScope::LegacyInput(input_index) => {
+                    format!("legacy:{input_index}:disc:{position}")
+                }
             };
             (ArtifactId::new(id), part)
         })
@@ -298,7 +279,7 @@ fn try_compile_multi_disc_chd_game(
     let mut child_names = Vec::new();
     let mut references = Vec::new();
 
-    for (artifact_id, disc) in planned_discs(game, Some(&playlist_id)) {
+    for (artifact_id, disc) in planned_discs(game, DiscScope::Playlist(&playlist_id)) {
         let part_name = policy
             .naming()
             .part_name(game, &GamePart::Disc(disc.clone()));
@@ -368,7 +349,7 @@ fn try_compile_multi_disc_cue_bin_game(
     let mut entries = Vec::with_capacity(game.parts.len() + 1);
     let mut child_names = Vec::new();
     let mut references = Vec::new();
-    for (artifact_id, disc) in planned_discs(game, Some(&playlist_id)) {
+    for (artifact_id, disc) in planned_discs(game, DiscScope::Playlist(&playlist_id)) {
         let Some(cd_disc) = &disc.cd_disc else {
             return Vec::new();
         };
@@ -419,6 +400,7 @@ fn try_compile_multi_disc_rule(
     policy: &PolicySet,
     names: &mut Vec<String>,
     playlist_id: ArtifactId,
+    input_index: usize,
 ) -> Vec<PlanEntry> {
     let NormalizedContent::Game(game) = item else {
         return Vec::new();
@@ -429,7 +411,7 @@ fn try_compile_multi_disc_rule(
     }
 
     match rule.artifact.content_type {
-        ContentType::Disc => planned_discs(game, None)
+        ContentType::Disc => planned_discs(game, DiscScope::LegacyInput(input_index))
             .filter_map(|(artifact_id, disc)| {
                 let proposed_name = match &rule.naming {
                     NamingSpec::PartName => policy
@@ -467,7 +449,7 @@ fn try_compile_multi_disc_rule(
             let allocated_name = policy.resolve_name_conflict(&proposed_name, names);
             names.push(allocated_name.clone());
 
-            let references = planned_discs(game, None)
+            let references = planned_discs(game, DiscScope::LegacyInput(input_index))
                 .map(|(id, _)| ArtifactReference::new(id))
                 .collect();
 
