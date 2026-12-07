@@ -1,28 +1,42 @@
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
     mount, Config, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
-    KernelConfig, LockOwner, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEntry,
-    ReplyOpen, Request,
+    KernelConfig, LockOwner, OpenAccMode, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory,
+    ReplyEmpty, ReplyEntry, ReplyOpen, Request,
 };
 
-use crate::core::vfs_reader::open_vfs_file;
+use crate::core::{reader::Reader, vfs_reader::open_vfs_file};
 use crate::error::RetromountError;
 use crate::mount::adapter::FilesystemAdapter;
 use crate::mount::session::{MountNode, MountNodeKind, MountSession};
 
 const TTL: Duration = Duration::from_secs(1);
 
+type OpenReader = Arc<Mutex<Box<dyn Reader>>>;
+
+#[derive(Default)]
+struct OpenFiles {
+    last_handle: u64,
+    readers: HashMap<(u64, FileHandle), OpenReader>,
+}
+
 pub struct RetromountFuseFs {
     session: MountSession,
+    open_files: Mutex<OpenFiles>,
 }
 
 impl RetromountFuseFs {
     pub fn new(session: MountSession) -> Self {
-        Self { session }
+        Self {
+            session,
+            open_files: Mutex::default(),
+        }
     }
 
     pub fn config() -> Config {
@@ -68,17 +82,55 @@ impl RetromountFuseFs {
         }
     }
 
-    fn read_file_range(&self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, fuser::Errno> {
-        let Some(file) = self.session.file(ino) else {
+    fn open_file(&self, ino: u64, flags: OpenFlags) -> Result<FileHandle, fuser::Errno> {
+        let node = self.session.get(ino).ok_or(fuser::Errno::ENOENT)?;
+        let MountNodeKind::File { file } = &node.kind else {
             return Err(fuser::Errno::EISDIR);
         };
-
-        let window = u64::from(size).min(file.size.saturating_sub(offset)) as usize;
-        if window == 0 {
-            return Ok(Vec::new());
+        if flags.acc_mode() != OpenAccMode::O_RDONLY {
+            return Err(fuser::Errno::EROFS);
         }
+        let reader = open_vfs_file(file).map_err(|_| fuser::Errno::EIO)?;
+        let mut files = self.open_files.lock().map_err(|_| fuser::Errno::EIO)?;
+        files.last_handle = files
+            .last_handle
+            .checked_add(1)
+            .ok_or(fuser::Errno::EMFILE)?;
+        let fh = FileHandle(files.last_handle);
+        files
+            .readers
+            .insert((ino, fh), Arc::new(Mutex::new(reader)));
+        Ok(fh)
+    }
 
-        let mut reader = open_vfs_file(file).map_err(|_| fuser::Errno::EIO)?;
+    fn release_file(&self, ino: u64, fh: FileHandle) -> Result<(), fuser::Errno> {
+        let reader = self
+            .open_files
+            .lock()
+            .map_err(|_| fuser::Errno::EIO)?
+            .readers
+            .remove(&(ino, fh));
+        reader.map(drop).ok_or(fuser::Errno::EBADF)
+    }
+
+    fn read_file_range(
+        &self,
+        ino: u64,
+        fh: FileHandle,
+        offset: u64,
+        size: u32,
+    ) -> Result<Vec<u8>, fuser::Errno> {
+        // Release can retire the handle while this admitted read finishes.
+        let reader = self
+            .open_files
+            .lock()
+            .map_err(|_| fuser::Errno::EIO)?
+            .readers
+            .get(&(ino, fh))
+            .cloned()
+            .ok_or(fuser::Errno::EBADF)?;
+        let mut reader = reader.lock().map_err(|_| fuser::Errno::EIO)?;
+        let window = u64::from(size).min(reader.len().saturating_sub(offset)) as usize;
         let mut buf = vec![0; window];
         let mut filled = 0;
         while filled < window {
@@ -131,33 +183,47 @@ impl Filesystem for RetromountFuseFs {
         &self,
         _req: &Request,
         ino: INodeNo,
-        _flags: OpenFlags,
+        flags: OpenFlags,
         _kill_suid_gid: bool,
         reply: ReplyOpen,
     ) {
-        if self.session.file(ino.0).is_none() {
-            reply.error(fuser::Errno::EISDIR);
-            return;
+        match self.open_file(ino.0, flags) {
+            Ok(fh) => reply.opened(fh, FopenFlags::empty()),
+            Err(err) => reply.error(err),
         }
-
-        reply.opened(FileHandle(ino.0), FopenFlags::empty());
     }
 
     fn read(
         &self,
         _req: &Request,
         ino: INodeNo,
-        _fh: FileHandle,
+        fh: FileHandle,
         offset: u64,
         size: u32,
         _flags: OpenFlags,
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        match self.read_file_range(ino.0, offset, size) {
+        match self.read_file_range(ino.0, fh, offset, size) {
             Ok(data) => reply.data(&data),
             Err(err) => reply.error(err),
         };
+    }
+
+    fn release(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        _flush: bool,
+        reply: ReplyEmpty,
+    ) {
+        match self.release_file(ino.0, fh) {
+            Ok(()) => reply.ok(),
+            Err(err) => reply.error(err),
+        }
     }
 
     fn readdir(
@@ -215,7 +281,195 @@ impl Filesystem for RetromountFuseFs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::reader_handle::ReaderHandle;
     use crate::core::vfs::{VfsDirectory, VfsFile, VfsNode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    const READ_ONLY: OpenFlags = OpenFlags(libc::O_RDONLY);
+
+    const FIXTURE: &[u8] = b"abcdefgh";
+
+    #[derive(Default)]
+    struct ReaderCounts {
+        opened: AtomicUsize,
+        reads_at_drop: Mutex<Vec<usize>>,
+    }
+
+    struct CountingReader {
+        counts: Arc<ReaderCounts>,
+        reads: usize,
+        pause: Option<PauseRead>,
+    }
+
+    struct PauseRead {
+        started: mpsc::Sender<()>,
+        resume: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Reader for CountingReader {
+        fn len(&self) -> u64 {
+            FIXTURE.len() as u64
+        }
+
+        fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            if let Some(pause) = self.pause.take() {
+                pause.started.send(()).unwrap();
+                pause
+                    .resume
+                    .into_inner()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            let data = &FIXTURE[offset as usize..];
+            let n = data.len().min(buf.len());
+            buf[..n].copy_from_slice(&data[..n]);
+            Ok(n)
+        }
+    }
+
+    impl Drop for CountingReader {
+        fn drop(&mut self) {
+            self.counts.reads_at_drop.lock().unwrap().push(self.reads);
+        }
+    }
+
+    fn counting_fs(
+        size: u64,
+        pause_first: Option<PauseRead>,
+    ) -> (RetromountFuseFs, u64, Arc<ReaderCounts>) {
+        let counts = Arc::new(ReaderCounts::default());
+        let factory_counts = counts.clone();
+        let pause_first = Mutex::new(pause_first);
+        let handle = ReaderHandle::new("test:counting", move || {
+            factory_counts.opened.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(CountingReader {
+                counts: factory_counts.clone(),
+                reads: 0,
+                pause: pause_first.lock().unwrap().take(),
+            }))
+        });
+        let root = VfsDirectory::with_children(
+            "",
+            vec![
+                VfsNode::File(VfsFile::reader_backed("disc", size, handle)),
+                VfsNode::File(VfsFile::inline("other", vec![0])),
+            ],
+        );
+        let session = MountSession::from_root(&root);
+        let ino = session
+            .lookup_child(session.root_inode(), "disc")
+            .unwrap()
+            .inode;
+        (RetromountFuseFs::new(session), ino, counts)
+    }
+
+    #[test]
+    fn repeated_reads_retain_one_reader() {
+        let (fs, ino, counts) = counting_fs(FIXTURE.len() as u64, None);
+        let fh = fs.open_file(ino, READ_ONLY).unwrap();
+        for (offset, size) in [(4, 3), (1, 5), (4, 3)] {
+            assert_eq!(
+                fs.read_file_range(ino, fh, offset, size).unwrap(),
+                &FIXTURE[offset as usize..offset as usize + size as usize]
+            );
+        }
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 1);
+        assert!(counts.reads_at_drop.lock().unwrap().is_empty());
+        fs.release_file(ino, fh).unwrap();
+        assert_eq!(*counts.reads_at_drop.lock().unwrap(), [3]);
+    }
+
+    #[test]
+    fn two_opens_have_independent_state_and_lifetimes() {
+        let (fs, ino, counts) = counting_fs(FIXTURE.len() as u64, None);
+        let first = fs.open_file(ino, READ_ONLY).unwrap();
+        let second = fs.open_file(ino, READ_ONLY).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 2);
+        assert_eq!(fs.read_file_range(ino, first, 4, 3).unwrap(), b"efg");
+        assert_eq!(fs.read_file_range(ino, second, 2, 5).unwrap(), b"cdefg");
+
+        let other = fs
+            .session
+            .lookup_child(fs.session.root_inode(), "other")
+            .unwrap()
+            .inode;
+        for (wrong_ino, wrong_fh) in [(other, first), (ino, FileHandle(0))] {
+            assert_eq!(
+                fs.read_file_range(wrong_ino, wrong_fh, 0, 1),
+                Err(fuser::Errno::EBADF)
+            );
+            assert_eq!(
+                fs.release_file(wrong_ino, wrong_fh),
+                Err(fuser::Errno::EBADF)
+            );
+        }
+        fs.release_file(ino, first).unwrap();
+        assert_eq!(*counts.reads_at_drop.lock().unwrap(), [1]);
+        assert_eq!(
+            fs.read_file_range(ino, first, u64::MAX, 0),
+            Err(fuser::Errno::EBADF)
+        );
+        assert_eq!(fs.release_file(ino, first), Err(fuser::Errno::EBADF));
+        assert_eq!(fs.read_file_range(ino, second, 0, 3).unwrap(), b"abc");
+        drop(fs); // Session ended without a release for the second open.
+        assert_eq!(*counts.reads_at_drop.lock().unwrap(), [1, 2]);
+    }
+
+    #[test]
+    fn failed_opens_leave_no_handle_or_reader() {
+        let (fs, ino, counts) = counting_fs(FIXTURE.len() as u64 + 1, None);
+        assert_eq!(
+            fs.open_file(fs.session.root_inode(), READ_ONLY),
+            Err(fuser::Errno::EISDIR)
+        );
+        assert_eq!(fs.open_file(u64::MAX, READ_ONLY), Err(fuser::Errno::ENOENT));
+        for flags in [libc::O_RDWR, libc::O_WRONLY] {
+            assert_eq!(
+                fs.open_file(ino, OpenFlags(flags)),
+                Err(fuser::Errno::EROFS)
+            );
+        }
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 0);
+        assert_eq!(fs.open_file(ino, READ_ONLY), Err(fuser::Errno::EIO));
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 1);
+        assert_eq!(*counts.reads_at_drop.lock().unwrap(), [0]);
+        assert!(fs.open_files.lock().unwrap().readers.is_empty());
+    }
+
+    #[test]
+    fn an_in_flight_read_survives_release_and_allows_an_independent_open() {
+        let (started, entered) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let pause = PauseRead {
+            started,
+            resume: Mutex::new(paused),
+        };
+        let (fs, ino, counts) = counting_fs(FIXTURE.len() as u64, Some(pause));
+        let first = fs.open_file(ino, READ_ONLY).unwrap();
+        std::thread::scope(|scope| {
+            let read = scope.spawn(|| fs.read_file_range(ino, first, 4, 4));
+            entered.recv_timeout(Duration::from_secs(5)).unwrap();
+            fs.release_file(ino, first).unwrap();
+            assert!(counts.reads_at_drop.lock().unwrap().is_empty());
+            assert_eq!(
+                fs.read_file_range(ino, first, 0, 1),
+                Err(fuser::Errno::EBADF)
+            );
+            let second = fs.open_file(ino, READ_ONLY).unwrap();
+            assert_ne!(first, second);
+            assert_eq!(fs.read_file_range(ino, second, 2, 3).unwrap(), b"cde");
+            fs.release_file(ino, second).unwrap();
+            assert_eq!(*counts.reads_at_drop.lock().unwrap(), [1]);
+            resume.send(()).unwrap();
+            assert_eq!(read.join().unwrap().unwrap(), b"efgh");
+        });
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 2);
+        assert_eq!(*counts.reads_at_drop.lock().unwrap(), [1, 1]);
+    }
 
     fn inline_session() -> (MountSession, u64) {
         let root = VfsDirectory::with_children(
@@ -237,9 +491,6 @@ mod tests {
 
     #[test]
     fn read_file_range_fills_only_the_published_window() {
-        use crate::core::reader::Reader;
-        use crate::core::reader_handle::ReaderHandle;
-
         struct ChunkedReader;
         impl Reader for ChunkedReader {
             fn len(&self) -> u64 {
@@ -279,20 +530,25 @@ mod tests {
         };
         for name in ["inline", "source", "bounded"] {
             let ino = inode(name);
-            assert_eq!(fs.read_file_range(ino, 1, 8).unwrap(), b"bcde");
-            let tail = fs.read_file_range(ino, 4, 65536).unwrap();
+            let fh = fs.open_file(ino, READ_ONLY).unwrap();
+            assert_eq!(fs.read_file_range(ino, fh, 1, 8).unwrap(), b"bcde");
+            let tail = fs.read_file_range(ino, fh, 4, 65536).unwrap();
             assert_eq!(tail, b"e");
             assert_eq!(tail.capacity(), 1);
-            assert!(fs.read_file_range(ino, 1, 0).unwrap().is_empty());
+            assert!(fs.read_file_range(ino, fh, 1, 0).unwrap().is_empty());
             for offset in [5, 6, u64::MAX] {
                 assert!(fs
-                    .read_file_range(ino, offset, u32::MAX)
+                    .read_file_range(ino, fh, offset, u32::MAX)
                     .unwrap()
                     .is_empty());
             }
         }
         let truncated = inode("truncated");
-        assert_eq!(fs.read_file_range(truncated, 3, 5), Err(fuser::Errno::EIO));
+        let fh = fs.open_file(truncated, READ_ONLY).unwrap();
+        assert_eq!(
+            fs.read_file_range(truncated, fh, 3, 5),
+            Err(fuser::Errno::EIO)
+        );
     }
 
     #[test]
@@ -300,8 +556,9 @@ mod tests {
         let (session, ino) = inline_session();
         let fs = RetromountFuseFs::new(session);
 
+        let fh = fs.open_file(ino, READ_ONLY).unwrap();
         let data = fs
-            .read_file_range(ino, 0, 1024)
+            .read_file_range(ino, fh, 0, 1024)
             .expect("expected read to succeed");
 
         assert_eq!(data, b"disc1.cue\ndisc2.cue\n");
@@ -312,8 +569,9 @@ mod tests {
         let (session, ino) = inline_session();
         let fs = RetromountFuseFs::new(session);
 
+        let fh = fs.open_file(ino, READ_ONLY).unwrap();
         let data = fs
-            .read_file_range(ino, 5, 8)
+            .read_file_range(ino, fh, 5, 8)
             .expect("expected partial read to succeed");
 
         assert_eq!(data, b".cue\ndis");
@@ -324,8 +582,9 @@ mod tests {
         let (session, ino) = inline_session();
         let fs = RetromountFuseFs::new(session);
 
+        let fh = fs.open_file(ino, READ_ONLY).unwrap();
         let data = fs
-            .read_file_range(ino, 20, 16)
+            .read_file_range(ino, fh, 20, 16)
             .expect("expected eof read to succeed");
 
         assert!(data.is_empty());
@@ -333,10 +592,11 @@ mod tests {
 
     #[test]
     fn read_file_range_returns_error_for_directory_inode() {
-        let (session, _) = inline_session();
+        let (session, ino) = inline_session();
         let fs = RetromountFuseFs::new(session);
 
-        let result = fs.read_file_range(fs.session.root_inode(), 0, 16);
+        let fh = fs.open_file(ino, READ_ONLY).unwrap();
+        let result = fs.read_file_range(fs.session.root_inode(), fh, 0, 16);
 
         assert!(result.is_err(), "expected directory read to fail");
     }
