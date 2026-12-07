@@ -36,8 +36,23 @@ impl Reader for RangeReader {
 
         let available = usize::try_from(self.length - offset).unwrap_or(usize::MAX);
         let requested = buffer.len().min(available);
-        self.source
-            .read_at(self.offset + offset, &mut buffer[..requested])
+        // The constructor checked self.offset + self.length, and offset < self.length.
+        let count = self
+            .source
+            .read_at(self.offset + offset, &mut buffer[..requested])?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "source ended inside reader range",
+            ));
+        }
+        if count > requested {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source reported more bytes than requested",
+            ));
+        }
+        Ok(count)
     }
 
     fn len(&self) -> u64 {
@@ -49,6 +64,26 @@ impl Reader for RangeReader {
 mod tests {
     use super::*;
     use crate::readers::inline_reader::InlineReader;
+
+    #[test]
+    fn rejects_an_oversized_response_at_the_last_addressable_byte() {
+        struct InvalidReader;
+        impl Reader for InvalidReader {
+            fn len(&self) -> u64 {
+                u64::MAX
+            }
+
+            fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+                assert_eq!(offset, u64::MAX - 1);
+                assert_eq!(buf.len(), 1);
+                Ok(2)
+            }
+        }
+
+        let mut reader = RangeReader::new(Box::new(InvalidReader), u64::MAX - 3, 3).unwrap();
+        let err = reader.read_at(2, &mut [0; 4]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn exposes_only_the_selected_source_range() {

@@ -1,6 +1,9 @@
+use std::io;
+
 use crate::core::cd::CdDisc;
 use crate::core::content::LogicalDisc;
 use crate::core::source::SourceRef;
+use crate::core::source_resolver::resolve_source_ref;
 use crate::output::capabilities::CapabilityRequirements;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,9 +147,12 @@ pub struct SourceArtifact {
 }
 
 impl SourceArtifact {
-    pub fn single(source: SourceRef, size: u64) -> Self {
+    pub fn single(source: SourceRef, size: impl Into<Option<u64>>) -> Self {
         Self {
-            inputs: vec![SourceArtifactInput { source, size }],
+            inputs: vec![SourceArtifactInput {
+                source,
+                size: size.into(),
+            }],
         }
     }
 
@@ -162,7 +168,17 @@ impl SourceArtifact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceArtifactInput {
     pub source: SourceRef,
-    pub size: u64,
+    /// None uses the entire source. An explicit extent may be zero.
+    pub size: Option<u64>,
+}
+
+impl SourceArtifactInput {
+    pub fn resolved_size(&self) -> io::Result<u64> {
+        match self.size {
+            Some(size) => Ok(size),
+            None => Ok(resolve_source_ref(&self.source)?.size),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,11 +224,11 @@ mod tests {
         let artifact = SourceArtifact::multiple(vec![
             SourceArtifactInput {
                 source: SourceRef::new("file:/roms/disc1.bin"),
-                size: 1024,
+                size: Some(1024),
             },
             SourceArtifactInput {
                 source: SourceRef::new("file:/roms/disc2.bin"),
-                size: 2048,
+                size: Some(2048),
             },
         ]);
 

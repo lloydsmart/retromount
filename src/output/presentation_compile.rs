@@ -431,7 +431,7 @@ fn try_compile_multi_disc_rule(
                             ),
                             None => PlannedArtifactKind::SourceBacked(SourceArtifact::single(
                                 disc.source.clone(),
-                                0,
+                                None,
                             )),
                         },
                         build_requirements(&rule.artifact),
@@ -565,7 +565,7 @@ fn child_names(directory: &PlanDirectory) -> Vec<String> {
 
 struct SourceMatch {
     source: SourceRef,
-    size: u64,
+    size: Option<u64>,
     logical_disc: Option<crate::core::content::LogicalDisc>,
     cd_disc: Option<crate::core::cd::CdDisc>,
 }
@@ -574,7 +574,7 @@ fn match_game(item: &NormalizedContent) -> Option<SourceMatch> {
     match item {
         NormalizedContent::Game(game) => Some(SourceMatch {
             source: game.source.clone(),
-            size: 0,
+            size: None,
             logical_disc: None,
             cd_disc: None,
         }),
@@ -589,7 +589,7 @@ fn match_game_without_parts(item: &NormalizedContent) -> Option<SourceMatch> {
 
     game.parts.is_empty().then(|| SourceMatch {
         source: game.source.clone(),
-        size: 0,
+        size: None,
         logical_disc: None,
         cd_disc: None,
     })
@@ -607,7 +607,7 @@ fn match_single_disc_game(item: &NormalizedContent) -> Option<SourceMatch> {
     match &game.parts[0] {
         GamePart::Disc(disc) => Some(SourceMatch {
             source: disc.source.clone(),
-            size: 0,
+            size: None,
             logical_disc: disc.logical_disc.clone(),
             cd_disc: disc.cd_disc.clone(),
         }),
@@ -656,7 +656,7 @@ fn match_single_rom_game(item: &NormalizedContent) -> Option<SourceMatch> {
     match &game.parts[0] {
         GamePart::Rom(rom) => Some(SourceMatch {
             source: rom.source.clone(),
-            size: rom.size,
+            size: Some(rom.size),
             logical_disc: None,
             cd_disc: None,
         }),
@@ -668,7 +668,7 @@ fn match_bytes(item: &NormalizedContent) -> Option<SourceMatch> {
     match item {
         NormalizedContent::Bytes(bytes) => Some(SourceMatch {
             source: bytes.source.clone(),
-            size: bytes.size,
+            size: Some(bytes.size),
             logical_disc: None,
             cd_disc: None,
         }),
@@ -680,7 +680,7 @@ fn match_text(item: &NormalizedContent) -> Option<SourceMatch> {
     match item {
         NormalizedContent::Text(text) => Some(SourceMatch {
             source: text.source.clone(),
-            size: text.size,
+            size: Some(text.size),
             logical_disc: None,
             cd_disc: None,
         }),

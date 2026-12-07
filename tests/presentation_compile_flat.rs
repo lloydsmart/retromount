@@ -129,6 +129,43 @@ mod flat_parity_tests {
     }
 
     #[test]
+    fn materializes_disc_sources_with_their_published_extents() {
+        use retromount::core::vfs_resolver::open_file;
+        use retromount::output::materialize::materialize_plan;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut game = multi_disc_game("disc-extents");
+        let NormalizedContent::Game(ref mut content) = game else {
+            unreachable!()
+        };
+        for part in &mut content.parts {
+            let GamePart::Disc(disc) = part else {
+                unreachable!()
+            };
+            let path = dir.path().join(format!("disc{}", disc.disc_number));
+            let bytes = if disc.disc_number == 1 {
+                b"first".as_slice()
+            } else {
+                b""
+            };
+            std::fs::write(&path, bytes).unwrap();
+            disc.source = SourceRef::new(path.to_str().unwrap());
+        }
+        let plan = compile_presentation_spec(&flat_spec_for_multi_disc(), &[game], &test_policy());
+        let root = materialize_plan(&plan).unwrap();
+        for (number, contents) in [(1, b"first".as_slice()), (2, b"")] {
+            let name = format!("Final Fantasy VII (Disc {number}).cue");
+            let file = root.find_file(&name).unwrap();
+            assert_eq!(file.size, contents.len() as u64);
+            let mut reader = open_file(&root, &name).unwrap();
+            assert_eq!(reader.len(), file.size);
+            let mut buf = [0; 8];
+            let count = reader.read_at(0, &mut buf).unwrap();
+            assert_eq!(&buf[..count], contents);
+        }
+    }
+
+    #[test]
     fn single_disc_game_has_expected_flat_output() {
         let content = vec![NormalizedContent::Game(GameContent {
             id: ContentId::new("ps2:ico"),

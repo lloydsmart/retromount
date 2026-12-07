@@ -21,7 +21,7 @@ impl BasicEncoder {
         match artifact.inputs.as_slice() {
             [input] => Ok(MaterializedArtifact::SourceBacked {
                 source: input.source.clone(),
-                size: input.size,
+                size: input.resolved_size()?,
             }),
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -217,11 +217,11 @@ mod tests {
             PlannedArtifactKind::SourceBacked(SourceArtifact::multiple(vec![
                 SourceArtifactInput {
                     source: SourceRef::new("file:/roms/part1.bin"),
-                    size: 100,
+                    size: Some(100),
                 },
                 SourceArtifactInput {
                     source: SourceRef::new("file:/roms/part2.bin"),
-                    size: 200,
+                    size: Some(200),
                 },
             ])),
             CapabilityRequirements::new(ContentType::Rom).with_format(Format::Bin),
