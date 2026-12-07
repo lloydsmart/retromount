@@ -1,11 +1,16 @@
-use std::collections::HashMap;
+mod namespace;
+
+use std::collections::HashSet;
 use std::io;
 
+use namespace::{valid_component, Namespace};
+
+use crate::core::source_resolver::open_source_ref;
 use crate::core::vfs::{VfsDirectory, VfsNode};
 use crate::output::capabilities::EncoderCapability;
-use crate::output::encode::{MaterializationContext, OutputEncoder};
+use crate::output::encode::{MaterializedArtifact, MaterializedNamedArtifact, OutputEncoder};
 use crate::output::encoder_registry::default_encoder_registry;
-use crate::output::plan::{ArtifactId, PlanArtifactSet, PlanEntry, PlanFile, PresentationPlan};
+use crate::output::plan::{PlanArtifactSet, PlanEntry, PlanFile, PresentationPlan};
 use crate::output::plugin_registry::PluginRegistry;
 use crate::output::resolution::{CapabilityResolver, ResolutionResult};
 
@@ -31,8 +36,8 @@ pub fn materialize_plan_with_encoders(
     plan: &PresentationPlan,
     encoders: &[Box<dyn OutputEncoder>],
 ) -> Result<VfsDirectory, io::Error> {
-    let artifact_names = collect_artifact_names(&plan.entries);
-    let children = materialize_entries(&plan.entries, &artifact_names, encoders)?;
+    let namespace = Namespace::validate(&plan.entries)?;
+    let children = materialize_entries(&plan.entries, &namespace, encoders)?;
     Ok(VfsDirectory::with_children("", children))
 }
 
@@ -44,35 +49,9 @@ fn merge_encoders(
     builtin
 }
 
-fn collect_artifact_names(entries: &[PlanEntry]) -> HashMap<ArtifactId, String> {
-    let mut names = HashMap::new();
-    collect_artifact_names_recursive(entries, &mut names);
-    names
-}
-
-fn collect_artifact_names_recursive(
-    entries: &[PlanEntry],
-    names: &mut HashMap<ArtifactId, String>,
-) {
-    for entry in entries {
-        match entry {
-            PlanEntry::Directory(dir) => collect_artifact_names_recursive(&dir.entries, names),
-            PlanEntry::File(file) => {
-                names.insert(file.artifact.id.clone(), file.name.clone());
-            }
-            PlanEntry::ArtifactSet(set) => {
-                names.insert(
-                    set.artifact.id.clone(),
-                    format!("{}/{}", set.directory_name, set.primary_file_name()),
-                );
-            }
-        }
-    }
-}
-
 fn materialize_entries(
     entries: &[PlanEntry],
-    artifact_names: &HashMap<ArtifactId, String>,
+    namespace: &Namespace,
     encoders: &[Box<dyn OutputEncoder>],
 ) -> Result<Vec<VfsNode>, io::Error> {
     let mut children = Vec::with_capacity(entries.len());
@@ -80,24 +59,18 @@ fn materialize_entries(
     for entry in entries {
         match entry {
             PlanEntry::Directory(dir) => {
-                let nested_children = materialize_entries(&dir.entries, artifact_names, encoders)?;
+                let nested_children = materialize_entries(&dir.entries, namespace, encoders)?;
                 children.push(VfsNode::Directory(VfsDirectory::with_children(
                     &dir.name,
                     nested_children,
                 )));
             }
             PlanEntry::File(file) => {
-                children.push(VfsNode::File(materialize_file(
-                    file,
-                    artifact_names,
-                    encoders,
-                )?));
+                children.push(VfsNode::File(materialize_file(file, namespace, encoders)?));
             }
             PlanEntry::ArtifactSet(set) => {
                 children.push(VfsNode::Directory(materialize_artifact_set(
-                    set,
-                    artifact_names,
-                    encoders,
+                    set, namespace, encoders,
                 )?));
             }
         }
@@ -108,7 +81,7 @@ fn materialize_entries(
 
 fn materialize_artifact_set(
     set: &PlanArtifactSet,
-    artifact_names: &HashMap<ArtifactId, String>,
+    namespace: &Namespace,
     encoders: &[Box<dyn OutputEncoder>],
 ) -> Result<VfsDirectory, io::Error> {
     let capabilities = collect_capabilities(encoders);
@@ -133,47 +106,89 @@ fn materialize_artifact_set(
                 format!("selected encoder '{}' is unavailable", selected.plugin_id),
             )
         })?;
-    let materialized = encoder.materialize_set(
-        &set.artifact_name,
-        &set.artifact,
-        &selected.capability_id,
-        &MaterializationContext {
-            artifact_names: artifact_names.clone(),
-        },
-    )?;
+    encoder
+        .materialize_set(
+            &set.artifact_name,
+            &set.artifact,
+            &selected.capability_id,
+            &namespace.context(&set.artifact.id),
+        )
+        .and_then(|members| validate_set(set, members))
+        .map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!(
+                    "artifact set {:?} (id '{}'), encoder '{}' capability '{}': {err}",
+                    set.directory_name,
+                    set.artifact.id.0,
+                    selected.plugin_id,
+                    selected.capability_id
+                ),
+            )
+        })
+}
 
-    let mut names = std::collections::HashSet::new();
-    let mut children = Vec::with_capacity(materialized.len());
-    for member in materialized {
-        if member.name.is_empty()
-            || member.name.contains('/')
-            || member.name.contains('\\')
-            || !names.insert(member.name.clone())
-        {
+fn validate_set(
+    set: &PlanArtifactSet,
+    members: Vec<MaterializedNamedArtifact>,
+) -> io::Result<VfsDirectory> {
+    let primary = set.primary_file_name();
+    let mut names = HashSet::new();
+    for member in &members {
+        if !valid_component(&member.name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "encoder '{}' returned an invalid or duplicate artifact-set member name '{}'",
-                    selected.plugin_id, member.name
-                ),
+                format!("invalid member name {:?}", member.name),
             ));
         }
-        children.push(VfsNode::File(member.artifact.to_vfs_file(&member.name)));
+        if !names.insert(member.name.as_str()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("duplicate member {:?}", member.name),
+            ));
+        }
     }
-
-    if children.is_empty() {
+    if !names.contains(primary.as_str()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("artifact set '{}' is empty", set.directory_name),
+            format!("missing reserved primary {primary:?}"),
         ));
     }
 
+    for member in &members {
+        validate_member_extent(&member.artifact).map_err(|err| {
+            io::Error::new(err.kind(), format!("member {:?}: {err}", member.name))
+        })?;
+    }
+    let children = members
+        .into_iter()
+        .map(|member| VfsNode::File(member.artifact.to_vfs_file(&member.name)))
+        .collect();
     Ok(VfsDirectory::with_children(&set.directory_name, children))
+}
+
+/// Inline output derives its extent from the bytes. Other members may publish
+/// a prefix, including an empty one. Inspect the open backing without reading it.
+fn validate_member_extent(artifact: &MaterializedArtifact) -> io::Result<()> {
+    let (declared, available) = match artifact {
+        MaterializedArtifact::Inline(_) => return Ok(()),
+        MaterializedArtifact::SourceBacked { source, size } => {
+            (*size, open_source_ref(source)?.len())
+        }
+        MaterializedArtifact::ReaderBacked { handle, size } => (*size, handle.open()?.len()),
+    };
+    if declared > available {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("declared length {declared} exceeds backing length {available}"),
+        ));
+    }
+    Ok(())
 }
 
 fn materialize_file(
     file: &PlanFile,
-    artifact_names: &HashMap<ArtifactId, String>,
+    namespace: &Namespace,
     encoders: &[Box<dyn OutputEncoder>],
 ) -> Result<crate::core::vfs::VfsFile, io::Error> {
     let capabilities = collect_capabilities(encoders);
@@ -207,9 +222,7 @@ fn materialize_file(
             &file.name,
             &file.artifact,
             &selected.capability_id,
-            &MaterializationContext {
-                artifact_names: artifact_names.clone(),
-            },
+            &namespace.context(&file.artifact.id),
         )
         .map_err(|err| {
             io::Error::new(
@@ -249,8 +262,8 @@ mod tests {
         CapabilityFeature, CapabilityRequirements, ContentType, Format,
     };
     use crate::output::plan::{
-        ArtifactReference, ArtifactRequest, ContentArtifact, GeneratedArtifact, PlanFile,
-        PlannedArtifactKind, PlaylistArtifact, SourceArtifact, SourceArtifactInput,
+        ArtifactId, ArtifactReference, ArtifactRequest, ContentArtifact, GeneratedArtifact,
+        PlanFile, PlannedArtifactKind, PlaylistArtifact, SourceArtifact, SourceArtifactInput,
     };
     use crate::output::plugin_client::EncoderPluginClient;
     use crate::output::plugin_protocol::{
