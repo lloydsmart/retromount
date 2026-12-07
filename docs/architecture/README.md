@@ -1,8 +1,23 @@
 # Architecture Docs
 
-This directory captures the current architectural shape of Retromount following Phase 3 consolidation and the pipeline orchestration unification (D-002).
+This directory records the implemented pipeline, earlier architectural reviews
+and accepted design decisions. The current production format implementations run in
+the host alongside an optional v1 subprocess encoder path.
 
-It documents the system as it exists today, along with the review work carried out in `feature/architecture-boundary-review`.
+## Accepted Phase 7 decisions
+
+The maintainer accepted these decisions at the close of Phase 7A. Implementation
+is planned in phases 7B–7I.
+
+* [ADR-014 — Runtime-first extensibility](adr-014-runtime-first-extensibility.md) defines the target roles and their relationship to ADR-006 through ADR-009.
+* [ADR-015 — Host-brokered content](adr-015-host-brokered-content.md) defines identity, grants, extents and reader ownership.
+* [ADR-016 — Persistent provider runtime](adr-016-persistent-provider-runtime.md) specifies admission, nested reads and failure handling.
+* [ADR-017 — Representation and capability contracts](adr-017-representation-and-capability-contracts.md) defines eligibility and deterministic operation binding.
+* [ADR-018 — Generic artifact planning](adr-018-generic-artifact-planning.md) defines structure, references and atomic publication.
+* [ADR-019 — Provider discovery and distribution](adr-019-provider-discovery-and-distribution.md) defines local inventory, composition and the installed product.
+
+The [Phase 7 roadmap](../roadmap/phase7-runtime-extensibility.md) gives each
+work package its dependencies and acceptance criteria.
 
 ---
 
@@ -71,10 +86,9 @@ This structure ensures that:
 * `adr-012-ps2-cd-opl-contract.md` — defines cooked ISO and CUE/BIN PlayStation
   2 CD input, live raw-sector projection, track and audio preservation, the OPL
   `CD/` compatibility boundary, and declarative sibling CD/DVD directories
-* `adr-013-ps1-duckstation-presentation-contract.md` — defines the first
-  PlayStation 1 presentation for DuckStation as generated CUE plus live
-  per-track BIN artifacts, including the required CD timing-model refinement
-  and deliberately deferred CHD, SBI, and multi-disc increments
+* [ADR-013](adr-013-ps1-duckstation-presentation-contract.md) records the
+  DuckStation CUE/BIN contract and the delivered native CHD, SBI and
+  multi-disc increments.
 
 ---
 
@@ -229,10 +243,8 @@ The architecture review work in this directory aims to:
 
 ---
 
-## Next Focus Areas
+## Optical capability work
 
-* add filesystem ISO input through the canonical PS2 DVD and OPL path
-* replace the old ZIP integration with a live input-content boundary
-* define PS2 CD requirements for the OPL presentation
-* implement a named PS1 consumer slice and track-aware CD model
-* measure representative workloads before introducing broader caching
+The implemented OPL and DuckStation workloads provide regression fixtures for
+Phase 7. The remaining consumer work is tracked in the
+[optical capability roadmap](../roadmap/optical-media-capabilities.md).

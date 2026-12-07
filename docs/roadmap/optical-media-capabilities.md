@@ -1,5 +1,10 @@
 # Optical Media Capability Roadmap
 
+The [approved Phase 7 roadmap](phase7-runtime-extensibility.md) uses the
+delivered optical workloads for regression and migration. PS1-6b, PS1-7
+(POPS/VCD), new formats and further consumer expansion remain tracked here
+for work after Phase 7.
+
 ## Goal
 
 Expand Retromount beyond its first PS2 DVD CHD path without combining source
@@ -10,9 +15,9 @@ This roadmap implements
 [ADR-010](../architecture/adr-010-optical-media-contract.md) as a sequence of
 independently deliverable milestones.
 
-## Current baseline
+## Baseline at the start of the optical roadmap
 
-Retromount currently supports:
+At the start of this sequence Retromount supported:
 
 * live, bounded random-access reads from supported PS2 DVD CHDs;
 * a canonical contiguous DVD representation;
@@ -21,9 +26,9 @@ Retromount currently supports:
 * reader-backed VFS files;
 * older ZIP enumeration and source-backed reads for basic content.
 
-The existing ZIP path is not the target architecture for live decoded content.
-In particular, path-based decoders cannot consume ZIP entries through the same
-contract as filesystem inputs.
+At this point path-based decoders could not consume ZIP entries through the
+same contract as filesystem inputs. The later milestones record the live
+input-content migration.
 
 ## Guiding constraints
 

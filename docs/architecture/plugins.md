@@ -1,5 +1,10 @@
 # Plugins
 
+This page describes the implemented Phase 5 encoder protocol v1. The accepted designs for the
+[persistent runtime](adr-016-persistent-provider-runtime.md) and
+[installation model](adr-019-provider-discovery-and-distribution.md) replace
+its one-shot serving and executable-directory scanning at Phase 7 cutover.
+
 ## Overview
 
 Retromount supports runtime-extensible output encoding through a plugin system.
@@ -17,7 +22,7 @@ The plugin system is designed to:
 * Enable extensibility without compromising core stability
 * Keep the core model and pipeline deterministic and testable
 * Allow independent development of encoders
-* Support safe execution through process isolation
+* Contain plugin process failures and validate protocol exchanges
 * Provide a clear contract between the host and plugins
 
 ---
@@ -143,7 +148,8 @@ Plugins are executed as subprocesses:
 
 ### Properties
 
-* Isolation: plugins cannot crash the host
+* The host can detect and report a child process crash. Native providers
+  run under the host user's OS permissions.
 * Determinism: each invocation is independent
 * Simplicity: no lifecycle management required
 
