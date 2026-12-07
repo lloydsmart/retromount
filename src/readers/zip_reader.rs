@@ -1,5 +1,6 @@
 use std::fs::File;
-use std::io::{Read, Result, Seek, SeekFrom};
+use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::core::reader::Reader;
@@ -9,8 +10,7 @@ pub struct ZipReader {
     archive_path: PathBuf,
     entry_name: String,
     size: u64,
-    is_stored: bool,
-    data_start: Option<u64>,
+    stored_extent: Option<Range<u64>>,
 }
 
 impl ZipReader {
@@ -18,19 +18,47 @@ impl ZipReader {
         let file = File::open(archive_path)?;
         let mut archive = zip::ZipArchive::new(file)?;
         let index = resolve_entry_index(&archive, entry_name)?;
+        let directory_start = archive.central_directory_start();
         let entry = archive.by_index(index)?;
-
-        let is_stored = entry.compression() == zip::CompressionMethod::Stored;
-        let data_start = entry.data_start();
+        let size = entry.size();
+        let stored_extent = if entry.compression() == zip::CompressionMethod::Stored {
+            let start = entry.data_start().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidData,
+                    format!("ZIP entry '{entry_name}' has no data start offset"),
+                )
+            })?;
+            if entry.compressed_size() != size {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "inconsistent stored ZIP member sizes",
+                ));
+            }
+            Some(stored_extent(start, size, directory_start)?)
+        } else {
+            None
+        };
 
         Ok(Self {
             archive_path: archive_path.to_path_buf(),
             entry_name: entry_name.to_string(),
-            size: entry.size(),
-            is_stored,
-            data_start,
+            size,
+            stored_extent,
         })
     }
+}
+
+fn stored_extent(start: u64, size: u64, directory_start: u64) -> Result<Range<u64>> {
+    let end = start
+        .checked_add(size)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "stored ZIP member extent overflows"))?;
+    if end > directory_start {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "stored ZIP member extends into the central directory",
+        ));
+    }
+    Ok(start..end)
 }
 
 impl Reader for ZipReader {
@@ -39,20 +67,21 @@ impl Reader for ZipReader {
             return Ok(0);
         }
 
-        if self.is_stored {
-            let data_start = self.data_start.ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!(
-                        "ZIP entry '{}' does not expose a data start offset",
-                        self.entry_name
-                    ),
-                )
+        if let Some(extent) = &self.stored_extent {
+            let position = extent.start.checked_add(offset).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidData, "stored ZIP member offset overflows")
             })?;
-
             let mut file = File::open(&self.archive_path)?;
-            file.seek(SeekFrom::Start(data_start + offset))?;
-            return file.read(buf);
+            file.seek(SeekFrom::Start(position))?;
+            // offset < size, so position is inside the validated extent.
+            let count = file.take(extent.end - position).read(buf)?;
+            if count == 0 {
+                return Err(Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "stored ZIP member ended before its declared size",
+                ));
+            }
+            return Ok(count);
         }
 
         let file = File::open(&self.archive_path)?;
@@ -152,12 +181,73 @@ mod tests {
     }
 
     #[test]
+    fn stored_read_stops_at_member_end() {
+        let mut tmp = NamedTempFile::new().unwrap();
+        let mut zip = zip::ZipWriter::new(&mut tmp);
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("first", stored).unwrap();
+        zip.write_all(b"first").unwrap();
+        zip.start_file("second", stored).unwrap();
+        zip.write_all(b"SECOND").unwrap();
+        zip.finish().unwrap();
+
+        let mut first = ZipReader::open(tmp.path(), "first").unwrap();
+        let mut buf = [0xaa; 64];
+        assert_eq!(first.read_at(3, &mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], b"st");
+        assert_eq!(&buf[2..], &[0xaa; 62]);
+        assert_eq!(first.read_at(first.len(), &mut buf).unwrap(), 0);
+        assert_eq!(first.read_at(u64::MAX, &mut buf).unwrap(), 0);
+        assert_eq!(first.read_at(1, &mut []).unwrap(), 0);
+
+        let mut second = ZipReader::open(tmp.path(), "second").unwrap();
+        assert_eq!(second.read_at(0, &mut buf).unwrap(), 6);
+        assert_eq!(&buf[..6], b"SECOND");
+    }
+
+    #[test]
+    fn invalid_stored_extents_are_rejected() {
+        for (start, size, directory_start) in [(u64::MAX, 1, u64::MAX), (8, 3, 10)] {
+            assert_eq!(
+                stored_extent(start, size, directory_start)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn truncated_stored_member_returns_available_bytes_then_errors() {
+        let mut tmp = NamedTempFile::new().unwrap();
+        let mut zip = zip::ZipWriter::new(&mut tmp);
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("member", stored).unwrap();
+        zip.write_all(b"abcd").unwrap();
+        zip.finish().unwrap();
+
+        let mut reader = ZipReader::open(tmp.path(), "member").unwrap();
+        let start = reader.stored_extent.as_ref().unwrap().start;
+        tmp.as_file().set_len(start + 2).unwrap();
+        let mut buf = [0; 4];
+        assert_eq!(reader.read_at(0, &mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], b"ab");
+        assert_eq!(
+            reader.read_at(2, &mut buf).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
     fn test_zip_reader_reads_compressed_entry_from_offset() {
         let mut tmp = NamedTempFile::new().expect("failed to create temp zip");
 
         {
             let mut zip = zip::ZipWriter::new(&mut tmp);
-            let options = SimpleFileOptions::default();
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
             zip.start_file("compressed.rom", options)
                 .expect("failed to start zip entry");
