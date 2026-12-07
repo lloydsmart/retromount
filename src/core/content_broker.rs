@@ -50,7 +50,7 @@ pub const MAX_GENERATED_BYTES: usize = 64 * 1024;
 // from lookup in the live recipient's account, independently of this number.
 fn next_id() -> io::Result<u64> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| io::Error::other("broker identifiers exhausted"))
 }
 
