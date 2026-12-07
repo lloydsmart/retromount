@@ -8,18 +8,22 @@ pub struct RangeReader {
     length: u64,
 }
 
+pub(crate) fn check_range(offset: u64, length: u64, source_length: u64) -> io::Result<()> {
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "reader range overflow"))?;
+    if end > source_length {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "reader range extends past its source",
+        ));
+    }
+    Ok(())
+}
+
 impl RangeReader {
     pub fn new(source: Box<dyn Reader>, offset: u64, length: u64) -> io::Result<Self> {
-        let end = offset
-            .checked_add(length)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "reader range overflow"))?;
-        if end > source.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "reader range extends past its source",
-            ));
-        }
-
+        check_range(offset, length, source.len())?;
         Ok(Self {
             source,
             offset,
