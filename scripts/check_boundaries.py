@@ -1,0 +1,74 @@
+"""Check each workspace member's resolved production and build dependencies."""
+
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "retromount"
+PROTOCOL = "retromount-protocol"
+FIXTURE = "retromount-fixture-provider"
+
+
+def production_tree(root, package):
+    # Keep repeated paths: acceptance beneath zip/chd cannot hide a second edge.
+    return subprocess.check_output([
+        "cargo", "tree", "--locked", "-p", package, "--all-features", "--target", "all",
+        "--edges", "normal,build", "--no-dedupe", "--prefix", "depth", "--format", "|{p}",
+        "--color", "never",
+    ], cwd=root, text=True)
+
+
+def violations(tree, policy, protocol_dir):
+    path = []
+    errors = set()
+    migrations = policy["migration"]
+    seen_migrations = set()
+    for line in tree.splitlines():
+        depth, package = line.split("|", 1)
+        depth = int(depth)
+        # Cargo appends a source in parentheses for local/Git/alternate-registry
+        # packages. Only the workspace's public protocol is an allowed local edge.
+        name, version_and_source = package.removesuffix(" (proc-macro)").split(" ", 1)
+        _, _, source = version_and_source.partition(" ")
+        del path[depth:]
+        path.append(name)
+        if depth == 0:
+            continue
+        member = path[0]
+        branch = path[1]
+        if (member in (HOST, FIXTURE) and depth == 1 and name == PROTOCOL
+                and source == f"({protocol_dir})"):
+            continue
+        if member == PROTOCOL or branch == PROTOCOL:
+            allowed = policy["protocol"]
+        elif member == FIXTURE:
+            allowed = policy["fixture"]
+        elif member == HOST and branch in migrations:
+            allowed = policy["host"] | migrations[branch]
+            seen_migrations.add(branch)
+        else:
+            allowed = policy["host"]
+        if source or name not in allowed:
+            errors.add(f"{' -> '.join(path)}: {package}")
+    if path[0] == HOST:
+        for name in migrations.keys() - seen_migrations:
+            errors.add(f"Remove unused host migration exception: {name}")
+    return sorted(errors)
+
+
+def main():
+    inventory = tomllib.loads((ROOT / "scripts/dependency-inventory.toml").read_text())
+    policy = {k: set(inventory[k].split()) for k in ("host", "fixture", "protocol")}
+    policy["migration"] = {k: set(v.split()) for k, v in inventory["migration"].items()}
+    errors = []
+    for package in (HOST, PROTOCOL, FIXTURE):
+        errors.extend(violations(production_tree(ROOT, package), policy, ROOT / "crates" / PROTOCOL))
+    if errors:
+        sys.exit("Dependency boundary violations:\n" + "\n".join(errors))
+    print("Host, protocol and fixture dependency boundaries passed.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,3 +1,5 @@
+//! Wire types and validation for the Retromount v1 encoder subprocess protocol.
+
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};

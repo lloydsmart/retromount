@@ -1,0 +1,84 @@
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from check_boundaries import FIXTURE, HOST, PROTOCOL, production_tree, violations
+
+
+class BoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.protocol_dir = Path("/work tree/crates/retromount-protocol")
+        self.policy = {"host": {"serde"}, "protocol": {"serde"}, "fixture": {"serde_json"},
+                       "migration": {"zip": {"zip", "codec"}}}
+
+    def check(self, *lines):
+        return violations("\n".join(lines), self.policy, self.protocol_dir)
+
+    def test_protocol_and_format_subtrees(self):
+        self.assertEqual(self.check(
+            f"0|{HOST} v1 (/work tree)", f"1|{PROTOCOL} v1 ({self.protocol_dir})",
+            "2|serde v1", "1|zip v9", "2|codec v1 (proc-macro)",
+        ), [])
+
+    def test_exception_only_under_own_root(self):
+        errors = self.check(f"0|{HOST} v1", "1|zip v9", "2|codec v1", "2|new-codec v1",
+                            "1|serde v1", "2|codec v1")
+        self.assertEqual(errors, ["retromount -> serde -> codec: codec v1",
+                                  "retromount -> zip -> new-codec: new-codec v1"])
+
+    def test_remove_exception_at_cutover(self):
+        self.assertEqual(self.check(f"0|{HOST} v1", "1|serde v1"),
+                         ["Remove unused host migration exception: zip"])
+
+    def test_protocol_and_fixture_cannot_acquire_implementations(self):
+        for root, forbidden in [(PROTOCOL, HOST), (PROTOCOL, FIXTURE), (FIXTURE, HOST)]:
+            with self.subTest(root=root, forbidden=forbidden):
+                errors = self.check(f"0|{root} v1", f"1|{forbidden} v1 (/other)")
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"{root} -> {forbidden}", errors[0])
+
+    def test_path_replacement_cannot_impersonate_reviewed_crate(self):
+        for name in ("serde", PROTOCOL):
+            errors = self.check(f"0|{HOST} v1", "1|zip v9", f"1|{name} v1 (/elsewhere)")
+            self.assertEqual(len(errors), 1)
+            self.assertIn("/elsewhere", errors[0])
+
+    def test_cargo_edge_and_feature_selection(self):
+        # The dev-only feature on helper must not leak into the production tree.
+        # The host feature activates a Windows-only transitive build dependency.
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, dependencies in [
+                (HOST, """
+[features]
+test-windows = ["dep:builder"]
+[target.'cfg(windows)'.build-dependencies]
+builder = { path = "../builder", optional = true }
+[dependencies]
+helper = { path = "../helper" }
+[dev-dependencies]
+helper = { path = "../helper", features = ["dev-extra"] }
+"""),
+                ("builder", f'[build-dependencies]\n{FIXTURE} = {{ path = "../{FIXTURE}" }}'),
+                (FIXTURE, ""),
+                ("helper", '[features]\ndev-extra = ["dep:dev-codec"]\n'
+                           '[dependencies]\ndev-codec = { path = "../dev-codec", optional = true }'),
+                ("dev-codec", ""),
+            ]:
+                crate = root / name
+                (crate / "src").mkdir(parents=True)
+                (crate / "src/lib.rs").touch()
+                (crate / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\nversion = "1.0.0"\nedition = "2021"\n'
+                    + dependencies
+                )
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root / HOST, check=True)
+            tree = production_tree(root / HOST, HOST)
+            self.assertNotIn("dev-codec", tree)
+            errors = violations(tree, self.policy, self.protocol_dir)
+            self.assertTrue(any(f"{HOST} -> builder -> {FIXTURE}" in error for error in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

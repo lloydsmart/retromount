@@ -1,0 +1,5 @@
+{
+  "plugin_id": "fixture.retromount.inline-bytes",
+  "executable": "retromount-fixture-provider",
+  "test_only": true
+}
