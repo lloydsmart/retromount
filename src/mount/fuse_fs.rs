@@ -73,18 +73,19 @@ impl RetromountFuseFs {
             return Err(fuser::Errno::EISDIR);
         };
 
-        if offset >= file.size {
+        let window = u64::from(size).min(file.size.saturating_sub(offset)) as usize;
+        if window == 0 {
             return Ok(Vec::new());
         }
 
         let mut reader = open_vfs_file(file).map_err(|_| fuser::Errno::EIO)?;
-        let mut buf = vec![0; size as usize];
-
-        let bytes_read = reader
-            .read_at(offset, &mut buf)
-            .map_err(|_| fuser::Errno::EIO)?;
-
-        buf.truncate(bytes_read);
+        let mut buf = vec![0; window];
+        let mut filled = 0;
+        while filled < window {
+            filled += reader
+                .read_at(offset + filled as u64, &mut buf[filled..])
+                .map_err(|_| fuser::Errno::EIO)?;
+        }
         Ok(buf)
     }
 }
@@ -232,6 +233,66 @@ mod tests {
             .inode;
 
         (session, inode)
+    }
+
+    #[test]
+    fn read_file_range_fills_only_the_published_window() {
+        use crate::core::reader::Reader;
+        use crate::core::reader_handle::ReaderHandle;
+
+        struct ChunkedReader;
+        impl Reader for ChunkedReader {
+            fn len(&self) -> u64 {
+                8
+            }
+
+            fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+                let data = b"abcdef".get(offset as usize..).unwrap_or_default();
+                let count = 2.min(buf.len()).min(data.len());
+                buf[..count].copy_from_slice(&data[..count]);
+                Ok(count)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let source = crate::core::source::SourceRef::new(path.to_str().unwrap());
+        let mut inline = VfsFile::inline("inline", b"abcdef".to_vec());
+        inline.size = 5;
+        let handle = ReaderHandle::new("test:chunked", || Ok(Box::new(ChunkedReader)));
+        let root = VfsDirectory::with_children(
+            "",
+            vec![
+                VfsNode::File(inline),
+                VfsNode::File(VfsFile::source_backed("source", 5, source)),
+                VfsNode::File(VfsFile::reader_backed("bounded", 5, handle.clone())),
+                VfsNode::File(VfsFile::reader_backed("truncated", 8, handle)),
+            ],
+        );
+        let fs = RetromountFuseFs::new(MountSession::from_root(&root));
+        let inode = |name| {
+            fs.session
+                .lookup_child(fs.session.root_inode(), name)
+                .unwrap()
+                .inode
+        };
+        for name in ["inline", "source", "bounded"] {
+            let ino = inode(name);
+            assert_eq!(fs.read_file_range(ino, 1, 8).unwrap(), b"bcde");
+            let tail = fs.read_file_range(ino, 4, 65536).unwrap();
+            assert_eq!(tail, b"e");
+            assert_eq!(tail.capacity(), 1);
+            assert!(fs.read_file_range(ino, 1, 0).unwrap().is_empty());
+            for offset in [5, 6, u64::MAX] {
+                assert!(fs
+                    .read_file_range(ino, offset, u32::MAX)
+                    .unwrap()
+                    .is_empty());
+            }
+        }
+        let truncated = inode("truncated");
+        assert_eq!(fs.read_file_range(truncated, 3, 5), Err(fuser::Errno::EIO));
     }
 
     #[test]

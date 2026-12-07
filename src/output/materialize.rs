@@ -302,6 +302,35 @@ mod tests {
     }
 
     #[test]
+    fn materialization_preserves_explicit_source_extents_including_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backing");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let source = SourceRef::new(path.to_str().unwrap());
+
+        for extent in [0, 2] {
+            let plan = PresentationPlan::new(vec![PlanEntry::File(PlanFile::new(
+                "slice.bin",
+                ArtifactRequest::new(
+                    ArtifactId::new("slice"),
+                    PlannedArtifactKind::SourceBacked(SourceArtifact::single(
+                        source.clone(),
+                        extent,
+                    )),
+                    CapabilityRequirements::new(ContentType::Bytes).with_format(Format::Bin),
+                ),
+            ))]);
+            let root = materialize_plan(&plan).unwrap();
+            let file = root.find_file("slice.bin").unwrap();
+            assert_eq!(file.size, extent);
+            let mut reader = open_vfs_file(file).unwrap();
+            let mut buf = [0; 6];
+            let count = reader.read_at(0, &mut buf).unwrap();
+            assert_eq!(&buf[..count], &b"abcdef"[..extent as usize]);
+        }
+    }
+
+    #[test]
     fn materializes_source_backed_file() {
         let plan = PresentationPlan::new(vec![PlanEntry::File(PlanFile::new(
             "game.bin",
@@ -388,11 +417,11 @@ mod tests {
                 PlannedArtifactKind::SourceBacked(SourceArtifact::multiple(vec![
                     SourceArtifactInput {
                         source: SourceRef::new("file:/roms/part1.bin"),
-                        size: 100,
+                        size: Some(100),
                     },
                     SourceArtifactInput {
                         source: SourceRef::new("file:/roms/part2.bin"),
-                        size: 200,
+                        size: Some(200),
                     },
                 ])),
                 CapabilityRequirements::new(ContentType::Rom).with_format(Format::Bin),

@@ -344,11 +344,11 @@ mod tests {
             kind: PlannedArtifactKind::SourceBacked(SourceArtifact::multiple(vec![
                 SourceArtifactInput {
                     source: SourceRef::new("file:/roms/disc1.chd"),
-                    size: 1024,
+                    size: Some(1024),
                 },
                 SourceArtifactInput {
                     source: SourceRef::new("file:/roms/disc2.chd"),
-                    size: 2048,
+                    size: Some(2048),
                 },
             ])),
             requirements: CapabilityRequirements::new(ContentType::Playlist)

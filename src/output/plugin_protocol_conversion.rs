@@ -196,24 +196,32 @@ impl From<CapabilityRequirements> for ProtocolCapabilityRequirements {
     }
 }
 
-impl From<SourceArtifactInput> for ProtocolSourceArtifactInput {
-    fn from(value: SourceArtifactInput) -> Self {
-        Self {
-            source: value.source.0.as_ref().to_string(),
-            size: value.size,
-        }
+impl TryFrom<SourceArtifactInput> for ProtocolSourceArtifactInput {
+    type Error = ProtocolError;
+
+    fn try_from(value: SourceArtifactInput) -> Result<Self, Self::Error> {
+        let size = value
+            .resolved_size()
+            .map_err(|err| ProtocolError::InvalidRequest {
+                message: format!("could not determine size of '{}': {err}", value.source),
+            })?;
+        Ok(Self {
+            source: value.source.to_string(),
+            size,
+        })
     }
 }
 
-impl From<SourceArtifact> for ProtocolSourceArtifact {
-    fn from(value: SourceArtifact) -> Self {
-        Self::multiple(
-            value
-                .inputs
-                .into_iter()
-                .map(ProtocolSourceArtifactInput::from)
-                .collect(),
-        )
+impl TryFrom<SourceArtifact> for ProtocolSourceArtifact {
+    type Error = ProtocolError;
+
+    fn try_from(value: SourceArtifact) -> Result<Self, Self::Error> {
+        let inputs = value
+            .inputs
+            .into_iter()
+            .map(ProtocolSourceArtifactInput::try_from)
+            .collect::<Result<_, _>>()?;
+        Ok(Self::multiple(inputs))
     }
 }
 
@@ -249,7 +257,7 @@ impl TryFrom<PlannedArtifactKind> for ProtocolArtifactKind {
     fn try_from(value: PlannedArtifactKind) -> Result<Self, Self::Error> {
         Ok(match value {
             PlannedArtifactKind::SourceBacked(source_artifact) => {
-                Self::SourceBacked(source_artifact.into())
+                Self::SourceBacked(source_artifact.try_into()?)
             }
             PlannedArtifactKind::Generated(generated_artifact) => {
                 Self::Generated(generated_artifact.into())
@@ -316,7 +324,7 @@ impl TryFrom<ProtocolSourceArtifactInput> for SourceArtifactInput {
 
         Ok(Self {
             source: SourceRef::new(value.source),
-            size: value.size,
+            size: Some(value.size),
         })
     }
 }
@@ -597,6 +605,19 @@ mod tests {
         let artifact = from_materialization_response(response).unwrap();
 
         assert_eq!(artifact, MaterializedArtifact::Inline(b"hello".to_vec()));
+    }
+
+    #[test]
+    fn resolves_unknown_source_lengths_before_plugin_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.bin");
+        let source = SourceRef::new(path.to_str().unwrap());
+        let artifact = SourceArtifact::single(source, None);
+        assert!(ProtocolSourceArtifact::try_from(artifact.clone()).is_err());
+
+        std::fs::write(&path, b"game").unwrap();
+        let request = ProtocolSourceArtifact::try_from(artifact).unwrap();
+        assert_eq!(request.inputs[0].size, 4);
     }
 
     #[test]
