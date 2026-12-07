@@ -1,5 +1,6 @@
 pub mod cd;
 pub mod content;
+pub mod content_broker;
 pub mod cue;
 pub mod input_content;
 pub mod normalizer;
