@@ -2,6 +2,10 @@
 
 This document records significant architectural decisions made during the development of RetroMount.
 
+The D-series below is the historical architecture review log. The separately
+numbered [Phase 7 ADRs](README.md#accepted-phase-7-decisions) record the
+accepted runtime boundaries and link back to the earlier accepted ADRs.
+
 ---
 
 ## Status legend

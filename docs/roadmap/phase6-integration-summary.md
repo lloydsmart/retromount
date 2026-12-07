@@ -36,5 +36,6 @@ filesystem presenter implementation.
 The first practical consumer target was subsequently delivered: supported PS2
 DVD CHD content can be presented through a live, ISO-compatible OPL view.
 
-The next capability roadmap is documented in
-[`optical-media-capabilities.md`](optical-media-capabilities.md).
+The [optical capability roadmap](optical-media-capabilities.md) records the
+consumer work that followed Phase 6. The [approved Phase 7 roadmap](phase7-runtime-extensibility.md)
+uses those delivered workloads to validate runtime extraction.

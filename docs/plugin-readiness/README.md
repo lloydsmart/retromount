@@ -1,5 +1,10 @@
 # Plugin Readiness Review
 
+This is the historical compile-time composition review. Its early shared-library
+direction was superseded by the accepted [subprocess decision](../architecture/adr-006-plugin-runtime-model.md).
+The [accepted Phase 7 architecture](../architecture/adr-014-runtime-first-extensibility.md)
+extends that executable boundary to every format role.
+
 This document set tracks the work required to prepare Retromount for a future
 plugin-based architecture.
 

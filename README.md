@@ -101,16 +101,13 @@ Retromount is under active development and progressing through a structured road
 * First PS1 consumer target — the built-in `duckstation` presentation, with
   integration coverage for CUE/BIN, ISO, CHD, stored ZIP, multi-disc, and SBI
   inputs
-
-### In Progress
-
-* Optical-media capability expansion beyond the implemented OPL PS2 and
-  DuckStation PS1 paths; materialized CHD encoding is deferred to caching work,
-  and OPL/POPS integration still requires research
+* Phase 7A — Runtime architecture review and acceptance of ADR-014 through ADR-019
 
 ### Planned
 
-* Additional optical-disc inputs and consumer presentations
+* Phase 7B–7I — Runtime implementation, provider migration and installed-product validation
+* Additional optical-disc inputs and consumer presentations after Phase 7,
+  including the deferred materialized CHD and OPL/POPS work
 * Performance, caching, and optimisation after representative input and media
   workloads are available
 * Advanced encoders and external integrations (e.g. torrent compatibility)
@@ -458,6 +455,14 @@ while requesting CUE/BIN artifacts for other supported PS1 sources.
 * Multi-disc playlists and preserved relative paths
 * Spec-native `phase3-preview`, `inspect`, `mount`, and plugin execution
 * Legacy presenter implementations retired
+
+### Phase 7 (architecture accepted)
+
+The roadmap starts with reader and publication correctness, then introduces the
+broker and persistent runtime. Existing encoders migrate before source/container
+providers and decoders. The final gate exercises the installed distribution
+outside the checkout. See the [architecture decisions](docs/architecture/README.md#accepted-phase-7-decisions)
+and [work packages and acceptance criteria](docs/roadmap/phase7-runtime-extensibility.md).
 
 ---
 

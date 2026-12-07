@@ -29,7 +29,11 @@ Phase 5 builds on that by introducing runtime-extensible plugins and multi-encod
 * Plugin discovery and registration
 * End-to-end plugin integration (validated via integration tests)
 
-### Remaining (Phase 5F+)
+### Follow-ups identified at the end of Phase 5
+
+The [approved Phase 7 roadmap](phase7-runtime-extensibility.md) takes up
+packaging, discovery and runtime configuration. The list below records the
+earlier options, including WASM and additional consumer plugins.
 
 * Plugin packaging and distribution model
 * Plugin configuration surface
