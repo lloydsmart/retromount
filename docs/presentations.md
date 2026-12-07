@@ -158,6 +158,41 @@ produces a generated CUE and live per-track BIN files inside one game
 directory. The `multi_file` feature describes that one-to-many output and is
 distinct from `multi_source`, which describes multiple encoder inputs.
 
+## Validation before publication
+
+Preparation checks file names, directory names and reserved set primaries as
+single virtual path components. A file, directory or reserved set directory
+uses one sibling name. A collision left by the naming policy fails preparation.
+Nested ZIP members contribute their leaf name to file naming. The grouped
+layout allocates parent directories separately.
+
+The v1 compiler numbers the normalized input occurrences in the order supplied
+to a single plan. Each single output or playlist is identified by its input
+position and emitting rule index. Two entries can share a semantic content ID
+and a backing source and still produce independent outputs. These IDs are local
+to the plan and can change when inputs or rules are reordered.
+
+A self-contained multi-disc CHD or CUE/BIN rule identifies each disc set by
+its owning playlist ID and sorted part position. Separate legacy
+`MultiDiscGames` disc and playlist rules share targets by input position and
+sorted part position. Distinct ID prefixes separate rule outputs, owned discs
+and legacy targets. Repeated display numbers can refer to different parts.
+If two legacy disc rules emit the same target for one input, preparation
+rejects the duplicate ID. A missing target also fails preparation. Encoders
+receive paths relative to the referring primary's parent directory.
+
+A set encoder returns its entire directory in one call. All member names must
+be legal and unique, and exactly one must match the reserved primary. Inline
+members derive their length from their bytes. Source and reader members may
+publish any prefix within the backing length, including an empty extent.
+Preparation checks that length on open without reading the member's contents.
+The tree stays private until every set succeeds.
+
+The current set result supplies names and backings. Encoders own format syntax
+and internal references such as a CUE's track names. Broker grant authority
+and transitive dependency ownership belong to C2. Typed member roles, keys,
+cardinalities and declared relationships require the E2 contracts.
+
 ## Built-in catalog
 
 The built-in catalog currently contains:

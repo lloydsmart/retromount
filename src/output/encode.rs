@@ -45,6 +45,7 @@ impl MaterializedArtifact {
 
 #[derive(Debug, Clone)]
 pub struct MaterializationContext {
+    /// Allocated primary paths relative to the parent of the artifact being encoded.
     pub artifact_names: HashMap<ArtifactId, String>,
 }
 

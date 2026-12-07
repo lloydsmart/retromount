@@ -1,8 +1,20 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 
+use retromount::core::content::{ContentId, NormalizedContent};
+use retromount::core::vfs::FileBacking;
 use retromount::core::vfs_reader::open_vfs_file;
+use retromount::engine::components::pipeline_components;
 use retromount::engine::mount::prepare_mount_session;
+use retromount::engine::pipeline::{run_pipeline_with_presentation_options, PipelineOptions};
+use retromount::input::directory_source::DirectoryInputSource;
+use retromount::output::capabilities::Format;
+use retromount::output::materialize::materialize_plan;
+use retromount::output::plan::{GeneratedArtifact, PlanEntry, PlannedArtifactKind};
+use retromount::output::presentation_compile::compile_presentation_spec;
+use retromount::output::presentation_spec::{LayoutSpec, PresentationSpec, SelectSpec};
 use zip::write::SimpleFileOptions;
 
 const SYNC: [u8; 12] = [
@@ -266,20 +278,23 @@ fn rejects_malformed_sbi_sidecars() {
     assert!(error.to_string().contains("SBI sidecar"));
 }
 
-#[test]
-fn presents_multi_disc_ps1_as_ordered_cue_bin_sets_and_relative_m3u() {
-    let directory = tempfile::tempdir().unwrap();
+fn write_multi_disc_cues(directory: &Path) {
     for (disc, fill) in [(2, 0x72), (1, 0x61)] {
         let cue_name = format!("Multi Game (Disc {disc}).cue");
         let bin_name = format!("Multi Game (Disc {disc}).bin");
         fs::write(
-            directory.path().join(&cue_name),
+            directory.join(&cue_name),
             format!("FILE \"{bin_name}\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"),
         )
         .unwrap();
-        fs::write(directory.path().join(bin_name), mode1_sector(fill)).unwrap();
+        fs::write(directory.join(bin_name), mode1_sector(fill)).unwrap();
     }
+}
 
+#[test]
+fn presents_multi_disc_ps1_as_ordered_cue_bin_sets_and_relative_m3u() {
+    let directory = tempfile::tempdir().unwrap();
+    write_multi_disc_cues(directory.path());
     let session = prepare_mount_session(directory.path(), "duckstation").unwrap();
     let ps1 = session
         .lookup_child(session.root_inode(), "PS1")
@@ -314,20 +329,20 @@ fn presents_multi_disc_ps1_as_ordered_cue_bin_sets_and_relative_m3u() {
     );
 }
 
+fn write_multi_disc_chds(directory: &Path) {
+    for disc in [2, 1] {
+        fs::write(
+            directory.join(format!("CHD Multi (Disc {disc}).chd")),
+            cd_chd_fixture(false),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn presents_multi_disc_chds_through_the_same_relative_m3u_contract() {
     let directory = tempfile::tempdir().unwrap();
-    fs::write(
-        directory.path().join("CHD Multi (Disc 2).chd"),
-        cd_chd_fixture(false),
-    )
-    .unwrap();
-    fs::write(
-        directory.path().join("CHD Multi (Disc 1).chd"),
-        cd_chd_fixture(false),
-    )
-    .unwrap();
-
+    write_multi_disc_chds(directory.path());
     let session = prepare_mount_session(directory.path(), "duckstation").unwrap();
     let ps1 = session
         .lookup_child(session.root_inode(), "PS1")
@@ -346,6 +361,111 @@ fn presents_multi_disc_chds_through_the_same_relative_m3u_contract() {
             "CHD Multi (Disc 2)/CHD Multi (Disc 2).chd\n",
         )
     );
+}
+
+#[test]
+fn independent_multi_disc_cue_rules_reference_their_own_sets() {
+    let input = tempfile::tempdir().unwrap();
+    write_multi_disc_cues(input.path());
+    assert_independent_multi_disc_rules(input.path(), Format::CueBin);
+}
+
+#[test]
+fn independent_multi_disc_chd_rules_reference_their_own_sets() {
+    let input = tempfile::tempdir().unwrap();
+    write_multi_disc_chds(input.path());
+    assert_independent_multi_disc_rules(input.path(), Format::Chd);
+}
+
+fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
+    let components = pipeline_components("duckstation").unwrap();
+    let trace = run_pipeline_with_presentation_options(
+        &DirectoryInputSource::new(input),
+        components.identifier.as_ref(),
+        components.decoder.as_ref(),
+        &components.presentation,
+        &components.policy,
+        &PipelineOptions {
+            normalization: components.normalization,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let [NormalizedContent::Game(game)] = trace.normalized.as_slice() else {
+        panic!("expected one multi-disc game")
+    };
+    // Appending a disc suffix to a playlist ID would collide with this second game's playlist.
+    let mut other = game.clone();
+    other.id = ContentId::new(format!("{}:disc:1", game.id));
+    other.title = "Other Game".into();
+    // One source can also yield two games with exactly the same semantic ID.
+    let mut shared_id = game.clone();
+    shared_id.title = "Another Game".into();
+    let content = [
+        NormalizedContent::Game(game.clone()),
+        NormalizedContent::Game(other),
+        NormalizedContent::Game(shared_id),
+    ];
+    let rule = components
+        .presentation
+        .files
+        .iter()
+        .find(|rule| {
+            matches!(rule.select, SelectSpec::MultiDiscGamesByPlatform { .. })
+                && rule.artifact.format == Some(format)
+        })
+        .unwrap();
+    let spec = PresentationSpec::new(
+        LayoutSpec::Flat,
+        ["First", "Second"]
+            .map(|dir| rule.clone().in_directory([dir]))
+            .to_vec(),
+    );
+    let plan = compile_presentation_spec(&spec, &content, &components.policy);
+    let root = materialize_plan(&plan).unwrap();
+
+    let mut ids = HashSet::new();
+    for entry in &plan.entries {
+        let PlanEntry::Directory(dest) = entry else {
+            panic!("expected destination")
+        };
+        for entry in &dest.entries {
+            let PlanEntry::Directory(game_dir) = entry else {
+                panic!("expected game")
+            };
+            let [PlanEntry::ArtifactSet(first), PlanEntry::ArtifactSet(second), PlanEntry::File(list)] =
+                game_dir.entries.as_slice()
+            else {
+                panic!("expected two sets and a playlist")
+            };
+            let PlannedArtifactKind::Generated(GeneratedArtifact::Playlist(playlist)) =
+                &list.artifact.kind
+            else {
+                panic!("expected playlist")
+            };
+            assert!(ids.insert(&list.artifact.id));
+            assert_eq!(playlist.entries.len(), 2);
+
+            let parent = root
+                .find_directory(&format!("{}/{}", dest.name, game_dir.name))
+                .unwrap();
+            let FileBacking::Inline(bytes) = &parent.find_file(&list.name).unwrap().backing else {
+                panic!("expected inline M3U")
+            };
+            let lines: Vec<_> = std::str::from_utf8(bytes).unwrap().lines().collect();
+            assert_eq!(lines.len(), 2);
+            for (index, set) in [first, second].into_iter().enumerate() {
+                assert!(ids.insert(&set.artifact.id));
+                assert_eq!(playlist.entries[index].artifact_id, set.artifact.id);
+                assert_eq!(
+                    lines[index],
+                    format!("{}/{}", set.directory_name, set.primary_file_name())
+                );
+                assert!(parent.find_file(lines[index]).is_some());
+            }
+        }
+    }
+    assert_eq!(ids.len(), 18); // Two rules × three games × (two discs + one playlist).
 }
 
 #[test]

@@ -16,12 +16,11 @@ impl SourceRef {
     pub fn file_name(&self) -> String {
         let normalized = self.0.replace('\\', "/");
 
-        let leaf = match normalized.rsplit_once('#') {
-            Some((_, member)) => member,
-            None => normalized.rsplit('/').next().unwrap_or(&normalized),
-        };
-
-        leaf.to_string()
+        let path = normalized
+            .strip_prefix("zip:")
+            .and_then(|source| source.split_once('#'))
+            .map_or(normalized.as_str(), |(_, member)| member);
+        path.rsplit('/').next().unwrap_or(path).to_string()
     }
 }
 
