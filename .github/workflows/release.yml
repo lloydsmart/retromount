@@ -57,12 +57,12 @@ jobs:
       - name: Build release
         env:
           RUSTC_WRAPPER: sccache
-        run: cargo build --locked --release --all-features --verbose
+        run: cargo build --locked -p retromount --bin retromount --release --all-features --verbose
 
       - name: Build Debian package
         env:
           RUSTC_WRAPPER: sccache
-        run: cargo deb --no-build
+        run: cargo deb -p retromount --no-build
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60

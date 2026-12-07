@@ -15,11 +15,28 @@ set windows-shell := ["pwsh.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 # Build the project in debug mode
 build:
-    cargo build --all-targets --all-features --verbose
+    cargo build --locked --workspace --all-targets --all-features --verbose
 
 # Build the project in release mode
 release:
-    cargo build --release --all-targets --all-features --verbose
+    cargo build --locked --release -p retromount --bin retromount --all-features --verbose
+
+# Build the standalone v1 test provider
+fixture:
+    cargo build --locked -p retromount-fixture-provider
+
+# Audit normal and build dependencies (Python 3.11+)
+boundaries:
+    python3 -B scripts/test_boundaries.py
+    python3 -B scripts/check_boundaries.py
+
+# Assemble a fresh Linux development prefix
+stage-dev $prefix:
+    python3 -B scripts/stage_dev.py "$prefix"
+
+# Build and verify a temporary development installation on Linux
+smoke-stage:
+    python3 -B scripts/smoke_stage.py
 
 # Remove build artifacts
 clean:
@@ -32,11 +49,11 @@ clean:
 
 # Apply automatic formatting fixes
 fix:
-    cargo fmt
+    cargo fmt --all
 
 # Format code
 fmt:
-    cargo fmt
+    cargo fmt --all
 
 # Check formatting without modifying files
 fmt-check:
@@ -44,11 +61,11 @@ fmt-check:
 
 # Run clippy lints and fail on warnings
 lint:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 # Run tests
 test:
-    cargo test --all-targets --all-features --verbose
+    cargo test --locked --workspace --all-features --verbose
 
 # Run all local quality checks (recommended before committing)
 check:
@@ -84,12 +101,12 @@ trace:
 
 # Build a Debian package (requires cargo-deb)
 deb:
-    cargo deb
+    cargo deb -p retromount
 
 # Build release binary and Debian package
 release-deb:
     just release
-    cargo deb --no-build
+    cargo deb -p retromount --no-build
 
 
 # ------------------------------------------------
@@ -101,4 +118,3 @@ ci:
     just check
     just build
     just release
-    

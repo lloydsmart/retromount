@@ -1,0 +1,11 @@
+[package]
+name = "retromount-fixture-provider"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Synthetic v1 encoder for Retromount integration tests"
+publish = false
+
+[dependencies]
+retromount-protocol = { path = "../retromount-protocol" }
+serde_json = "1.0"

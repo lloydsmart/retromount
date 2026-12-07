@@ -1,0 +1,40 @@
+# Reviewed crates.io names; Cargo.lock pins versions and checksums.
+protocol = """
+proc-macro2 quote serde serde_core serde_derive syn unicode-ident
+"""
+fixture = """
+itoa memchr proc-macro2 quote serde serde_core serde_derive serde_json syn
+unicode-ident zmij
+"""
+host = """
+aho-corasick anstream anstyle anstyle-parse anstyle-query anstyle-wincon autocfg
+bitflags cfg-if cfg_aliases colorchoice env_filter env_logger equivalent fuser
+hashbrown indexmap is_terminal_polyfill itoa jiff jiff-core jiff-static libc lock_api
+log memchr memoffset nix num_enum num_enum_derive once_cell_polyfill page_size
+parking_lot parking_lot_core pkg-config portable-atomic portable-atomic-util
+proc-macro-crate proc-macro2 quote redox_syscall ref-cast ref-cast-impl regex
+regex-automata regex-syntax rustversion ryu scopeguard serde serde_core serde_derive
+serde_json serde_yaml smallvec syn thiserror thiserror-impl toml_datetime toml_edit
+toml_parser unicode-ident unsafe-libyaml utf8parse winapi winapi-i686-pc-windows-gnu
+winapi-x86_64-pc-windows-gnu windows-link windows-sys winnow zerocopy zerocopy-derive
+zmij
+"""
+
+[migration]
+# Remove with host ZIP enumeration and member access (Phase 7G2).
+zip = """
+adler2 aes block-buffer bumpalo bzip2 cc cipher cmov const-oid constant_time_eq cpubits
+cpufeatures crc32fast crypto-common ctutils deflate64 deranged digest find-msvc-tools
+flate2 getrandom hmac hybrid-array inout jobserver js-sys libbz2-rs-sys lzma-rust2
+miniz_oxide num-conv once_cell pbkdf2 powerfmt ppmd-rust r-efi sha1 sha2 shlex
+simd-adler32 time time-core typed-path typenum wasip2 wasip3 wasm-bindgen
+wasm-bindgen-macro wasm-bindgen-macro-support wasm-bindgen-shared wit-bindgen zeroize
+zeroize_derive zip zlib-rs zopfli zstd zstd-safe zstd-sys
+"""
+
+# Remove with the host CHD decoder and native binding (Phase 7H4).
+chd = """
+adler2 arrayvec bitreader byteorder chd claxon crc crc-catalog fearless_simd flate2
+lzma-rust2 miniz_oxide num-derive num-traits simd-adler32 text_io zlib-rs zrip
+zrip-core zrip-decode zrip-encode
+"""

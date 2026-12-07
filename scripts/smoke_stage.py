@@ -1,0 +1,81 @@
+"""Verify the inventory and exercise the staged Linux host from outside the checkout."""
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+from stat import S_IMODE, S_ISDIR, S_ISREG
+import subprocess
+from tempfile import TemporaryDirectory
+
+from stage_dev import ROOT, stage
+
+
+def verify(prefix, work):
+    bundle = Path("lib/retromount/providers/inline-fixture")
+    catalog = Path("share/retromount/catalog/presentations")
+    executable = "retromount-fixture-provider"
+    expected = {
+        Path("bin/retromount"): 0o755,
+        bundle / executable: 0o755,
+        bundle / "provider.json": 0o644,
+        catalog / "opl.yaml": 0o644,
+        catalog / "duckstation.yaml": 0o644,
+    }
+    directories = {parent for path in expected for parent in path.parents}
+    actual = {}
+    for entry in prefix.rglob("*"):
+        relative = entry.relative_to(prefix)
+        mode = entry.lstat().st_mode
+        if S_ISREG(mode):
+            actual[relative] = S_IMODE(mode)
+        elif not (S_ISDIR(mode) and relative in directories):
+            raise ValueError(f"Unexpected staged entry: {relative}")
+    if actual != expected:
+        raise ValueError(f"Expected staged files and modes {expected}, found {actual}")
+
+    for yaml in ("opl.yaml", "duckstation.yaml"):
+        if (prefix / catalog / yaml).read_bytes() != (ROOT / "presentations" / yaml).read_bytes():
+            raise ValueError(f"Staged catalogue differs: {yaml}")
+
+    descriptor = json.loads((prefix / bundle / "provider.json").read_text())
+    if descriptor["executable"] != executable or descriptor["test_only"] is not True:
+        raise ValueError(f"Incorrect fixture descriptor: {descriptor}")
+    manifest = json.loads(subprocess.check_output(
+        [prefix / bundle / executable], cwd=work, input=b'{"type":"get_manifest"}',
+    ))
+    if (manifest["type"] != "manifest" or manifest["manifest"]["plugin_id"] != descriptor["plugin_id"]
+            or manifest["manifest"]["protocol_version"] != {"major": 1, "minor": 0}):
+        raise ValueError(f"Incorrect fixture manifest: {manifest}")
+
+    shutil.copyfile(ROOT / "LICENSE", work / "LICENSE")
+    inspect = [prefix / "bin/retromount", "inspect", "LICENSE"]
+    report = subprocess.check_output([*inspect, "--presentation", "flat"], cwd=work, text=True)
+    if not report.rstrip().endswith("Output VFS:\n/\n  LICENSE.bin"):
+        raise ValueError(report)
+    print(report[report.index("Output VFS:"):].strip())
+
+    trace = json.loads(subprocess.check_output(
+        [*inspect, "--json", "--presentation", "flat", "--plugin-dir", prefix / bundle], cwd=work,
+    ))
+    marker = b"B5 fixture"
+    expected_file = {"name": "LICENSE.bin", "size": len(marker), "backing": {"Inline": list(marker)}}
+    if trace["output_vfs"]["children"] != [{"File": expected_file}]:
+        raise ValueError(f"Missing materialized fixture bytes: {trace['output_vfs']}")
+    print(f"Verified v1 fixture inline bytes: {marker!r}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("prefix", nargs="?", type=Path, help="existing stage (default: create a fresh stage)")
+    args = parser.parse_args()
+    with TemporaryDirectory() as directory:
+        scratch = Path(directory).resolve()
+        if scratch.is_relative_to(ROOT):
+            parser.error("Select a TMPDIR outside the checkout")
+        prefix = args.prefix.resolve() if args.prefix else scratch / "stage"
+        if not args.prefix:
+            stage(prefix)
+        work = scratch / "work"
+        work.mkdir()
+        verify(prefix, work)

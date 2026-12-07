@@ -1,3 +1,8 @@
+[workspace]
+members = ["crates/retromount-protocol", "crates/fixture-provider"]
+default-members = ["."]
+resolver = "2"
+
 [package]
 name = "retromount"
 version = "0.1.0"
@@ -13,6 +18,7 @@ keywords = ["fuse", "retro", "filesystem", "emulation"]
 categories = ["filesystem", "emulators"]
 
 [dependencies]
+retromount-protocol = { version = "0.1.0", path = "crates/retromount-protocol" }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 serde_yaml = "0.9"

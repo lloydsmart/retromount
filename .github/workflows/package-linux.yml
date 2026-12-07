@@ -7,6 +7,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rustfmt.toml'
@@ -69,12 +70,12 @@ jobs:
       - name: Build release binary
         env:
           RUSTC_WRAPPER: sccache
-        run: cargo build --locked --release --all-features --verbose
+        run: cargo build --locked -p retromount --bin retromount --release --all-features --verbose
 
       - name: Build Debian package
         env:
           RUSTC_WRAPPER: sccache
-        run: cargo deb --no-build
+        run: cargo deb -p retromount --no-build
 
       - name: Upload Debian artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

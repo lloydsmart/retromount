@@ -6,14 +6,18 @@ on:
     branches: [ "main", "develop" ]
     paths:
       - '**/*.rs'
+      - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.github/workflows/scan-codeql-rust.yml'
   pull_request:
     branches: [ "main", "develop" ]
     paths:
       - '**/*.rs'
+      - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '.github/workflows/scan-codeql-rust.yml'
   schedule:
     - cron: '36 0 * * 0' # Weekly at 00:36 UTC
 
@@ -38,10 +42,8 @@ jobs:
         uses: github/codeql-action/init@v4.39.5
         with:
           languages: rust
+          build-mode: none
           queries: security-extended,security-and-quality
-
-      - name: Autobuild (Rust)
-        uses: github/codeql-action/autobuild@v4.39.5
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4.39.5
