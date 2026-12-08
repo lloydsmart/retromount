@@ -61,7 +61,8 @@ pub fn discover_encoder_plugins(dir: &Path) -> PluginDiscoveryReport {
     for entry in entries.flatten() {
         let path = entry.path();
 
-        if !path.is_file() {
+        // A dual-mode development bundle can be selected explicitly for v1.
+        if entry.file_name() == "provider.json" || !path.is_file() {
             continue;
         }
 

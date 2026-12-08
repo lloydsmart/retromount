@@ -1,5 +1,32 @@
 {
-  "plugin_id": "fixture.retromount.inline-bytes",
+  "schema_version": 1,
   "executable": "retromount-fixture-provider",
-  "test_only": true
+  "test_only": true,
+  "target": { "os": "linux", "arch": "x86_64", "abi": "gnu" },
+  "provider": {
+    "id": "fixture.retromount.inline-bytes",
+    "implementation_version": "0.1.0",
+    "protocol": { "min": 2, "max": 2 },
+    "operations": [
+      {
+        "id": "fixture.retromount.inline-bytes/source",
+        "role": "source",
+        "signature": {
+          "contract": { "id": "fixture.enumerate", "major": 1 },
+          "input": { "id": "fixture.collection", "major": 1 },
+          "output": { "id": "fixture.object", "major": 1 }
+        }
+      },
+      {
+        "id": "fixture.retromount.inline-bytes/decode",
+        "role": "decoder",
+        "signature": {
+          "contract": { "id": "fixture.decode", "major": 1 },
+          "input": { "id": "fixture.object", "major": 1 },
+          "output": { "id": "fixture.bytes", "major": 1 }
+        },
+        "definitions": [{ "id": "fixture.synthetic-format", "major": 1 }]
+      }
+    ]
+  }
 }

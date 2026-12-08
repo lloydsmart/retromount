@@ -2,9 +2,9 @@
 
 import argparse
 import json
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,10 +27,16 @@ def stage(prefix):
         raise FileExistsError(f"Development prefix must be fresh: {prefix}")
     bundle = Path("lib/retromount/providers/inline-fixture")
     catalog = Path("share/retromount/catalog/presentations")
+    host = build_binary("retromount")
+    # Ask the actual compiled host for its target (including the libc ABI).
+    target = json.loads(subprocess.check_output(
+        [host, "providers", "inventory", "--explicit-roots-only"],
+    ))["target"]
+    descriptor = json.loads((ROOT / "crates/fixture-provider/provider.json").read_text())
+    descriptor["target"] = target
     files = [
-        (build_binary("retromount"), Path("bin/retromount"), 0o755),
+        (host, Path("bin/retromount"), 0o755),
         (build_binary("retromount-fixture-provider"), bundle / "retromount-fixture-provider", 0o755),
-        (ROOT / "crates/fixture-provider/provider.json", bundle / "provider.json", 0o644),
         (ROOT / "presentations/duckstation.yaml", catalog / "duckstation.yaml", 0o644),
         (ROOT / "presentations/opl.yaml", catalog / "opl.yaml", 0o644),
     ]
@@ -42,6 +48,9 @@ def stage(prefix):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
             destination.chmod(mode)
+        metadata = prefix / bundle / "provider.json"
+        metadata.write_text(json.dumps(descriptor, indent=2) + "\n", encoding="utf-8")
+        metadata.chmod(0o644)
     except BaseException:
         shutil.rmtree(prefix)
         raise

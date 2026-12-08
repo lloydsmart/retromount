@@ -2,10 +2,11 @@
 
 import argparse
 import json
-from pathlib import Path
+import os
 import shutil
-from stat import S_IMODE, S_ISDIR, S_ISREG
 import subprocess
+from pathlib import Path
+from stat import S_IMODE, S_ISDIR, S_ISREG
 from tempfile import TemporaryDirectory
 
 from stage_dev import ROOT, stage
@@ -44,9 +45,29 @@ def verify(prefix, work):
     manifest = json.loads(subprocess.check_output(
         [prefix / bundle / executable], cwd=work, input=b'{"type":"get_manifest"}',
     ))
-    if (manifest["type"] != "manifest" or manifest["manifest"]["plugin_id"] != descriptor["plugin_id"]
+    if (manifest["type"] != "manifest" or manifest["manifest"]["plugin_id"] != descriptor["provider"]["id"]
             or manifest["manifest"]["protocol_version"] != {"major": 1, "minor": 0}):
         raise ValueError(f"Incorrect fixture manifest: {manifest}")
+
+    provider_id = descriptor["provider"]["id"]
+    env = {**os.environ, "XDG_DATA_HOME": str(work / "absent-user-data")}
+    command = [prefix / "bin/retromount", "providers"]
+    inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
+    entry, = inventory["entries"]
+    if entry["status"] != "disabled" or Path(entry["origin"]) != prefix / bundle:
+        raise ValueError(f"Expected a disabled development fixture: {entry}")
+    verified = json.loads(subprocess.check_output(
+        [*command, "verify", "--include-test"], cwd=work, env=env, timeout=15,
+    ))["verified"]
+    provider, = verified
+    bindings = provider["bindings"]
+    if (provider["id"] != provider_id or len(bindings) != 2
+            or {b["operation"]["role"] for b in bindings} != {"source", "decoder"}
+            or len({(b["pid"], b["generation"]) for b in bindings}) != 1
+            or any(b["protocol"] != 2 for b in bindings)):
+        raise ValueError(f"Incorrect native session: {verified}")
+    first = bindings[0]
+    print(f"Verified native source and decoder on PID {first['pid']}, generation {first['generation']}")
 
     shutil.copyfile(ROOT / "LICENSE", work / "LICENSE")
     inspect = [prefix / "bin/retromount", "inspect", "LICENSE"]

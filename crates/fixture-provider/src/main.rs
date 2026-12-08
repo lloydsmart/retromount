@@ -1,4 +1,5 @@
-//! One v1 JSON exchange per process. The marker is synthetic test output.
+//! Independently built synthetic provider. No arguments selects the legacy exchange.
+mod native;
 use std::io;
 
 use retromount_protocol::{
@@ -7,7 +8,15 @@ use retromount_protocol::{
     ProtocolInlineFile, ProtocolPluginError, ENCODER_PLUGIN_PROTOCOL_V1,
 };
 
-fn main() -> Result<(), serde_json::Error> {
+fn main() -> io::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        None => Ok(legacy()?),
+        Some(mode @ ("--probe" | "--serve")) => native::run(mode),
+        _ => Err(io::Error::other("unknown fixture mode")),
+    }
+}
+
+fn legacy() -> Result<(), serde_json::Error> {
     let manifest = PluginManifest {
         plugin_id: "fixture.retromount.inline-bytes".into(),
         plugin_version: env!("CARGO_PKG_VERSION").into(),

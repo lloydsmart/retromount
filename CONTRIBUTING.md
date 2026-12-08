@@ -28,8 +28,8 @@ host. All members use the root `Cargo.lock` and release profile.
 | Member | Owns |
 | --- | --- |
 | `retromount` (root) | CLI, process management, host/wire conversions, presentation, readers and VFS |
-| `crates/retromount-protocol` | Public v1 wire types, compatibility and request/manifest validation. The host re-exports these at `retromount::output::plugin_protocol`. |
-| `crates/fixture-provider` | Non-publishable test executable. Reads one JSON request from stdin and writes one response to stdout. Its byte marker exercises materialization. |
+| `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
+| `crates/fixture-provider` | Non-publishable test executable. The v1 byte marker exercises materialization. Native probe and serve modes advertise synthetic source and decoder roles. |
 
 Build either executable independently:
 
@@ -47,7 +47,7 @@ cargo test --locked --workspace --all-features
 just boundaries
 ```
 
-The fixture's subprocess test exchanges literal v1 JSON on Linux and Windows.
+The fixture's subprocess tests exchange literal v1 JSON. The portable host tests build the fixture independently and exercise native discovery, negotiation and teardown on Linux and Windows.
 The existing shell fixtures also cover interoperability and plugin failures on Unix.
 
 ### Dependency review
@@ -57,7 +57,7 @@ The existing shell fixtures also cover interoperability and plugin failures on U
 and target platforms selected. It checks every path through the tree, including
 Windows-specific build edges. Cargo excludes dev-only edges and their features.
 The host and fixture may import the public protocol. The protocol may use
-Serde and its derive dependencies.
+Serde, JSON and semantic-version parsing with their reviewed dependencies.
 
 [The inventory](scripts/dependency-inventory.toml) lists approved crates.io
 package names. The lockfile pins their versions and sources. Local or Git
@@ -91,7 +91,7 @@ The staging task refuses existing prefixes. The smoke test checks the five
 files and their modes, copies the README example's LICENSE into a separate
 temporary working directory, and runs the staged host there. It then repeats
 inspect with `--json --presentation flat --plugin-dir <prefix>/lib/retromount/providers/inline-fixture`
-and checks the exact synthetic inline bytes.
+and checks the exact synthetic inline bytes. It inventories the staged native bundle, explicitly enables the fixture and verifies both roles on one serving PID and generation.
 
 ```text
 bin/retromount                                            0755
@@ -101,11 +101,10 @@ share/retromount/catalog/presentations/duckstation.yaml   0644
 share/retromount/catalog/presentations/opl.yaml           0644
 ```
 
-The JSON descriptor records development inventory. Today's runtime probes the
-explicitly supplied bundle directory using v1. The built-in presentation aliases
-still use the embedded YAML. Descriptor-driven discovery and persistent providers
-belong to Phase 7D. The Debian and release workflows continue to ship the host
-and its existing documentation and configuration example.
+For the descriptor, search roots, CLI flags and negotiation frames, see the
+[native provider contract](docs/architecture/native-provider-protocol.md).
+The built-in presentation aliases use the embedded YAML. Official packages
+exclude the synthetic fixture.
 
 ## Submitting changes
 

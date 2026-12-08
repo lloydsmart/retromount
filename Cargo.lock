@@ -930,6 +930,7 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "thiserror",
+ "windows-sys",
  "zip",
 ]
 
@@ -945,6 +946,7 @@ dependencies = [
 name = "retromount-protocol"
 version = "0.1.0"
 dependencies = [
+ "semver",
  "serde",
  "serde_json",
 ]

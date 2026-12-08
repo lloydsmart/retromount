@@ -1,4 +1,6 @@
-//! Wire types and validation for the Retromount v1 encoder subprocess protocol.
+//! Public Retromount subprocess contracts. The root types describe legacy encoder v1.
+
+pub mod native;
 
 use std::collections::BTreeSet;
 

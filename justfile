@@ -21,7 +21,7 @@ build:
 release:
     cargo build --locked --release -p retromount --bin retromount --all-features --verbose
 
-# Build the standalone v1 test provider
+# Build the standalone v1 and native test provider
 fixture:
     cargo build --locked -p retromount-fixture-provider
 
