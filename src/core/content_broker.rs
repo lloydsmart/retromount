@@ -90,6 +90,14 @@ impl GrantPolicy {
             && (!requested.delegate || self.delegate)
     }
 
+    fn check_dependency(self, access: Access) -> io::Result<()> {
+        self.check_open(access)?;
+        if !self.derive || !self.delegate {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     fn check_open(self, access: Access) -> io::Result<()> {
         if !self.open {
             return Err(denied());
@@ -472,10 +480,7 @@ impl Recipient {
     pub(crate) fn dependency(&self, id: GrantId, access: Access) -> io::Result<Dependency> {
         self.with_account(|account| {
             let g = account.grant(id)?;
-            g.policy.check_open(access)?;
-            if !g.policy.derive || !g.policy.delegate {
-                return Err(denied());
-            }
+            g.policy.check_dependency(access)?;
             Ok(Dependency {
                 content: g.content.clone(),
                 access,
@@ -604,6 +609,12 @@ pub(crate) struct GrantBinding {
 }
 
 impl GrantBinding {
+    pub(crate) fn describe_dependency(&self) -> io::Result<GrantInfo> {
+        let info = self.caller.describe(self.grant)?;
+        info.policy.check_dependency(info.policy.access)?;
+        Ok(info)
+    }
+
     pub(crate) fn open(&self) -> io::Result<Box<dyn Reader>> {
         let info = self.caller.describe(self.grant)?;
         let lease = self.caller.open(self.grant, info.policy.access)?;

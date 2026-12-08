@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use retromount_protocol::native::{
-    Advertisement, Control, Limits, Operation, Provider, Signature, PROTOCOL,
+    Advertisement, Control, Limits, Operation, Provider, RuntimeOp, Signature, PROTOCOL,
 };
 use serde::Serialize;
 
@@ -128,6 +128,7 @@ impl Slot<'_> {
 /// An inventory supplies immutable metadata. Each session owns its own single-flight
 /// slots. Exports can retain an instance after preparation drops the session.
 pub struct Session<'a> {
+    pub(super) inventory: &'a Inventory,
     runtime: Arc<Runtime>,
     slots: BTreeMap<&'a str, Slot<'a>>,
 }
@@ -156,6 +157,7 @@ impl<'a> Session<'a> {
             })
             .collect();
         Self {
+            inventory,
             slots,
             runtime: Runtime::new(budget),
         }
@@ -186,9 +188,34 @@ impl<'a> Session<'a> {
             .ok_or_else(|| {
                 io::Error::other(format!("no matching operation signature for {operation}"))
             })?;
+        if let Some(reason) = slot.entry.operation_errors.get(operation) {
+            return Err(io::Error::other(reason.clone()));
+        }
+        self.check_runtime(id, required)?;
         let instance = slot.cached(&slot.serving, "serve", || slot.start(self.runtime.clone()))?;
         instance.process.check()?;
         Ok((instance, op))
+    }
+
+    /// D2 provides brokered reader operations. Complete-set return and content
+    /// checks need their own bounded host messages before they can negotiate.
+    pub(super) fn check_runtime(&self, id: &str, signature: &Signature) -> io::Result<()> {
+        for op in &signature.requires {
+            if *op != RuntimeOp::BrokeredReads {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("host lacks {op:?}"),
+                ));
+            }
+        }
+        let ad = self.probe(id)?;
+        if let Some(missing) = signature.requires.difference(&ad.runtime_operations).next() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("provider lacks {missing:?}"),
+            ));
+        }
+        Ok(())
     }
 
     pub fn bind(&self, id: &str, operation: &str, required: &Signature) -> io::Result<Binding> {
@@ -213,7 +240,11 @@ impl<'a> Session<'a> {
     ) -> io::Result<BoundOperation> {
         let (instance, operation) = self.selected(id, operation, required)?;
         let slot = self.slot(id)?;
-        if !slot.probe()?.brokered_reads {
+        if !slot
+            .probe()?
+            .runtime_operations
+            .contains(&RuntimeOp::BrokeredReads)
+        {
             return Err(io::Error::other("provider lacks brokered reads"));
         }
         Ok(BoundOperation::new(instance.clone(), operation.clone()))

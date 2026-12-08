@@ -1,8 +1,11 @@
 //! Host-side discovery and ownership of persistent native providers.
 mod admission;
+mod bound_view;
+pub mod catalogue;
 mod discovery;
 mod process;
 mod remote;
+pub mod resolution;
 mod session;
 
 pub use admission::{

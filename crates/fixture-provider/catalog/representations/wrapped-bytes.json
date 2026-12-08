@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "semantic_major": 1,
+  "contract": {
+    "id": "fixture.wrapped-bytes",
+    "major": 1
+  },
+  "shapes": [
+    "file"
+  ],
+  "primary_role": "payload",
+  "suffixes": [
+    "bin"
+  ],
+  "inputs": [
+    {
+      "kind": "bytes"
+    }
+  ],
+  "guarantees": [
+    "lossless"
+  ]
+}

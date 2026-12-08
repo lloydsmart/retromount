@@ -5,12 +5,14 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use super::catalogue::Catalogue;
 use retromount_protocol::native::{Descriptor, Target, MAX_CONTROL_BYTES, PROTOCOL};
 use serde::Serialize;
 
 #[derive(Default)]
 pub struct Discovery {
     pub system_prefix: Option<PathBuf>,
+    pub catalogue_roots: Vec<PathBuf>,
     pub extra_roots: Vec<PathBuf>,
     pub explicit_only: bool,
     pub include_test: bool,
@@ -34,10 +36,11 @@ pub struct Entry {
     pub reason: Option<String>,
     #[serde(skip)]
     executable: Option<Executable>,
+    pub operation_errors: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
-struct Root {
+pub(super) struct Root {
     path: PathBuf,
     explicit: bool,
     status: &'static str,
@@ -46,18 +49,28 @@ struct Root {
 
 #[derive(Debug, Serialize)]
 pub struct Inventory {
+    catalogue: Catalogue,
     target: Target,
     roots: Vec<Root>,
     entries: Vec<Entry>,
 }
 
 impl Inventory {
+    pub fn catalogue(&self) -> &Catalogue {
+        &self.catalogue
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
     pub fn has_errors(&self) -> bool {
-        self.roots.iter().any(|r| r.status == "error")
+        self.catalogue.has_errors()
+            || self.roots.iter().any(Root::failed)
+            || self
+                .entries
+                .iter()
+                .any(|e| e.status == Status::Eligible && !e.operation_errors.is_empty())
             || self
                 .entries
                 .iter()
@@ -66,7 +79,12 @@ impl Inventory {
 }
 
 impl Discovery {
-    pub fn scan(&self) -> io::Result<Inventory> {
+    fn roots(
+        &self,
+        system: &str,
+        user_path: &str,
+        extra: &[PathBuf],
+    ) -> io::Result<BTreeMap<PathBuf, bool>> {
         let mut roots = BTreeMap::new();
         if !self.explicit_only {
             let prefix = match &self.system_prefix {
@@ -77,7 +95,7 @@ impl Discovery {
                     .ok_or_else(|| io::Error::other("host has no installation prefix"))?
                     .to_owned(),
             };
-            roots.insert(prefix.join("lib/retromount/providers"), false);
+            roots.insert(prefix.join(system), false);
             let absolute_env = |name| {
                 env::var_os(name)
                     .map(PathBuf::from)
@@ -91,32 +109,41 @@ impl Discovery {
                 }
             });
             if let Some(data) = user {
-                roots.insert(data.join("retromount/providers"), false);
+                roots.insert(data.join(user_path), false);
             }
         }
-        for root in &self.extra_roots {
+        for root in extra {
             roots.insert(root.clone(), true);
         }
+        Ok(roots)
+    }
+
+    pub fn catalogue(&self) -> io::Result<Catalogue> {
+        Ok(Catalogue::scan(self.roots(
+            "share/retromount/catalog",
+            "retromount/catalog",
+            &self.catalogue_roots,
+        )?))
+    }
+
+    pub fn scan(&self) -> io::Result<Inventory> {
+        let roots = self.roots(
+            "lib/retromount/providers",
+            "retromount/providers",
+            &self.extra_roots,
+        )?;
+        let catalogue = self.catalogue()?;
         let mut inventory = Inventory {
+            catalogue,
             target: Target::current(),
             roots: Vec::new(),
             entries: Vec::new(),
         };
         let mut seen = BTreeSet::new();
         for (path, explicit) in roots {
-            let mut root = Root {
-                path,
-                explicit,
-                status: "searched",
-                diagnostic: None,
-            };
-            match fs::canonicalize(&root.path).and_then(|canonical| {
-                if seen.contains(&canonical) {
-                    root.status = "already_searched";
-                    return Ok(());
-                }
+            let root = Root::search(path, explicit, &mut seen, |canonical| {
                 let mut dirs = vec![];
-                for entry in fs::read_dir(&canonical)? {
+                for entry in fs::read_dir(canonical)? {
                     let entry = entry?;
                     let kind = entry.file_type()?;
                     if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
@@ -125,22 +152,14 @@ impl Discovery {
                 }
                 dirs.sort();
                 for origin in dirs {
-                    inventory
-                        .entries
-                        .push(self.inspect(origin, &inventory.target));
+                    inventory.entries.push(self.inspect(
+                        origin,
+                        &inventory.target,
+                        &inventory.catalogue,
+                    ));
                 }
-                seen.insert(canonical);
                 Ok(())
-            }) {
-                Err(e) if !explicit && e.kind() == io::ErrorKind::NotFound => {
-                    root.status = "missing"
-                }
-                Err(e) => {
-                    root.status = "error";
-                    root.diagnostic = Some(e.to_string());
-                }
-                Ok(()) => (),
-            }
+            });
             inventory.roots.push(root);
         }
 
@@ -176,11 +195,12 @@ impl Discovery {
         Ok(inventory)
     }
 
-    fn inspect(&self, origin: PathBuf, target: &Target) -> Entry {
+    fn inspect(&self, origin: PathBuf, target: &Target, catalogue: &Catalogue) -> Entry {
         let mut entry = Entry {
             origin,
             descriptor: None,
             executable: None,
+            operation_errors: BTreeMap::new(),
             status: Status::Rejected,
             reason: None,
         };
@@ -188,6 +208,11 @@ impl Discovery {
             let d = descriptor(&entry.origin)?;
             entry.descriptor = Some(d);
             let d = entry.descriptor.as_ref().unwrap();
+            for op in &d.provider.operations {
+                if let Err(reason) = catalogue.check(&op.signature) {
+                    entry.operation_errors.insert(op.id.clone(), reason);
+                }
+            }
             (entry.status, entry.reason) =
                 if self.disabled.contains(&d.provider.id) || d.test_only && !self.include_test {
                     (
@@ -223,6 +248,47 @@ impl Discovery {
             });
         }
         entry
+    }
+}
+
+impl Root {
+    pub(super) fn failed(&self) -> bool {
+        self.status == "error"
+    }
+
+    pub(super) fn search(
+        path: PathBuf,
+        explicit: bool,
+        seen: &mut BTreeSet<PathBuf>,
+        visit: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Self {
+        let mut root = Self {
+            path,
+            explicit,
+            status: "searched",
+            diagnostic: None,
+        };
+        let result = root.path.canonicalize().and_then(|canonical| {
+            if seen.contains(&canonical) {
+                root.status = "already_searched";
+            } else {
+                if !canonical.is_dir() {
+                    return Err(io::Error::other("expected a discovery root directory"));
+                }
+                visit(&canonical)?;
+                seen.insert(canonical);
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            if !explicit && e.kind() == io::ErrorKind::NotFound {
+                root.status = "missing";
+            } else {
+                root.status = "error";
+                root.diagnostic = Some(e.to_string());
+            }
+        }
+        root
     }
 }
 

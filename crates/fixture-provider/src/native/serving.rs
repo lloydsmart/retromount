@@ -118,7 +118,7 @@ impl Peer {
                     .role;
                 let (length, mode, upstream) = match role {
                     Role::Source => (maximum, mode, None),
-                    Role::Decoder => {
+                    Role::Decoder | Role::Encoder => {
                         let d = offers.first().ok_or_else(invalid)?;
                         (maximum.min(d.length), mode.min(d.mode), Some(0))
                     }

@@ -7,6 +7,7 @@ pub mod decoder_registry;
 pub mod directory_source;
 pub mod file_source;
 pub mod identify;
+pub mod identity_resolution;
 pub mod iso_disc_decoder;
 pub mod sbi_sidecar;
 pub mod source;

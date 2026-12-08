@@ -1,0 +1,202 @@
+//! Names and semantic contracts shared by native providers and the host.
+use super::serving::Mode;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::num::{NonZeroU16, NonZeroU32};
+use std::str::FromStr;
+
+macro_rules! identifier {
+    ($name:ident) => {
+        #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+        #[serde(try_from = "String")]
+        pub struct $name(String);
+
+        impl TryFrom<String> for $name {
+            type Error = String;
+            fn try_from(id: String) -> Result<Self, Self::Error> {
+                if super::namespaced(&id) {
+                    Ok(Self(id))
+                } else {
+                    Err(format!("invalid {}: {id:?}", stringify!($name)))
+                }
+            }
+        }
+        impl FromStr for $name {
+            type Err = String;
+            fn from_str(id: &str) -> Result<Self, Self::Err> {
+                Self::try_from(id.to_owned())
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+pub const SEMANTIC_MAJOR: u16 = 1;
+
+identifier!(ContainerId);
+identifier!(InputFormatId);
+identifier!(RepresentationId);
+identifier!(PlatformId);
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contract<I> {
+    pub id: I,
+    pub major: NonZeroU16,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum View {
+    // Empty struct variants make serde reject stray fields on parameterless views.
+    Collection {},
+    SourceObject {},
+    Identified { format: Contract<InputFormatId> },
+    Bytes {},
+    LogicalSectors { sector_size: NonZeroU32 },
+    NativeChd {},
+    CdTracks {},
+}
+
+impl View {
+    pub fn is_content(&self) -> bool {
+        matches!(
+            self,
+            Self::Bytes {} | Self::LogicalSectors { .. } | Self::NativeChd {} | Self::CdTracks {}
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    File,
+    AtomicSet,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Guarantee {
+    Lossless,
+    PreserveSbi,
+    PreserveSubchannel,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeOp {
+    BrokeredReads,
+    CompleteSet,
+    CheckInput,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Product {
+    Semantic {
+        view: View,
+    },
+    Representation {
+        contract: Contract<RepresentationId>,
+        shape: Shape,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sbi {
+    #[default]
+    Absent,
+    Optional,
+    Required,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signature {
+    pub semantic_major: NonZeroU16,
+    pub input: View,
+    pub output: Product,
+    pub access: Mode,
+    #[serde(default)]
+    pub min_length: u64,
+    #[serde(default)]
+    pub sbi: Sbi,
+    #[serde(default)]
+    pub guarantees: BTreeSet<Guarantee>,
+    pub requires: BTreeSet<RuntimeOp>,
+}
+
+impl Signature {
+    pub(super) fn validate(&self, role: super::Role) -> Result<(), &'static str> {
+        use super::Role;
+        match (&self.output, role) {
+            (Product::Representation { shape, .. }, Role::Encoder) => {
+                let required = match shape {
+                    Shape::File => RuntimeOp::BrokeredReads,
+                    Shape::AtomicSet => RuntimeOp::CompleteSet,
+                };
+                if !self.requires.contains(&required) {
+                    return Err("missing required runtime operation for output shape");
+                }
+            }
+            (Product::Semantic { .. }, Role::Encoder) | (Product::Representation { .. }, _) => {
+                return Err("representation output requires the encoder role");
+            }
+            (Product::Semantic { view }, Role::Decoder)
+                if !view.is_content() || !matches!(self.input, View::Identified { .. }) =>
+            {
+                return Err("decoder requires an identified input and canonical content output");
+            }
+            (Product::Semantic { .. }, Role::Source | Role::Decoder)
+                if !self.requires.contains(&RuntimeOp::BrokeredReads) =>
+            {
+                return Err("source and decoder operations require brokered_reads");
+            }
+            _ => {}
+        }
+        if self.sbi != Sbi::Absent && !matches!(self.input, View::NativeChd {} | View::CdTracks {})
+        {
+            return Err("SBI requires a native or track input view");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn contract_domains_and_operation_products_validate_on_the_wire() {
+        assert!(serde_json::from_value::<Contract<InputFormatId>>(
+            json!({"id":"not-qualified","major":1})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<Contract<RepresentationId>>(
+            json!({"id":"local.rep","major":0})
+        )
+        .is_err());
+        for bad in [
+            json!({"kind":"provider_magic"}),
+            json!({"kind":"logical_sectors","sector_size":0}),
+            json!({"kind":"bytes","sector_size":2048}),
+        ] {
+            assert!(
+                serde_json::from_value::<View>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        let mut sig: Signature = serde_json::from_value(json!({"semantic_major":1,"input":{"kind":"bytes"},"output":{"kind":"representation","contract":{"id":"example.bytes","major":2},"shape":"atomic_set"},"access":"replay","requires":["brokered_reads"]})).unwrap();
+        assert!(sig.validate(crate::native::Role::Encoder).is_err());
+        sig.requires.insert(RuntimeOp::CompleteSet);
+        assert!(sig.validate(crate::native::Role::Encoder).is_ok());
+        assert!(sig.validate(crate::native::Role::Decoder).is_err());
+        sig.sbi = Sbi::Required;
+        assert!(sig.validate(crate::native::Role::Encoder).is_err());
+    }
+}

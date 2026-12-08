@@ -267,3 +267,51 @@ fn cached_chd_hunks_and_future_opens_reject_a_truncated_backing() {
     assert!(cached.read_at(4, &mut [0; 3]).is_err());
     assert!(open_file(&root, "DVD/Mutable.iso").is_err());
 }
+
+#[test]
+fn typed_native_chd_view_uses_the_decoders_original_broker_grant() {
+    use retromount::core::content_broker::{Access, ContentBroker, GrantPolicy};
+    use retromount::input::{
+        chd_disc_decoder::ChdDiscDecoder, decode::InputDecoder, identify::InputIdentity,
+        source::InputSource,
+    };
+    use retromount::native::resolution::BoundInput;
+    use retromount::output::plan::ContentArtifact;
+    use retromount_protocol::native::contracts::View;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("arbitrary.name");
+    let bytes = dvd_chd_fixture();
+    fs::write(&path, &bytes).unwrap();
+    let mut object = FileInputSource::new(&path).enumerate().unwrap().remove(0);
+    let broker = ContentBroker::default();
+    let r = broker.recipient().unwrap();
+    let g = broker
+        .register_generated(
+            r.id(),
+            &bytes,
+            GrantPolicy {
+                access: Access::RandomAccess,
+                open: true,
+                derive: true,
+                delegate: true,
+            },
+        )
+        .unwrap();
+    object.content = broker.input_content(r.id(), g).unwrap();
+    let mut decoded = ChdDiscDecoder
+        .decode(&object, &InputIdentity::ChdDisc)
+        .unwrap();
+    let DecodedContent::Disc(disc) = decoded.remove(0) else {
+        panic!("expected disc")
+    };
+    let native = ContentArtifact::NativeChd {
+        binding: disc.native_chd.unwrap(),
+        sbi: None,
+    };
+    let facts = BoundInput::Disc(&native).describe().unwrap();
+    assert_eq!(facts.view, View::NativeChd {});
+    assert_eq!(facts.length, bytes.len() as u64);
+    assert_ne!(facts.length, disc.logical_disc.unwrap().byte_len().unwrap());
+    r.revoke(g).unwrap();
+    assert!(BoundInput::Disc(&native).describe().is_err());
+}
