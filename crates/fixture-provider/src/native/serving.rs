@@ -1,0 +1,438 @@
+//! Synthetic roles share only short-lived registry locks. Waiting for an
+//! upstream reply occupies the decoder's worker, leaving stdin dispatch free.
+use retromount_protocol::native::{
+    serving::{
+        invalid, Frame, Header, Kind, Mode, Reply, Request, Upstream, HEADER, MAX_DEPENDENCIES,
+        MAX_READ,
+    },
+    Limits, Operation, Role,
+};
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc::{self, SyncSender},
+    Arc, Mutex,
+};
+use std::{thread, time::Duration};
+
+#[derive(Clone, Copy)]
+struct Export {
+    length: u64,
+    mode: Mode,
+    upstream: Option<u8>,
+}
+struct Lease {
+    export: u64,
+    mode: Mode,
+    next: u64,
+    reads: u64,
+}
+struct Active {
+    cancel: Arc<AtomicBool>,
+    callback: Option<(u32, u32, SyncSender<Frame>)>,
+}
+#[derive(Default)]
+struct State {
+    exports: HashMap<u64, Export>,
+    leases: HashMap<u64, Lease>,
+    active: HashMap<u64, Active>,
+}
+struct Peer {
+    generation: u64,
+    case: String,
+    trace_events: AtomicUsize,
+    bundle: PathBuf,
+    operations: Vec<Operation>,
+    output: SyncSender<Frame>,
+    state: Mutex<State>,
+}
+impl Peer {
+    fn mark(&self, event: &str, id: u64) -> io::Result<()> {
+        if self.case.is_empty()
+            || self
+                .trace_events
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < 8192).then_some(n + 1)
+                })
+                .is_err()
+        {
+            return Ok(());
+        }
+        let mut out = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.bundle.join("events"))?;
+        out.write_all(format!("{event} {id}\n").as_bytes())
+    }
+    fn wait(&self, event: &str, id: u64, cancel: &AtomicBool) -> io::Result<()> {
+        self.mark(event, id)?;
+        let gate = format!("gate-{event}");
+        if self.case == gate
+            || self.case == format!("hang-{event}")
+            || self.case == format!("cancel-{event}")
+        {
+            while !self.bundle.join("proceed").exists() {
+                if self.case.starts_with("cancel-") && cancel.load(Ordering::Acquire) {
+                    return Err(invalid());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        Ok(())
+    }
+    fn send(&self, kind: Kind, id: u64, child: u32, body: Vec<u8>) -> io::Result<()> {
+        self.output
+            .try_send(Frame::new(kind, self.generation, id, child, body))
+            .map_err(|_| invalid())
+    }
+    fn work(&self, id: u64, request: Request, cancel: &AtomicBool) -> io::Result<(Kind, Vec<u8>)> {
+        let reply = match request {
+            Request::Export {
+                operation,
+                maximum,
+                mode,
+                offers,
+            } => {
+                self.wait("export", id, cancel)?;
+                if offers.len() > MAX_DEPENDENCIES {
+                    return Err(invalid());
+                }
+                let role = self
+                    .operations
+                    .iter()
+                    .find(|op| op.id == operation)
+                    .ok_or_else(invalid)?
+                    .role;
+                let (length, mode, upstream) = match role {
+                    Role::Source => (maximum, mode, None),
+                    Role::Decoder => {
+                        let d = offers.first().ok_or_else(invalid)?;
+                        (maximum.min(d.length), mode.min(d.mode), Some(0))
+                    }
+                    _ => return Err(invalid()),
+                };
+                let mut state = self.state.lock().unwrap();
+                if state.exports.len() >= 128
+                    || state
+                        .exports
+                        .insert(
+                            id,
+                            Export {
+                                length,
+                                mode,
+                                upstream,
+                            },
+                        )
+                        .is_some()
+                {
+                    return Err(invalid());
+                }
+                let dependencies = match self.case.as_str() {
+                    "foreign-export" => vec![254],
+                    "cycle-export" => vec![255],
+                    "duplicate-export" => vec![0, 0],
+                    _ => upstream.into_iter().collect(),
+                };
+                Reply::Exported {
+                    length,
+                    mode,
+                    dependencies,
+                }
+            }
+            Request::Open { export, mode } => {
+                self.wait("open", id, cancel)?;
+                let mut state = self.state.lock().unwrap();
+                if mode > state.exports.get(&export).ok_or_else(invalid)?.mode
+                    || state.leases.len() >= 256
+                {
+                    return Err(invalid());
+                }
+                state.leases.insert(
+                    id,
+                    Lease {
+                        export,
+                        mode,
+                        next: 0,
+                        reads: 0,
+                    },
+                );
+                Reply::Opened
+            }
+            Request::Read {
+                lease,
+                offset,
+                count,
+            } => {
+                if self.case == "read-stderr" {
+                    for _ in 0..256 {
+                        io::stderr().write_all(&[b'r'; 4096])?;
+                    }
+                }
+                if self.case == "exit-read" {
+                    std::process::exit(17);
+                }
+                let (export, reads) = {
+                    let state = self.state.lock().unwrap();
+                    let l = state.leases.get(&lease).ok_or_else(invalid)?;
+                    if l.mode == Mode::Sequential && l.next != offset {
+                        return Err(invalid());
+                    }
+                    (*state.exports.get(&l.export).ok_or_else(invalid)?, l.reads)
+                };
+                if self.case == "backpressure" && offset == 1 {
+                    self.mark("independent", id)?;
+                    while !self.bundle.join("answer").exists() {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    return Ok((Kind::Bytes, vec![42]));
+                }
+                if export.upstream.is_none() {
+                    self.mark("source-read", id)?;
+                    self.wait("read", id, cancel)?;
+                }
+                if count == 0
+                    || count as usize > MAX_READ
+                    || offset
+                        .checked_add(count.into())
+                        .is_none_or(|e| e > export.length)
+                {
+                    return Err(invalid());
+                }
+                let mut upstream = export.upstream;
+                if upstream.is_some() && reads > 0 && self.case == "gate-callback-free" {
+                    self.wait("callback-free", id, cancel)?;
+                    upstream = None; // This fixture can generate the same bytes locally.
+                }
+                let mut data = if let Some(mut dependency) = upstream {
+                    if self.case == "foreign-callback" {
+                        dependency = 247;
+                    }
+                    let up = Upstream {
+                        dependency,
+                        offset,
+                        count,
+                    };
+                    let (send, recv) = mpsc::sync_channel(1);
+                    self.state
+                        .lock()
+                        .unwrap()
+                        .active
+                        .get_mut(&id)
+                        .unwrap()
+                        .callback = Some((1, count, send));
+                    self.send(Kind::Upstream, id, 1, serde_json::to_vec(&up)?)?;
+                    self.mark("upstream", id)?;
+                    if self.case == "overlap-callback" {
+                        while !self.bundle.join("overlap-now").exists() {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        self.send(Kind::Upstream, id, 2, serde_json::to_vec(&up)?)?;
+                    }
+                    let frame = recv.recv().map_err(|_| invalid())?;
+                    match frame.header.kind {
+                        Kind::UpstreamBytes => frame.body,
+                        Kind::UpstreamFailed if self.case == "gate-failed-callback" => {
+                            // Race a successful fallback against the host's terminal error.
+                            self.wait("failed-callback", id, cancel)?;
+                            vec![0; count as usize]
+                        }
+                        _ => return Err(invalid()),
+                    }
+                } else {
+                    let n = if self.case == "short" {
+                        count.min(7)
+                    } else {
+                        count
+                    };
+                    (0..u64::from(n)).map(|j| (offset + j) as u8).collect()
+                };
+                if self.case == "stateful" {
+                    for b in &mut data {
+                        *b = b.wrapping_add(reads as u8);
+                    }
+                }
+                if self.case == "zero" {
+                    data.clear();
+                }
+                if self.case == "oversize-read" {
+                    data.push(0);
+                }
+                let mut state = self.state.lock().unwrap();
+                let l = state.leases.get_mut(&lease).ok_or_else(invalid)?;
+                l.next = offset.saturating_add(data.len() as u64);
+                l.reads += 1;
+                return Ok((Kind::Bytes, data));
+            }
+            _ => return Err(invalid()),
+        };
+        Ok((Kind::Reply, serde_json::to_vec(&reply)?))
+    }
+    fn command(self: &Arc<Self>, frame: Frame, limits: Limits) -> io::Result<()> {
+        let h = frame.header;
+        let id = h.request;
+        match h.kind {
+            Kind::Cancel => {
+                if let Some(a) = self.state.lock().unwrap().active.get(&id) {
+                    a.cancel.store(true, Ordering::Release);
+                }
+                self.mark("cancel", id)
+            }
+            Kind::UpstreamBytes | Kind::UpstreamFailed => {
+                let (_, _, sender) = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .active
+                    .get_mut(&id)
+                    .and_then(|a| a.callback.take())
+                    .ok_or_else(invalid)?;
+                sender.try_send(frame).map_err(|_| invalid())
+            }
+            Kind::Request => {
+                let request: Request = serde_json::from_slice(&frame.body)?;
+                let mut s = self.state.lock().unwrap();
+                match request {
+                    Request::ReleaseLease { lease } => {
+                        s.leases.remove(&lease).ok_or_else(invalid)?;
+                        self.mark("released-lease", lease)?;
+                    }
+                    Request::ReleaseExport { export } => {
+                        if s.leases.values().any(|l| l.export == export) {
+                            return Err(invalid());
+                        }
+                        s.exports.remove(&export).ok_or_else(invalid)?;
+                        self.mark("released-export", export)?;
+                    }
+                    other => {
+                        if s.active.len() >= usize::from(limits.in_flight)
+                            || s.active.contains_key(&id)
+                        {
+                            return Err(invalid());
+                        }
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        s.active.insert(
+                            id,
+                            Active {
+                                cancel: cancel.clone(),
+                                callback: None,
+                            },
+                        );
+                        drop(s);
+                        let peer = self.clone();
+                        thread::Builder::new().spawn(move || {
+                            let (kind, body) = peer
+                                .work(id, other, &cancel)
+                                .unwrap_or((Kind::Failed, Vec::new()));
+                            let mut s = peer.state.lock().unwrap();
+                            s.active.remove(&id);
+                            let mut reply = Frame::new(kind, peer.generation, id, 0, body);
+                            if kind == Kind::Bytes {
+                                match peer.case.as_str() {
+                                    "wrong-generation" => reply.header.generation += 1,
+                                    "unknown-request" => reply.header.request += 10000,
+                                    "wrong-direction" => reply.header.kind = Kind::UpstreamBytes,
+                                    _ => (),
+                                }
+                            }
+                            if peer.output.try_send(reply).is_err() {
+                                std::process::exit(18);
+                            }
+                        })?;
+                        return Ok(());
+                    }
+                }
+                self.send(Kind::Reply, id, 0, serde_json::to_vec(&Reply::Released)?)
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+pub(super) fn run(
+    bundle: &Path,
+    case: &str,
+    limits: Limits,
+    generation: u64,
+    operations: Vec<Operation>,
+) -> io::Result<()> {
+    let (output, rx) = mpsc::sync_channel::<Frame>(4 * usize::from(limits.in_flight) + 4);
+    let fragment = case == "fragment";
+    let truncated = case == "truncated-read";
+    thread::Builder::new().spawn(move || {
+        let mut out = io::stdout().lock();
+        for frame in rx {
+            if truncated && frame.header.kind == Kind::Bytes {
+                out.write_all(&frame.header.encode())?;
+                out.write_all(&frame.body[..1])?;
+                out.flush()?;
+                std::process::exit(19);
+            }
+            if fragment {
+                let mut bytes = Vec::new();
+                frame.write(&mut bytes)?;
+                for part in bytes.chunks(3) {
+                    out.write_all(part)?;
+                    out.flush()?;
+                }
+            } else {
+                frame.write(&mut out)?;
+            }
+        }
+        io::Result::Ok(())
+    })?;
+    let peer = Arc::new(Peer {
+        generation,
+        case: case.into(),
+        trace_events: AtomicUsize::new(0),
+        bundle: bundle.into(),
+        operations,
+        output,
+        state: Mutex::default(),
+    });
+    let mut input = io::stdin().lock();
+    let mut last_request = 0u64;
+    loop {
+        let mut buf = [0; HEADER];
+        if input.read(&mut buf[..1])? == 0 {
+            return Ok(());
+        }
+        input.read_exact(&mut buf[1..])?;
+        let h = Header::decode(&buf, generation, limits.control_bytes, true)?;
+        if h.kind == Kind::Request {
+            if last_request.checked_add(1) != Some(h.request) {
+                return Err(invalid());
+            }
+            last_request = h.request;
+        } else if h.request > last_request {
+            return Err(invalid());
+        }
+        if matches!(h.kind, Kind::UpstreamBytes | Kind::UpstreamFailed) {
+            let s = peer.state.lock().unwrap();
+            let (seq, count, _) = s
+                .active
+                .get(&h.request)
+                .and_then(|a| a.callback.as_ref())
+                .ok_or_else(invalid)?;
+            if h.child != *seq || h.length > *count {
+                return Err(invalid());
+            }
+        }
+        let mut body = vec![0; h.length as usize];
+        input.read_exact(&mut body)?;
+        let pause = case == "backpressure"
+            && h.kind == Kind::Request
+            && matches!(
+                serde_json::from_slice::<Request>(&body),
+                Ok(Request::Read { offset: 0, .. })
+            );
+        peer.command(Frame { header: h, body }, limits)?;
+        if pause {
+            while !bundle.join("drain").exists() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}

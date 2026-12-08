@@ -138,6 +138,7 @@ where
     check_source_inputs(&presentation_plan.entries, &preparation)?;
     let mut output_vfs = materialize_presentation_plan(&presentation_plan, options)?;
     adopt_files(&mut output_vfs, &preparation)?;
+    preparation.check_providers()?;
 
     Ok(PipelineTrace {
         objects: traced_objects,

@@ -1,10 +1,9 @@
 //! Direct-child supervision. Negotiation owns all three pipe ends on one thread.
-//! A successful serving child transfers to one monitor until exit or shutdown.
+//! A negotiated child transfers its prepared pipes to the serving dispatcher.
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use retromount_protocol::native::{read_frame, write_frame, Control};
@@ -14,7 +13,7 @@ use super::discovery::Entry;
 const TIMEOUT: Duration = Duration::from_secs(2);
 const GRACE: Duration = Duration::from_millis(250);
 const POLL: Duration = Duration::from_millis(5);
-const MAX_CHILDREN: usize = 16;
+pub(super) const MAX_CHILDREN: usize = 16;
 const STDERR_BYTES: usize = 4096;
 
 static CHILDREN: AtomicUsize = AtomicUsize::new(0);
@@ -197,7 +196,7 @@ impl Process {
                 "serving process exited with {status}"
             )));
         }
-        // Until D2, a live ready process keeps its protocol stream open and idle.
+        // No operation was issued yet. Any unsolicited data is invalid.
         match pipe::read(self.child.stdout.as_mut().unwrap(), &mut [0]) {
             Err(e)
                 if matches!(
@@ -296,86 +295,8 @@ pub(super) fn probe(entry: &Entry) -> io::Result<Control> {
     result.map_err(|e| process.diagnose(e))
 }
 
-enum Request {
-    Check(SyncSender<()>),
-    Stop,
-}
-
-pub(super) struct Serving {
-    pub pid: u32,
-    requests: SyncSender<Request>,
-    monitor: Option<JoinHandle<()>>,
-}
-
-impl Serving {
-    pub fn start(
-        entry: &Entry,
-        hello: Control,
-        validate: impl FnOnce(Control) -> io::Result<()>,
-    ) -> io::Result<Self> {
-        let deadline = Instant::now() + TIMEOUT;
-        let mut process = Process::start(entry, "--serve")?;
-        let result = (|| {
-            let mut io = Exchange {
-                process: &mut process,
-                deadline,
-            };
-            write_frame(&mut io, &hello)?;
-            validate(read_frame(&mut io)?)?;
-            process.tick(deadline)?;
-            process.check_serving()
-        })();
-        result.map_err(|e| process.diagnose(e))?;
-        let (requests, rx) = mpsc::sync_channel(1);
-        let pid = process.child.id();
-        let monitor = thread::Builder::new()
-            .name(format!("provider-{pid}"))
-            .spawn(move || monitor(process, rx))?;
-        Ok(Self {
-            pid,
-            requests,
-            monitor: Some(monitor),
-        })
-    }
-
-    pub fn check(&self) -> io::Result<()> {
-        let retired = || io::Error::other(format!("serving process {} retired", self.pid));
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.requests
-            .send(Request::Check(tx))
-            .map_err(|_| retired())?;
-        rx.recv_timeout(TIMEOUT).map_err(|_| retired())
-    }
-}
-
-fn monitor(mut process: Process, requests: Receiver<Request>) {
-    loop {
-        let request = requests.recv_timeout(POLL);
-        if process.check_serving().is_err() || process.drain().is_err() {
-            return;
-        }
-        match request {
-            Ok(Request::Check(reply)) => {
-                let _ = reply.send(());
-            }
-            Err(RecvTimeoutError::Timeout) => (),
-            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                process.child.stdin.take(); // EOF requests a graceful shutdown.
-                let _ = process.wait_until(Instant::now() + GRACE);
-                return;
-            }
-        }
-    }
-}
-
-impl Drop for Serving {
-    fn drop(&mut self) {
-        let _ = self.requests.send(Request::Stop);
-        if let Some(monitor) = self.monitor.take() {
-            let _ = monitor.join();
-        }
-    }
-}
+mod dispatch;
+pub(super) use dispatch::Serving;
 
 #[cfg(test)]
 mod tests {

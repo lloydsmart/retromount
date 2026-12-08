@@ -1,7 +1,9 @@
+use super::admission::{Accounting, Budget, Runtime};
+use super::remote::BoundOperation;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use retromount_protocol::native::{
     Advertisement, Control, Limits, Operation, Provider, Signature, PROTOCOL,
@@ -22,10 +24,11 @@ pub struct Binding {
     pub operation: Operation,
 }
 
-struct Instance {
-    process: process::Serving,
-    generation: u64,
-    limits: Limits,
+pub(super) struct Instance {
+    pub runtime: Arc<Runtime>,
+    pub process: process::Serving,
+    pub generation: u64,
+    pub limits: Limits,
 }
 
 type Startup<T> = OnceLock<io::Result<T>>;
@@ -34,7 +37,7 @@ struct Slot<'a> {
     entry: &'a Entry,
     provider: &'a Provider,
     probe: Startup<Advertisement>,
-    serving: Startup<Instance>,
+    serving: Startup<Arc<Instance>>,
 }
 
 fn check_advertisement(mut ad: Advertisement, provider: &Provider) -> io::Result<Advertisement> {
@@ -76,56 +79,65 @@ impl Slot<'_> {
         })
     }
 
-    fn start(&self) -> io::Result<Instance> {
+    fn start(&self, runtime: Arc<Runtime>) -> io::Result<Arc<Instance>> {
         let probe = self.probe()?;
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let generation = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| io::Error::other("provider generations exhausted"))?;
-        let limits = Limits::HOST
-            .negotiate(probe.limits)
-            .map_err(io::Error::other)?;
+        let offer = Limits {
+            in_flight: runtime.budget.endpoint_slots.min(Limits::HOST.in_flight),
+            ..Limits::HOST
+        };
+        let limits = offer.negotiate(probe.limits).map_err(io::Error::other)?;
         let hello = Control::Hello {
             generation,
             protocol: PROTOCOL,
-            limits: Limits::HOST,
+            limits: offer,
         };
-        let process = process::Serving::start(self.entry, hello, |response| {
-            let Control::Ready {
-                generation: echoed,
-                protocol,
-                limits: accepted,
-                advertisement,
-            } = response
-            else {
-                return Err(io::Error::other("expected serving ready frame"));
-            };
-            if echoed != generation || protocol != PROTOCOL || accepted != limits {
-                return Err(io::Error::other(
-                    "serving generation, protocol or negotiated limits differ",
-                ));
-            }
-            if &check_advertisement(advertisement, self.provider)? != probe {
-                return Err(io::Error::other("serving advertisement differs from probe"));
-            }
-            Ok(())
-        })?;
-        Ok(Instance {
+        let process =
+            process::Serving::start(self.entry, hello, limits, runtime.clone(), |response| {
+                let Control::Ready {
+                    generation: echoed,
+                    protocol,
+                    limits: accepted,
+                    advertisement,
+                } = response
+                else {
+                    return Err(io::Error::other("expected serving ready frame"));
+                };
+                if echoed != generation || protocol != PROTOCOL || accepted != limits {
+                    return Err(io::Error::other(
+                        "serving generation, protocol or negotiated limits differ",
+                    ));
+                }
+                if &check_advertisement(advertisement, self.provider)? != probe {
+                    return Err(io::Error::other("serving advertisement differs from probe"));
+                }
+                Ok(())
+            })?;
+        Ok(Arc::new(Instance {
+            runtime,
             process,
             generation,
             limits,
-        })
+        }))
     }
 }
 
 /// An inventory supplies immutable metadata. Each session owns its own single-flight
-/// slots. Exclusive shutdown waits for all outstanding borrows by construction.
+/// slots. Exports can retain an instance after preparation drops the session.
 pub struct Session<'a> {
+    runtime: Arc<Runtime>,
     slots: BTreeMap<&'a str, Slot<'a>>,
 }
 
 impl<'a> Session<'a> {
     pub fn new(inventory: &'a Inventory) -> Self {
+        Self::with_budget(inventory, Budget::default())
+    }
+
+    pub fn with_budget(inventory: &'a Inventory, budget: Budget) -> Self {
         let slots = inventory
             .entries()
             .iter()
@@ -143,7 +155,10 @@ impl<'a> Session<'a> {
                 )
             })
             .collect();
-        Self { slots }
+        Self {
+            slots,
+            runtime: Runtime::new(budget),
+        }
     }
 
     fn slot(&self, id: &str) -> io::Result<&Slot<'a>> {
@@ -156,7 +171,12 @@ impl<'a> Session<'a> {
         self.slot(id)?.probe()
     }
 
-    pub fn bind(&self, id: &str, operation: &str, required: &Signature) -> io::Result<Binding> {
+    fn selected(
+        &self,
+        id: &str,
+        operation: &str,
+        required: &Signature,
+    ) -> io::Result<(&Arc<Instance>, &Operation)> {
         let slot = self.slot(id)?;
         let op = slot
             .provider
@@ -166,11 +186,16 @@ impl<'a> Session<'a> {
             .ok_or_else(|| {
                 io::Error::other(format!("no matching operation signature for {operation}"))
             })?;
-        let instance = slot.cached(&slot.serving, "serve", || slot.start())?;
+        let instance = slot.cached(&slot.serving, "serve", || slot.start(self.runtime.clone()))?;
         instance.process.check()?;
+        Ok((instance, op))
+    }
+
+    pub fn bind(&self, id: &str, operation: &str, required: &Signature) -> io::Result<Binding> {
+        let (instance, op) = self.selected(id, operation, required)?;
         Ok(Binding {
             provider_id: id.into(),
-            implementation_version: slot.provider.implementation_version.clone(),
+            implementation_version: self.slot(id)?.provider.implementation_version.clone(),
             generation: instance.generation,
             pid: instance.process.pid,
             limits: instance.limits,
@@ -179,13 +204,44 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Resolve a live operation independently of the printable Binding snapshot.
+    pub fn operation(
+        &self,
+        id: &str,
+        operation: &str,
+        required: &Signature,
+    ) -> io::Result<BoundOperation> {
+        let (instance, operation) = self.selected(id, operation, required)?;
+        let slot = self.slot(id)?;
+        if !slot.probe()?.brokered_reads {
+            return Err(io::Error::other("provider lacks brokered reads"));
+        }
+        Ok(BoundOperation::new(instance.clone(), operation.clone()))
+    }
+
+    pub fn accounting(&self) -> Accounting {
+        self.runtime.usage.lock().unwrap().clone()
+    }
+
     /// Close one provider and permanently remove its eligibility from this session.
     pub fn retire(&mut self, id: &str) {
-        self.slots.remove(id);
+        if let Some(slot) = self.slots.remove(id) {
+            if let Some(Ok(instance)) = slot.serving.get() {
+                instance.process.stop();
+            }
+        }
     }
 
     /// Consume the session and synchronously stop and reap its serving children.
     pub fn shutdown(self) {
-        drop(self);
+        self.runtime.closed.store(true, Ordering::Release);
+        self.runtime
+            .wait_settled(std::time::Duration::from_millis(250));
+        for slot in self.slots.values() {
+            if let Some(Ok(instance)) = slot.serving.get() {
+                instance.process.stop();
+            }
+        }
+        self.runtime.wait_settled(std::time::Duration::from_secs(1));
     }
 }

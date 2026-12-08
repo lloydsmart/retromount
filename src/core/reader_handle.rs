@@ -15,6 +15,7 @@ type ReaderOpener = dyn Fn() -> io::Result<Box<dyn Reader>> + Send + Sync;
 enum Opener {
     Local(Arc<ReaderOpener>),
     Grant(Arc<GrantBinding>),
+    Remote(Arc<crate::native::RemoteExport>),
 }
 
 /// A clonable, opaque handle that can open a live random-access reader.
@@ -45,10 +46,24 @@ impl ReaderHandle {
         }
     }
 
+    pub(crate) fn from_remote(export: Arc<crate::native::RemoteExport>) -> Self {
+        Self {
+            id: "native-reader".into(),
+            open: Opener::Remote(export),
+        }
+    }
+
+    pub(crate) fn remote(&self) -> Option<&Arc<crate::native::RemoteExport>> {
+        match &self.open {
+            Opener::Remote(export) => Some(export),
+            _ => None,
+        }
+    }
+
     pub(crate) fn grant(&self) -> Option<&GrantBinding> {
         match &self.open {
             Opener::Grant(binding) => Some(binding),
-            Opener::Local(_) => None,
+            _ => None,
         }
     }
 
@@ -89,6 +104,7 @@ impl ReaderHandle {
         match &self.open {
             Opener::Local(open) => open(),
             Opener::Grant(binding) => binding.open(),
+            Opener::Remote(export) => export.open(export.access),
         }
     }
 }

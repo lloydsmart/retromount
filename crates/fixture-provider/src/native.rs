@@ -1,7 +1,8 @@
 //! The compiled-in descriptor supplies this executable's own operations. Test
 //! scenarios are opt-in files in the synthetic bundle, independent of host code.
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
+mod serving;
 use std::thread;
 use std::time::Duration;
 
@@ -73,6 +74,7 @@ pub fn run(mode: &str) -> io::Result<()> {
         _ => (),
     }
     let mut advertisement = Advertisement {
+        brokered_reads: true,
         provider,
         limits: Limits {
             control_bytes: 32768,
@@ -116,6 +118,7 @@ pub fn run(mode: &str) -> io::Result<()> {
             generation += 1;
         }
         let protocol = if fault == "protocol" { 9 } else { protocol };
+        let operations = advertisement.provider.operations.clone();
         write_frame(
             &mut io::stdout().lock(),
             &Control::Ready {
@@ -132,15 +135,22 @@ pub fn run(mode: &str) -> io::Result<()> {
             File::create(bundle.join("drained"))?;
         }
         if fault == "die" {
-            while !bundle.join("exit-now").exists() {
-                thread::sleep(Duration::from_millis(5));
-            }
-            return Ok(());
+            let signal = bundle.join("exit-now");
+            thread::Builder::new().spawn(move || {
+                while !signal.exists() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                std::process::exit(17);
+            })?;
         }
-        // D1 has no further operations. Host EOF is the graceful close signal.
-        if io::stdin().lock().read(&mut [0])? != 0 {
-            return Err(io::Error::other("unexpected data"));
+        if fault == "inherit" {
+            // This descendant deliberately retains the serving stdout/stderr.
+            // Its own watchdog bounds its lifetime if the test is interrupted.
+            let _descendant = std::process::Command::new(&executable)
+                .arg("--hold-pipes")
+                .spawn()?;
         }
+        serving::run(bundle, fault, limits, generation, operations)?;
         if fault == "ignore-close" {
             pause();
         }
@@ -148,5 +158,17 @@ pub fn run(mode: &str) -> io::Result<()> {
             File::create(bundle.join("closed"))?;
         }
     }
+    Ok(())
+}
+
+pub fn hold_pipes() -> io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let bundle = exe.parent().unwrap();
+    File::create(bundle.join("inherited"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while !bundle.join("proceed").exists() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    File::create(bundle.join("descendant-done"))?;
     Ok(())
 }

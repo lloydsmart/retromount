@@ -1,7 +1,14 @@
 //! Host-side discovery and ownership of persistent native providers.
+mod admission;
 mod discovery;
 mod process;
+mod remote;
 mod session;
 
+pub use admission::{
+    host_usage, Accounting, Budget, Cancellation, Usage, LANE_BYTES, MANAGEMENT_BYTES,
+};
 pub use discovery::{Discovery, Entry, Inventory, Status};
+pub(crate) use remote::RemoteExport;
+pub use remote::{BoundOperation, ExportSpec};
 pub use session::{Binding, Session};

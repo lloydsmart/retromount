@@ -315,6 +315,7 @@ impl std::hash::Hash for NamespaceId {
 /// the same structured source object. Traces hold only a weak lookup context.
 pub(crate) struct Preparation {
     pub(crate) account: OwnedAccount,
+    required: Mutex<Vec<Arc<crate::native::RemoteExport>>>,
     admitted: Mutex<HashMap<(NamespaceId, SourceOrigin), InputContent>>,
 }
 
@@ -323,7 +324,18 @@ impl Preparation {
         Ok(Arc::new(Self {
             account: OwnedAccount::new(Arc::new(ContentBroker::default()))?,
             admitted: Mutex::default(),
+            required: Mutex::default(),
         }))
+    }
+
+    /// Check required generations at the publication boundary, including ones
+    /// whose bytes have already been materialized into an inline output.
+    pub(crate) fn check_providers(&self) -> io::Result<()> {
+        let required = self.required.lock().unwrap().clone();
+        for export in required {
+            export.check()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn admit(self: &Arc<Self>, object: &mut SourceObject) -> io::Result<()> {
@@ -343,13 +355,20 @@ impl Preparation {
                 }
                 input.clone()
             }
-            Entry::Vacant(entry) => entry
-                .insert(self.account.register(
+            Entry::Vacant(entry) => {
+                let input = self.account.register(
                     object.content.handle.clone(),
                     object.content.size,
                     object.content.mode(),
-                )?)
-                .clone(),
+                )?;
+                if let Some(export) = object.content.handle.remote() {
+                    let mut required = self.required.lock().unwrap();
+                    if !required.iter().any(|r| Arc::ptr_eq(r, export)) {
+                        required.push(export.clone());
+                    }
+                }
+                entry.insert(input).clone()
+            }
         };
         object.content = content;
         object.namespace.admission = Some(Arc::downgrade(self));

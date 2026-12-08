@@ -112,12 +112,16 @@ impl ChdReader {
 }
 
 impl Reader for ChdReader {
+    fn check_stable(&mut self) -> io::Result<()> {
+        self.source.check_stable()
+    }
+
     fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
         if offset >= self.logical_bytes || buffer.is_empty() {
             return Ok(0);
         }
 
-        self.source.check_stable()?;
+        self.check_stable()?;
         let requested = (self.logical_bytes - offset).min(buffer.len() as u64) as usize;
         let mut copied = 0;
 

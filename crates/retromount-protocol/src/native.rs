@@ -212,6 +212,8 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Advertisement {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brokered_reads: bool,
     pub provider: Provider,
     pub limits: Limits,
 }
@@ -279,3 +281,5 @@ mod tests {
         }
     }
 }
+
+pub mod serving;
