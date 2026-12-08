@@ -8,10 +8,9 @@ use retromount::core::vfs::FileBacking;
 use retromount::core::vfs_reader::open_vfs_file;
 use retromount::engine::components::pipeline_components;
 use retromount::engine::mount::prepare_mount_session;
-use retromount::engine::pipeline::{run_pipeline_with_presentation_options, PipelineOptions};
+use retromount::engine::pipeline::{run_pipeline_with_plan_builder, PipelineOptions};
 use retromount::input::directory_source::DirectoryInputSource;
 use retromount::output::capabilities::Format;
-use retromount::output::materialize::materialize_plan;
 use retromount::output::plan::{GeneratedArtifact, PlanEntry, PlannedArtifactKind};
 use retromount::output::presentation_compile::compile_presentation_spec;
 use retromount::output::presentation_spec::{LayoutSpec, PresentationSpec, SelectSpec};
@@ -379,33 +378,6 @@ fn independent_multi_disc_chd_rules_reference_their_own_sets() {
 
 fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
     let components = pipeline_components("duckstation").unwrap();
-    let trace = run_pipeline_with_presentation_options(
-        &DirectoryInputSource::new(input),
-        components.identifier.as_ref(),
-        components.decoder.as_ref(),
-        &components.presentation,
-        &components.policy,
-        &PipelineOptions {
-            normalization: components.normalization,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let [NormalizedContent::Game(game)] = trace.normalized.as_slice() else {
-        panic!("expected one multi-disc game")
-    };
-    // Appending a disc suffix to a playlist ID would collide with this second game's playlist.
-    let mut other = game.clone();
-    other.id = ContentId::new(format!("{}:disc:1", game.id));
-    other.title = "Other Game".into();
-    // One source can also yield two games with exactly the same semantic ID.
-    let mut shared_id = game.clone();
-    shared_id.title = "Another Game".into();
-    let content = [
-        NormalizedContent::Game(game.clone()),
-        NormalizedContent::Game(other),
-        NormalizedContent::Game(shared_id),
-    ];
     let rule = components
         .presentation
         .files
@@ -421,8 +393,40 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
             .map(|dir| rule.clone().in_directory([dir]))
             .to_vec(),
     );
-    let plan = compile_presentation_spec(&spec, &content, &components.policy);
-    let root = materialize_plan(&plan).unwrap();
+    let mut saved_plan = None;
+    let root = run_pipeline_with_plan_builder(
+        &DirectoryInputSource::new(input),
+        components.identifier.as_ref(),
+        components.decoder.as_ref(),
+        &components.policy,
+        &PipelineOptions {
+            normalization: components.normalization,
+            ..Default::default()
+        },
+        |items, policy| {
+            let [NormalizedContent::Game(game)] = items else {
+                panic!("expected one multi-disc game")
+            };
+            // Appending a disc suffix to a playlist ID would collide with this second game's playlist.
+            let mut other = game.clone();
+            other.id = ContentId::new(format!("{}:disc:1", game.id));
+            other.title = "Other Game".into();
+            // One source can also yield two games with exactly the same semantic ID.
+            let mut shared_id = game.clone();
+            shared_id.title = "Another Game".into();
+            let content = [
+                NormalizedContent::Game(game.clone()),
+                NormalizedContent::Game(other),
+                NormalizedContent::Game(shared_id),
+            ];
+            let plan = compile_presentation_spec(&spec, &content, policy);
+            saved_plan = Some(plan.clone());
+            plan
+        },
+    )
+    .unwrap()
+    .output_vfs;
+    let plan = saved_plan.unwrap();
 
     let mut ids = HashSet::new();
     for entry in &plan.entries {
@@ -624,4 +628,196 @@ fn push_u32(bytes: &mut Vec<u8>, value: u32) {
 
 fn push_u64(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_be_bytes());
+}
+
+#[test]
+fn validated_chd_binding_is_required_even_if_tracks_name_an_existing_chd() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Original.chd");
+    fs::write(&path, cd_chd_fixture(true)).unwrap();
+    let components = pipeline_components("duckstation").unwrap();
+    let result = run_pipeline_with_plan_builder(
+        &DirectoryInputSource::new(dir.path()),
+        components.identifier.as_ref(),
+        components.decoder.as_ref(),
+        &components.policy,
+        &PipelineOptions {
+            normalization: components.normalization,
+            ..Default::default()
+        },
+        |contents, policy| {
+            let mut contents = contents.to_vec();
+            let NormalizedContent::Game(game) = &mut contents[0] else {
+                panic!()
+            };
+            let retromount::core::content::GamePart::Disc(disc) = &mut game.parts[0] else {
+                panic!()
+            };
+            let native = disc.native_chd.take().unwrap();
+            assert_eq!(native.content().size, fs::metadata(&path).unwrap().len());
+            assert_eq!(
+                native.origin(),
+                &retromount::core::source::SourceOrigin::Filesystem(path.clone())
+            );
+            compile_presentation_spec(&components.presentation, &contents, policy)
+        },
+    );
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("validated native CHD binding"));
+}
+
+#[test]
+fn native_chd_bytes_are_independent_of_track_provenance_and_decoded_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = cd_chd_fixture(true);
+    let path = dir.path().join("Disc.chd");
+    fs::write(&path, &bytes).unwrap();
+    let components = pipeline_components("duckstation").unwrap();
+    let root = run_pipeline_with_plan_builder(
+        &DirectoryInputSource::new(dir.path()),
+        components.identifier.as_ref(),
+        components.decoder.as_ref(),
+        &components.policy,
+        &PipelineOptions {
+            normalization: components.normalization,
+            ..Default::default()
+        },
+        |contents, policy| {
+            let mut contents = contents.to_vec();
+            let NormalizedContent::Game(game) = &mut contents[0] else {
+                panic!()
+            };
+            let retromount::core::content::GamePart::Disc(disc) = &mut game.parts[0] else {
+                panic!()
+            };
+            for track in &mut disc.cd_disc.as_mut().unwrap().tracks {
+                track.source = retromount::core::source::SourceRef::new("descriptive track origin");
+                track.encoded_content =
+                    retromount::core::reader_handle::ReaderHandle::new("unused", || {
+                        panic!("native passthrough opened a decoded track")
+                    });
+            }
+            compile_presentation_spec(&components.presentation, &contents, policy)
+        },
+    )
+    .unwrap()
+    .output_vfs;
+    let file = root.find_file("PS1/Disc/Disc (Disc 1).chd").unwrap();
+    let mut result = vec![0; bytes.len()];
+    assert_eq!(
+        open_vfs_file(file)
+            .unwrap()
+            .read_at(0, &mut result)
+            .unwrap(),
+        bytes.len()
+    );
+    assert_eq!(result, bytes);
+}
+
+#[test]
+fn selected_zip_cue_resolves_scoped_companions_and_bounds_nested_track_views() {
+    use retromount::core::source::SourceObject;
+    use retromount::input::identify::{InputIdentifier, InputIdentity};
+    use retromount::input::source::{InputSource, InputSourceKind};
+    use retromount::input::zip_source::ZipInputSource;
+    use std::io::{self, ErrorKind};
+
+    struct CheckLiveLookup<'a>(&'a dyn InputIdentifier);
+    impl InputIdentifier for CheckLiveLookup<'_> {
+        fn identify(&self, cue: &SourceObject) -> io::Result<InputIdentity> {
+            let lookup = |reference: &str| cue.namespace.resolve(&cue.origin, Path::new(reference));
+            for reference in ["../tracks/audio.bin", r"..\tracks\audio.bin"] {
+                assert_eq!(lookup(reference)?.name, "tracks/audio.bin");
+            }
+            for (reference, kind) in [
+                ("../../outside.bin", ErrorKind::InvalidInput),
+                ("/tracks/audio.bin", ErrorKind::InvalidInput),
+                ("../tracks/AUDIO.bin", ErrorKind::NotFound),
+            ] {
+                assert_eq!(lookup(reference).unwrap_err().kind(), kind, "{reference}");
+            }
+            self.0.identify(cue)
+        }
+    }
+
+    struct SelectedCue(ZipInputSource);
+    impl InputSource for SelectedCue {
+        fn kind(&self) -> InputSourceKind {
+            InputSourceKind::Zip
+        }
+        fn enumerate(&self) -> std::io::Result<Vec<SourceObject>> {
+            Ok(self
+                .0
+                .enumerate()?
+                .into_iter()
+                .filter(|o| o.name.ends_with(".cue"))
+                .collect())
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("collection#1.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("discs/Game.cue", stored).unwrap();
+    zip.write_all(b"FILE \"../tracks/audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 00 00:00:01\n INDEX 01 00:00:02\n").unwrap();
+    let audio: Vec<u8> = (0..3 * 2352).map(|i| (i / 2352) as u8).collect();
+    zip.start_file("tracks/audio.bin", stored).unwrap();
+    zip.write_all(&audio).unwrap();
+    zip.start_file("discs/Game.SBI", stored).unwrap();
+    zip.write_all(&sbi_fixture(7)).unwrap();
+    zip.finish().unwrap();
+    let components = pipeline_components("duckstation").unwrap();
+    let trace = retromount::engine::pipeline::run_pipeline_with_presentation_options(
+        &SelectedCue(ZipInputSource::new(&path)),
+        &CheckLiveLookup(components.identifier.as_ref()),
+        components.decoder.as_ref(),
+        &components.presentation,
+        &components.policy,
+        &PipelineOptions {
+            normalization: components.normalization,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(trace.objects.len(), 1);
+    let cue = &trace.objects[0].object;
+    assert_eq!(
+        cue.namespace
+            .resolve(&cue.origin, Path::new("../tracks/audio.bin"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::PermissionDenied
+    );
+    let file = trace
+        .output_vfs
+        .find_file("PS1/Game/Game (Disc 1) (Track 01).bin")
+        .unwrap();
+    let mut reader = open_vfs_file(file).unwrap();
+    assert_eq!(reader.len(), 2 * 2352);
+    let mut pair = [0; 2];
+    assert_eq!(reader.read_at(2351, &mut pair).unwrap(), 2);
+    assert_eq!(pair, [1, 2]);
+    let sidecar = trace
+        .output_vfs
+        .find_file("PS1/Game/Game (Disc 1).sbi")
+        .unwrap();
+    let mut result = [0; 18];
+    assert_eq!(
+        open_vfs_file(sidecar)
+            .unwrap()
+            .read_at(0, &mut result)
+            .unwrap(),
+        18
+    );
+    assert_eq!(result.as_slice(), sbi_fixture(7));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(32)
+        .unwrap();
+    assert!(reader.read_at(0, &mut pair).is_err());
+    assert!(open_vfs_file(sidecar).is_err());
 }

@@ -59,6 +59,10 @@ impl Reader for RangeReader {
         Ok(count)
     }
 
+    fn check_stable(&mut self) -> io::Result<()> {
+        self.source.check_stable()
+    }
+
     fn len(&self) -> u64 {
         self.length
     }

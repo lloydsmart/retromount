@@ -1,7 +1,7 @@
 # ZIP entry names
 
-Retromount identifies ZIP members by their exact decoded names in source
-references of the form `zip:<archive>#<entry-name>`. CP437 and UTF-8 names use
+Retromount identifies ZIP members by archive scope and exact decoded name.
+Inspection displays provenance as `zip:<archive>#<entry-name>`. CP437 and UTF-8 names use
 the same read paths. Matching is case-sensitive and does not apply Unicode
 normalisation.
 
@@ -13,7 +13,7 @@ the ambiguous name. Rename the conflicting members before loading the archive.
 
 Enumeration rejects duplicate decoded file names before returning source
 objects. Direct reads and source-reference resolution require one exact decoded
-match; compressed reads repeat this check when reopening the archive. A missing
+match. Each independent open verifies the archive identity. A missing
 decoded name returns `NotFound`.
 
 We deliberately do not prefer UTF-8 members or use archive order to break ties.
@@ -22,16 +22,18 @@ while opening only one payload. Raw-byte lookup alone also cannot establish deco
 The ZIP library recognises valid UTF-8 bytes even when the UTF-8 flag is clear,
 so unflagged UTF-8 members participate in this check as well.
 
-The resolver scans central-directory names without opening or decompressing
-payloads. This is O(number of entries) per lookup, including compressed-entry
-reopening. An unconditional raw-name fast path cannot establish uniqueness.
-A future validated index could avoid repeated scans, but must preserve the
-same matching and ambiguity rules.
+The namespace indexes the decoded file names once per admission. It preserves
+the exact decoded name for opening the member. Relative lookup resolves dot
+and parent components within the archive. Names that reach the same lookup
+location are ambiguous and fail admission. A member
+open scans central-directory names to verify uniqueness. Compressed reads use
+the selected index in that open archive and replay the stream to the requested
+offset. Stored reads use a checked byte window on the open file.
 
-This policy addresses distinct raw names decoding to the same name. It does
-not add general archive validation or change how the ZIP library handles
-duplicate identical raw-name records. It also does not make open readers
-stable snapshots of an archive that is replaced or modified.
+The ZIP library determines how duplicate identical raw-name records are
+exposed. Retromount checks all decoded names exposed by the library.
+The local broker checks backing identity on future opens and reads.
+[Local source stability](architecture/adr-015-host-brokered-content.md#stability-of-live-reads)
 
 ## Regression coverage
 
@@ -41,12 +43,12 @@ Deflate methods. It covers:
 
 - CP437 enumeration, source identities, content opening, direct readers and
   source-reference opening/resolution, with ASCII and UTF-8 controls.
-- Repeated, out-of-order reads and reads after EOF for compressed reopening.
+- Repeated, out-of-order reads and reads after EOF for replay on compressed members.
 - CUE-relative BIN lookup inside a CP437 directory, live BIN/logical reads,
   and matching, validation and byte-exact reading of an SBI sidecar.
 - Duplicate decoded names in either member order and both compression modes.
 - Valid unflagged UTF-8 names, both alone and colliding with CP437 names.
-- Collision detection when a compressed entry is reopened, and missing-name,
+- Rejection of changed compressed archives on read and decoded collisions on reopen, plus missing-name,
   case-sensitive and Unicode-normalisation controls.
 
 CUE and SBI entries are tested with both compression methods. BIN entries are

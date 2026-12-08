@@ -22,6 +22,15 @@ pub struct CueIndexEntry {
     pub sector: u64,
 }
 
+pub(crate) fn read_cue(
+    content: &crate::core::input_content::InputContent,
+) -> io::Result<Vec<CueFileEntry>> {
+    use std::io::Read;
+    let mut text = String::new();
+    crate::core::reader_cursor::ReaderCursor::new(content.open()?).read_to_string(&mut text)?;
+    parse_cue(&text)
+}
+
 pub fn parse_cue(cue_text: &str) -> io::Result<Vec<CueFileEntry>> {
     let mut files = Vec::new();
     let mut current_file: Option<CueFileEntry> = None;

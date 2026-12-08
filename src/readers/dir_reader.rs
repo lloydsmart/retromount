@@ -12,7 +12,10 @@ pub struct DirReader {
 
 impl DirReader {
     pub fn open(path: &Path) -> Result<Self> {
-        let file = File::open(path)?;
+        Self::from_file(File::open(path)?)
+    }
+
+    pub(crate) fn from_file(file: File) -> Result<Self> {
         let size = file.metadata()?.len();
 
         Ok(Self { file, size })

@@ -19,10 +19,19 @@ impl BasicEncoder {
         artifact: &SourceArtifact,
     ) -> Result<MaterializedArtifact, io::Error> {
         match artifact.inputs.as_slice() {
-            [input] => Ok(MaterializedArtifact::SourceBacked {
-                source: input.source.clone(),
-                size: input.resolved_size()?,
-            }),
+            [input] => {
+                let size = input.resolved_size()?;
+                Ok(match &input.original {
+                    Some(content) => MaterializedArtifact::ReaderBacked {
+                        handle: content.handle.clone(),
+                        size,
+                    },
+                    None => MaterializedArtifact::SourceBacked {
+                        source: input.source.clone(),
+                        size,
+                    },
+                })
+            }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "basic encoder does not support multi-source source-backed artifacts",
@@ -216,10 +225,12 @@ mod tests {
             ArtifactId::new("merged"),
             PlannedArtifactKind::SourceBacked(SourceArtifact::multiple(vec![
                 SourceArtifactInput {
+                    original: None,
                     source: SourceRef::new("file:/roms/part1.bin"),
                     size: Some(100),
                 },
                 SourceArtifactInput {
+                    original: None,
                     source: SourceRef::new("file:/roms/part2.bin"),
                     size: Some(200),
                 },

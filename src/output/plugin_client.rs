@@ -5,7 +5,7 @@ use crate::output::plugin_protocol::{
     MaterializationResponse, PluginManifest, ProtocolError,
 };
 use crate::output::plugin_protocol_conversion::{
-    from_materialization_response, to_materialization_request,
+    bind_materialization_response, to_materialization_request,
 };
 
 pub trait EncoderPluginClient: Send + Sync {
@@ -32,7 +32,7 @@ pub fn materialize_via_plugin(
     validate_materialization_request(&request, &manifest)?;
 
     let response = client.materialize(&request)?;
-    from_materialization_response(response)
+    bind_materialization_response(response, artifact)
 }
 
 #[cfg(test)]

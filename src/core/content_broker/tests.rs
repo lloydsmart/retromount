@@ -561,3 +561,107 @@ fn independent_reads_progress_while_an_admitted_read_finishes_after_release() {
         assert_eq!(blocked.join().unwrap(), 1);
     });
 }
+
+#[test]
+fn published_transform_owns_its_bounded_input_after_origin_retires() {
+    let broker = Arc::new(ContentBroker::default());
+    let preparation = OwnedAccount::new(broker.clone()).unwrap();
+    let witness = Arc::new(());
+    let lifetime = Arc::downgrade(&witness);
+    let source = preparation
+        .register(
+            ReaderHandle::new("same", move || {
+                let _keep = &witness;
+                Ok(Box::new(InlineReader::new(b"__012345__".to_vec())))
+            }),
+            10,
+            Access::RandomAccess,
+        )
+        .unwrap();
+    let extent = source.handle.slice(2, 6).unwrap().slice(1, 4).unwrap();
+    let transformed = extent
+        .transform("project".into(), 2, |input| {
+            assert_eq!(input.len(), 4);
+            Ok(Box::new(RangeReader::new(input, 1, 2)?))
+        })
+        .unwrap();
+
+    // Retire the grants used to construct the transform before adopting it.
+    for handle in [&source.handle, &extent] {
+        preparation
+            .recipient
+            .revoke(handle.grant().unwrap().grant)
+            .unwrap();
+        assert!(handle.open().is_err());
+    }
+    let first = preparation.adopt(&transformed, 2).unwrap();
+    let second = preparation.adopt(&transformed, 1).unwrap();
+    drop(preparation);
+    assert!(transformed.open().is_err());
+    drop(first);
+    let mut surviving_lease = second.open().unwrap();
+    drop(second);
+    let mut bytes = [0; 3];
+    assert_eq!(surviving_lease.read_at(0, &mut bytes).unwrap(), 1);
+    assert_eq!(bytes, [b'2', 0, 0]);
+    assert!(lifetime.upgrade().is_some());
+    drop(surviving_lease);
+    assert!(lifetime.upgrade().is_none());
+    broker
+        .session
+        .with(|accounts| {
+            assert!(accounts.is_empty());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn adoption_and_transform_require_live_scoped_authority() {
+    let broker = Arc::new(ContentBroker::default());
+    let prep = OwnedAccount::new(broker.clone()).unwrap();
+    let other = OwnedAccount::new(broker.clone()).unwrap();
+    let id = broker
+        .register_generated(prep.recipient.id(), b"123", FULL)
+        .unwrap();
+    let handle = broker
+        .input_content(prep.recipient.id(), id)
+        .unwrap()
+        .handle;
+    let impostor = ReaderHandle::new(handle.id(), || unreachable!());
+    assert!(prep.adopt(&impostor, 3).is_err());
+    assert!(other.adopt(&handle, 3).is_err());
+    assert!(prep.adopt(&handle, 4).is_err());
+    // Root factories accept local sources only. Derived nodes have one
+    // immutable, already-existing parent and there is no edge mutation API.
+    assert!(prep.register(handle.clone(), 3, FULL.access).is_err());
+    for policy in [
+        GrantPolicy {
+            derive: false,
+            ..FULL
+        },
+        GrantPolicy {
+            access: Access::Replay,
+            ..FULL
+        },
+    ] {
+        let alias = prep.recipient.alias(id, policy).unwrap();
+        let input = broker.input_content(prep.recipient.id(), alias).unwrap();
+        assert!(input.handle.transform("invalid".into(), 3, Ok).is_err());
+    }
+    let alias = prep
+        .recipient
+        .alias(
+            id,
+            GrantPolicy {
+                delegate: false,
+                ..FULL
+            },
+        )
+        .unwrap();
+    let input = broker.input_content(prep.recipient.id(), alias).unwrap();
+    assert!(prep.adopt(&input.handle, 3).is_err());
+    prep.recipient.revoke(id).unwrap();
+    assert!(handle.transform("stale".into(), 3, Ok).is_err());
+    assert!(prep.adopt(&handle, 3).is_err());
+}

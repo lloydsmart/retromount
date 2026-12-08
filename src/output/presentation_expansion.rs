@@ -33,6 +33,8 @@ mod tests {
 
     fn disc_part(number: u32) -> GamePart {
         GamePart::Disc(DiscPart {
+            original: None,
+            native_chd: None,
             source: SourceRef::new(format!("file:/roms/disc{number}.cue")),
             disc_number: number,
             consumed_sources: vec![SourceRef::new(format!("file:/roms/disc{number}.bin"))],
@@ -43,6 +45,7 @@ mod tests {
 
     fn rom_part() -> GamePart {
         GamePart::Rom(RomPart {
+            original: None,
             source: SourceRef::new("file:/roms/game.bin"),
             size: 2048,
         })
@@ -51,6 +54,7 @@ mod tests {
     #[test]
     fn identifies_multi_disc_games() {
         let game = GameContent {
+            original: None,
             id: ContentId::new("ff7"),
             source: SourceRef::new("file:/roms/ff7-disc1.cue"),
             title: "Final Fantasy VII".to_string(),
@@ -65,6 +69,7 @@ mod tests {
     #[test]
     fn rejects_mixed_part_games_as_multi_disc() {
         let game = GameContent {
+            original: None,
             id: ContentId::new("mixed"),
             source: SourceRef::new("file:/roms/mixed.bin"),
             title: "Example".to_string(),
@@ -79,6 +84,7 @@ mod tests {
     #[test]
     fn sorts_disc_parts_by_disc_number() {
         let game = GameContent {
+            original: None,
             id: ContentId::new("example"),
             source: SourceRef::new("file:/roms/example-disc1.cue"),
             title: "Example".to_string(),

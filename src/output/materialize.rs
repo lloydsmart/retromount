@@ -429,10 +429,12 @@ mod tests {
                 ArtifactId::new("merged"),
                 PlannedArtifactKind::SourceBacked(SourceArtifact::multiple(vec![
                     SourceArtifactInput {
+                        original: None,
                         source: SourceRef::new("file:/roms/part1.bin"),
                         size: Some(100),
                     },
                     SourceArtifactInput {
+                        original: None,
                         source: SourceRef::new("file:/roms/part2.bin"),
                         size: Some(200),
                     },

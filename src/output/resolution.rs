@@ -343,10 +343,12 @@ mod tests {
             id: ArtifactId::new("playlist-1"),
             kind: PlannedArtifactKind::SourceBacked(SourceArtifact::multiple(vec![
                 SourceArtifactInput {
+                    original: None,
                     source: SourceRef::new("file:/roms/disc1.chd"),
                     size: Some(1024),
                 },
                 SourceArtifactInput {
+                    original: None,
                     source: SourceRef::new("file:/roms/disc2.chd"),
                     size: Some(2048),
                 },

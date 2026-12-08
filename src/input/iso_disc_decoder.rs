@@ -111,6 +111,8 @@ impl InputDecoder for IsoDiscDecoder {
         let (title, disc_number) = parse_disc_info_from_name(&raw_title);
 
         Ok(vec![DecodedContent::Disc(DecodedDiscContent {
+            original: Some(object.content.clone()),
+            native_chd: None,
             id: ContentId::new(object.name.clone()),
             source: object.source.clone(),
             title,

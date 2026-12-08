@@ -113,15 +113,15 @@ impl ChdDiscDecoder {
             ));
         }
 
-        let handle = content.handle.clone();
         Ok(LogicalDisc {
             media: DiscMedia::Dvd,
             sector_size: DVD_SECTOR_SIZE,
             sector_count: info.logical_bytes / u64::from(DVD_SECTOR_SIZE),
-            content: crate::core::reader_handle::ReaderHandle::new(
+            content: content.handle.transform(
                 format!("chd:{}", content.handle.id()),
-                move || Ok(Box::new(ChdReader::open(&handle)?)),
-            ),
+                info.logical_bytes,
+                |reader| Ok(Box::new(ChdReader::from_reader(reader)?)),
+            )?,
         })
     }
 
@@ -193,10 +193,13 @@ impl ChdDiscDecoder {
                         track.pregap,
                     )
                 };
-            if sector_count == 0 {
+            if sector_count == 0 || file_backed_pregap >= sector_count {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("CHD track {:02} has no encoded sectors", track.number),
+                    format!(
+                        "CHD track {:02} has no playable encoded sectors",
+                        track.number
+                    ),
                 ));
             }
 
@@ -207,17 +210,19 @@ impl ChdDiscDecoder {
                 0,
                 data_size,
                 format!("track-{:02}", track.number),
-            );
-            let subchannel_content = subchannel_format.map(|_| {
-                chd_sector_handle(
-                    content,
-                    extent_offset,
-                    sector_count,
-                    CD_DATA_SIZE,
-                    CD_SUBCHANNEL_SIZE,
-                    format!("track-{:02}-subchannel", track.number),
-                )
-            });
+            )?;
+            let subchannel_content = subchannel_format
+                .map(|_| {
+                    chd_sector_handle(
+                        content,
+                        extent_offset,
+                        sector_count,
+                        CD_DATA_SIZE,
+                        CD_SUBCHANNEL_SIZE,
+                        format!("track-{:02}-subchannel", track.number),
+                    )
+                })
+                .transpose()?;
             let indexes = if file_backed_pregap > 0 {
                 vec![
                     CdIndex {
@@ -384,18 +389,27 @@ fn chd_sector_handle(
     output_offset: u32,
     output_size: u32,
     suffix: String,
-) -> ReaderHandle {
-    let source = content.handle.clone();
-    ReaderHandle::new(format!("chd:{}:{suffix}", content.handle.id()), move || {
-        Ok(Box::new(InterleavedSectorReader::new(
-            Box::new(ChdReader::open(&source)?),
-            frame_offset * u64::from(CD_FRAME_SIZE),
-            sector_count,
-            u64::from(CD_FRAME_SIZE),
-            u64::from(output_offset),
-            u64::from(output_size),
-        )?))
-    })
+) -> io::Result<ReaderHandle> {
+    let offset = frame_offset
+        .checked_mul(u64::from(CD_FRAME_SIZE))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CHD track offset overflow"))?;
+    let length = sector_count
+        .checked_mul(u64::from(output_size))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CHD track length overflow"))?;
+    content.handle.transform(
+        format!("chd:{}:{suffix}", content.handle.id()),
+        length,
+        move |reader| {
+            Ok(Box::new(InterleavedSectorReader::new(
+                Box::new(ChdReader::from_reader(reader)?),
+                offset,
+                sector_count,
+                u64::from(CD_FRAME_SIZE),
+                u64::from(output_offset),
+                u64::from(output_size),
+            )?))
+        },
+    )
 }
 
 fn round_up(value: u64, multiple: u64) -> io::Result<u64> {
@@ -464,6 +478,10 @@ impl InputDecoder for ChdDiscDecoder {
             .unwrap_or_default();
 
         Ok(vec![DecodedContent::Disc(DecodedDiscContent {
+            original: Some(object.content.clone()),
+            native_chd: Some(std::sync::Arc::new(
+                crate::core::content::ValidatedChd::verified(object),
+            )),
             id: ContentId::new(object.name.clone()),
             source: object.source.clone(),
             title,

@@ -1,3 +1,4 @@
+use crate::core::input_content::InputContent;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
@@ -178,6 +179,7 @@ impl ContentMeta for NormalizedContent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BytesContent {
+    pub original: Option<InputContent>,
     pub id: ContentId,
     pub source: SourceRef,
     pub size: u64,
@@ -185,13 +187,40 @@ pub struct BytesContent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecodedRomContent {
+    pub original: Option<InputContent>,
     pub id: ContentId,
     pub source: SourceRef,
     pub size: u64,
 }
 
+/// Original bytes attested by the host CHD decoder after media validation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ValidatedChd {
+    origin: crate::core::source::SourceOrigin,
+    content: InputContent,
+}
+
+impl ValidatedChd {
+    pub(crate) fn verified(object: &crate::core::source::SourceObject) -> Self {
+        Self {
+            origin: object.origin.clone(),
+            content: object.content.clone(),
+        }
+    }
+
+    pub fn origin(&self) -> &crate::core::source::SourceOrigin {
+        &self.origin
+    }
+
+    pub fn content(&self) -> &InputContent {
+        &self.content
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecodedDiscContent {
+    pub original: Option<InputContent>,
+    pub native_chd: Option<Arc<ValidatedChd>>,
     pub id: ContentId,
     pub source: SourceRef,
     pub title: String,
@@ -203,6 +232,7 @@ pub struct DecodedDiscContent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GameContent {
+    pub original: Option<InputContent>,
     pub id: ContentId,
     pub source: SourceRef,
     pub title: String,
@@ -219,12 +249,15 @@ pub enum GamePart {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RomPart {
+    pub original: Option<InputContent>,
     pub source: SourceRef,
     pub size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiscPart {
+    pub original: Option<InputContent>,
+    pub native_chd: Option<Arc<ValidatedChd>>,
     pub source: SourceRef,
     pub disc_number: u32,
     pub consumed_sources: Vec<SourceRef>,
@@ -234,6 +267,7 @@ pub struct DiscPart {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TextContent {
+    pub original: Option<InputContent>,
     pub id: ContentId,
     pub source: SourceRef,
     pub size: u64,
@@ -247,6 +281,7 @@ mod tests {
     #[test]
     fn returns_decoded_content_kind() {
         let content = DecodedContent::Rom(DecodedRomContent {
+            original: None,
             id: ContentId::new("game"),
             source: SourceRef::new("src:game"),
             size: 123,
@@ -259,11 +294,13 @@ mod tests {
     #[test]
     fn returns_normalized_content_kind() {
         let content = NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("game"),
             source: SourceRef::new("file:/roms/game.sfc"),
             title: "game".to_string(),
             platform: Platform::Snes,
             parts: vec![GamePart::Rom(RomPart {
+                original: None,
                 source: SourceRef::new("file:/roms/game.sfc"),
                 size: 123,
             })],
@@ -288,6 +325,8 @@ mod tests {
     #[test]
     fn returns_decoded_content_metadata_via_trait() {
         let content = DecodedContent::Disc(DecodedDiscContent {
+            original: None,
+            native_chd: None,
             id: ContentId::new("disc-1"),
             source: SourceRef::new("cue:/roms/game-disc1.cue"),
             title: "Game".to_string(),
@@ -305,11 +344,14 @@ mod tests {
     #[test]
     fn returns_normalized_content_metadata_via_trait() {
         let content = NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("game"),
             source: SourceRef::new("cue:/roms/game-disc1.cue"),
             title: "Game".to_string(),
             platform: Platform::Ps1,
             parts: vec![GamePart::Disc(DiscPart {
+                original: None,
+                native_chd: None,
                 source: SourceRef::new("cue:/roms/game-disc1.cue"),
                 disc_number: 1,
                 consumed_sources: vec![SourceRef::new("cue:/roms/game-disc1.bin")],

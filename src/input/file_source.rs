@@ -1,8 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::core::source::{SourceObject, SourceOrigin, SourceRef};
-use crate::core::source_resolver::filesystem_content;
+use crate::core::source::SourceObject;
+use crate::core::source_resolver::namespace::SourceNamespace;
 use crate::input::source::{InputSource, InputSourceKind};
 
 #[derive(Debug, Clone)]
@@ -26,19 +26,14 @@ impl InputSource for FileInputSource {
     }
 
     fn enumerate(&self) -> Result<Vec<SourceObject>, io::Error> {
+        let parent = self.path.parent().unwrap_or(Path::new("."));
         let name = self
             .path
             .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| self.path.to_string_lossy().into_owned());
-
-        Ok(vec![SourceObject {
-            source: SourceRef::new(self.path.to_string_lossy().into_owned()),
-            name,
-            origin: SourceOrigin::Filesystem(self.path.clone()),
-            content: filesystem_content(&self.path)?,
-        }])
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a file name"))?;
+        Ok(vec![
+            SourceNamespace::directory(parent)?.object(Path::new(name))?
+        ])
     }
 }
 

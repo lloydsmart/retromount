@@ -61,6 +61,10 @@ mod tests {
         SourceObject {
             source: SourceRef::new(path.to_string_lossy().into_owned()),
             name: name.to_string(),
+            namespace: crate::core::source_resolver::namespace::SourceNamespace::directory(
+                path.parent().unwrap(),
+            )
+            .unwrap(),
             origin: SourceOrigin::Filesystem(path.to_path_buf()),
             content: InputContent::new(
                 std::fs::metadata(path)

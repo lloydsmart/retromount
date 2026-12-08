@@ -1,25 +1,26 @@
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::core::cd::CdSbi;
-use crate::core::source::{SourceObject, SourceOrigin, SourceRef};
-use crate::core::source_resolver::resolve_source_ref;
+use crate::core::source::{SourceObject, SourceRef};
 
 const SBI_HEADER: &[u8; 4] = b"SBI\0";
 const SBI_RECORD_SIZE: u64 = 14;
 
 pub fn discover_sbi_sidecar(object: &SourceObject) -> io::Result<Option<CdSbi>> {
-    let candidates = match &object.origin {
-        SourceOrigin::Filesystem(path) => filesystem_candidates(path)?,
-        SourceOrigin::ZipEntry {
-            archive_path,
-            entry_name,
-        } => zip_candidates(archive_path, entry_name)?,
+    let member = object.namespace.member(&object.origin)?;
+    let Some(stem) = member.file_stem().and_then(|name| name.to_str()) else {
+        return Ok(None);
     };
-
-    let source = match candidates.as_slice() {
+    let candidates: Vec<_> = object
+        .namespace
+        .siblings(&object.origin)?
+        .into_iter()
+        .filter(|name| matches_sbi_stem(name, stem))
+        .collect();
+    let candidate = match candidates.as_slice() {
         [] => return Ok(None),
-        [source] => source.clone(),
+        [name] => name,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -27,7 +28,9 @@ pub fn discover_sbi_sidecar(object: &SourceObject) -> io::Result<Option<CdSbi>> 
             ));
         }
     };
-    let content = resolve_source_ref(&source)?;
+    let SourceObject {
+        source, content, ..
+    } = object.namespace.sibling(&object.origin, candidate)?;
     validate_sbi(&source, &content)?;
 
     Ok(Some(CdSbi {
@@ -35,57 +38,6 @@ pub fn discover_sbi_sidecar(object: &SourceObject) -> io::Result<Option<CdSbi>> 
         size: content.size,
         content: content.handle,
     }))
-}
-
-fn filesystem_candidates(path: &Path) -> io::Result<Vec<SourceRef>> {
-    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-        return Ok(Vec::new());
-    };
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut candidates = Vec::new();
-    for entry in std::fs::read_dir(directory)? {
-        let candidate = entry?.path();
-        if candidate.is_file() && matches_sbi_stem(&candidate, stem) {
-            candidates.push(SourceRef::new(candidate.to_string_lossy().into_owned()));
-        }
-    }
-    candidates.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(candidates)
-}
-
-fn zip_candidates(archive_path: &Path, entry_name: &str) -> io::Result<Vec<SourceRef>> {
-    let disc_path = Path::new(entry_name);
-    let Some(stem) = disc_path.file_stem().and_then(|stem| stem.to_str()) else {
-        return Ok(Vec::new());
-    };
-    let directory = disc_path.parent().unwrap_or_else(|| Path::new(""));
-    let file = std::fs::File::open(archive_path)?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let mut candidates = Vec::new();
-    for index in 0..archive.len() {
-        let entry = archive
-            .by_index(index)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if entry.is_dir() {
-            continue;
-        }
-        let entry_name = entry
-            .name()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let candidate = PathBuf::from(entry_name.as_ref());
-        if candidate.parent().unwrap_or_else(|| Path::new("")) == directory
-            && matches_sbi_stem(&candidate, stem)
-        {
-            candidates.push(SourceRef::new(format!(
-                "zip:{}#{}",
-                archive_path.to_string_lossy(),
-                entry_name
-            )));
-        }
-    }
-    candidates.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(candidates)
 }
 
 fn matches_sbi_stem(path: &Path, expected_stem: &str) -> bool {
@@ -170,6 +122,33 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
+    #[cfg(unix)]
+    #[test]
+    fn selected_cue_matches_the_literal_backslash_sbi_sibling() -> io::Result<()> {
+        use crate::input::{file_source::FileInputSource, source::InputSource};
+        use std::fs;
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let cue = root.join(r"set\Game.cue");
+        fs::write(&cue, b"FILE \"track.bin\" BINARY\n")?;
+        let exact = root.join(r"set\Game.sbi");
+        let expected = *b"SBI\0\0\x02\0\x01abcdefghij";
+        fs::write(&exact, expected)?;
+        fs::create_dir(root.join("set"))?;
+        let mut nested = expected;
+        nested[8] = b'X';
+        fs::write(root.join("set/Game.sbi"), nested)?;
+
+        let disc = FileInputSource::new(cue).enumerate()?.remove(0);
+        let sidecar = discover_sbi_sidecar(&disc)?.unwrap();
+        let mut bytes = [0; 18];
+        read_exact_at(sidecar.content.open()?.as_mut(), 0, &mut bytes)?;
+        assert_eq!(bytes, expected);
+        assert_eq!(sidecar.source, SourceRef::new(exact.to_string_lossy()));
+        Ok(())
+    }
+
     #[test]
     fn zip_candidates_preserve_unicode_names_and_match_only_sibling_sidecars() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
@@ -188,17 +167,17 @@ mod tests {
         zip.add_directory("日本語/Game.sbi/", options)?;
         zip.finish()?;
 
-        let candidates = zip_candidates(&archive_path, "日本語/Game.cue")?;
-
+        use crate::input::{source::InputSource, zip_source::ZipInputSource};
+        let disc = ZipInputSource::new(&archive_path)
+            .enumerate()?
+            .into_iter()
+            .find(|o| o.name == "日本語/Game.cue")
+            .unwrap();
+        let sidecar = discover_sbi_sidecar(&disc)?.unwrap();
         assert_eq!(
-            candidates,
-            vec![SourceRef::new(format!(
-                "zip:{}#日本語/game.SBI",
-                archive_path.to_string_lossy()
-            ))]
+            sidecar.source,
+            SourceRef::new(format!("zip:{}#日本語/game.SBI", archive_path.display()))
         );
-        let content = resolve_source_ref(&candidates[0])?;
-        validate_sbi(&candidates[0], &content)?;
         Ok(())
     }
 }

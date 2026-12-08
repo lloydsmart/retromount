@@ -57,6 +57,7 @@ mod tests {
     #[test]
     fn default_naming_policy_formats_disc_parts_like_current_behavior() {
         let game = GameContent {
+            original: None,
             id: ContentId::new("ff7"),
             source: SourceRef::new("cue:/roms/ff7-disc1.cue"),
             title: "Final Fantasy VII".to_string(),
@@ -66,6 +67,8 @@ mod tests {
         };
 
         let part = GamePart::Disc(DiscPart {
+            original: None,
+            native_chd: None,
             source: SourceRef::new("cue:/roms/ff7-disc2.cue"),
             disc_number: 2,
             consumed_sources: vec![SourceRef::new("cue:/roms/ff7-disc2.bin")],
@@ -83,6 +86,7 @@ mod tests {
     #[test]
     fn default_naming_policy_uses_source_file_name_for_rom_parts() {
         let game = GameContent {
+            original: None,
             id: ContentId::new("sonic"),
             source: SourceRef::new("zip:/roms/megadrive.zip#Sonic the Hedgehog.bin"),
             title: "Sonic the Hedgehog".to_string(),
@@ -92,6 +96,7 @@ mod tests {
         };
 
         let part = GamePart::Rom(RomPart {
+            original: None,
             source: SourceRef::new("zip:/roms/megadrive.zip#Sonic the Hedgehog.bin"),
             size: 1024,
         });
@@ -103,6 +108,7 @@ mod tests {
     #[test]
     fn default_naming_policy_formats_playlist_like_current_behavior() {
         let game = GameContent {
+            original: None,
             id: ContentId::new("ff7"),
             source: SourceRef::new("cue:/roms/ff7-disc1.cue"),
             title: "Final Fantasy VII".to_string(),
