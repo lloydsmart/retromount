@@ -68,6 +68,47 @@ pub fn from_materialization_response(
     }
 }
 
+/// V1 can echo a request-local locator. Only a binding already supplied by
+/// the host can turn that selection into a live handle.
+pub(crate) fn bind_materialization_response(
+    response: MaterializationResponse,
+    request: &ArtifactRequest,
+) -> Result<MaterializedArtifact, ProtocolError> {
+    let output = from_materialization_response(response)?;
+    let (
+        MaterializedArtifact::SourceBacked { source, size },
+        PlannedArtifactKind::SourceBacked(inputs),
+    ) = (&output, &request.kind)
+    else {
+        return Ok(output);
+    };
+    if inputs.inputs.iter().all(|input| input.original.is_none()) {
+        // Standalone v1 plans predate local content admission.
+        return Ok(output);
+    }
+    let error = |reason: &str| ProtocolError::MaterializationFailed {
+        message: reason.to_owned(),
+    };
+    let mut matches = inputs.inputs.iter().filter(|input| &input.source == source);
+    let input = matches
+        .next()
+        .ok_or_else(|| error("v1 source outside request"))?;
+    let original = input
+        .original
+        .as_ref()
+        .ok_or_else(|| error("unbound v1 source"))?;
+    if matches.next().is_some() {
+        return Err(error("ambiguous v1 source response"));
+    }
+    if *size > input.size.unwrap_or(original.size) || *size > original.size {
+        return Err(error("oversized v1 source response"));
+    }
+    Ok(MaterializedArtifact::ReaderBacked {
+        handle: original.handle.clone(),
+        size: *size,
+    })
+}
+
 impl From<ContentType> for ProtocolContentType {
     fn from(value: ContentType) -> Self {
         match value {
@@ -323,6 +364,7 @@ impl TryFrom<ProtocolSourceArtifactInput> for SourceArtifactInput {
         }
 
         Ok(Self {
+            original: None,
             source: SourceRef::new(value.source),
             size: Some(value.size),
         })
@@ -499,6 +541,59 @@ mod tests {
     use crate::core::reader_handle::ReaderHandle;
     use crate::output::plan::ContentArtifact;
     use crate::readers::inline_reader::InlineReader;
+
+    #[test]
+    fn v1_source_replies_select_only_the_unique_supplied_extent() {
+        use crate::core::content_broker::{Access, ContentBroker, GrantPolicy};
+        let broker = ContentBroker::default();
+        let caller = broker.recipient().unwrap();
+        let grant = broker
+            .register_generated(
+                caller.id(),
+                b"hello",
+                GrantPolicy {
+                    access: Access::RandomAccess,
+                    open: true,
+                    derive: true,
+                    delegate: true,
+                },
+            )
+            .unwrap();
+        let input = SourceArtifactInput {
+            source: SourceRef::new("locator"),
+            size: Some(3),
+            original: Some(broker.input_content(caller.id(), grant).unwrap()),
+        };
+        let reply = |source: &str, size, inputs| {
+            let response = MaterializationResponse::SourceBacked(ProtocolMaterializedSourceFile {
+                source: source.into(),
+                size,
+            });
+            bind_materialization_response(
+                response,
+                &ArtifactRequest::new(
+                    ArtifactId::new("fixture"),
+                    PlannedArtifactKind::SourceBacked(SourceArtifact::multiple(inputs)),
+                    CapabilityRequirements::new(ContentType::Bytes),
+                ),
+            )
+        };
+        assert!(reply("foreign", 1, vec![input.clone()]).is_err());
+        assert!(reply("locator", 4, vec![input.clone()]).is_err());
+        assert!(reply("locator", 1, vec![input.clone(), input.clone()]).is_err());
+        let file = reply("locator", 2, vec![input])
+            .unwrap()
+            .to_vfs_file("echo");
+        let mut buf = [0; 4];
+        assert_eq!(
+            crate::core::vfs_reader::open_vfs_file(&file)
+                .unwrap()
+                .read_at(0, &mut buf)
+                .unwrap(),
+            2
+        );
+        assert_eq!(&buf[..2], b"he");
+    }
 
     #[test]
     fn converts_encoder_capability_to_protocol_capability() {

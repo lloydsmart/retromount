@@ -1,22 +1,41 @@
+use crate::readers::stable_file::FileIdentity;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 use crate::core::reader::Reader;
 use crate::readers::zip_entry::resolve_entry_index;
 
 pub struct ZipReader {
-    archive_path: PathBuf,
-    entry_name: String,
+    backing: ZipBacking,
+    identity: Arc<FileIdentity>,
     size: u64,
-    stored_extent: Option<Range<u64>>,
+}
+
+enum ZipBacking {
+    Stored {
+        file: File,
+        extent: Range<u64>,
+    },
+    Compressed {
+        archive: zip::ZipArchive<File>,
+        index: usize,
+    },
 }
 
 impl ZipReader {
     pub fn open(archive_path: &Path, entry_name: &str) -> Result<Self> {
-        let file = File::open(archive_path)?;
-        let mut archive = zip::ZipArchive::new(file)?;
+        Self::from_identity(Arc::new(FileIdentity::capture(archive_path)?), entry_name)
+    }
+
+    pub(crate) fn is_stored(&self) -> bool {
+        matches!(self.backing, ZipBacking::Stored { .. })
+    }
+
+    pub(crate) fn from_identity(identity: Arc<FileIdentity>, entry_name: &str) -> Result<Self> {
+        let mut archive = zip::ZipArchive::new(identity.open()?)?;
         let index = resolve_entry_index(&archive, entry_name)?;
         let directory_start = archive.central_directory_start();
         let entry = archive.by_index(index)?;
@@ -39,11 +58,19 @@ impl ZipReader {
             None
         };
 
+        drop(entry);
+        let backing = if let Some(extent) = stored_extent {
+            ZipBacking::Stored {
+                file: archive.into_inner(),
+                extent,
+            }
+        } else {
+            ZipBacking::Compressed { archive, index }
+        };
         Ok(Self {
-            archive_path: archive_path.to_path_buf(),
-            entry_name: entry_name.to_string(),
+            backing,
+            identity,
             size,
-            stored_extent,
         })
     }
 }
@@ -67,47 +94,38 @@ impl Reader for ZipReader {
             return Ok(0);
         }
 
-        if let Some(extent) = &self.stored_extent {
-            let position = extent.start.checked_add(offset).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidData, "stored ZIP member offset overflows")
-            })?;
-            let mut file = File::open(&self.archive_path)?;
-            file.seek(SeekFrom::Start(position))?;
-            // offset < size, so position is inside the validated extent.
-            let count = file.take(extent.end - position).read(buf)?;
-            if count == 0 {
-                return Err(Error::new(
-                    ErrorKind::UnexpectedEof,
-                    "stored ZIP member ended before its declared size",
-                ));
+        self.check_stable()?;
+        let count = match &mut self.backing {
+            ZipBacking::Stored { file, extent } => {
+                // The validated extent contains offset and cannot overflow.
+                let position = extent.start + offset;
+                file.seek(SeekFrom::Start(position))?;
+                file.take(extent.end - position).read(buf)?
             }
-            return Ok(count);
-        }
-
-        let file = File::open(&self.archive_path)?;
-        let mut archive = zip::ZipArchive::new(file)?;
-        let index = resolve_entry_index(&archive, &self.entry_name)?;
-        let mut entry = archive.by_index(index)?;
-
-        // Compressed ZIP entries are stream-oriented, so we cannot seek
-        // directly to an offset in the decompressed data. Instead, discard
-        // bytes up to the requested offset, then read the requested window.
-        let mut skipped = std::io::copy(&mut entry.by_ref().take(offset), &mut std::io::sink())?;
-
-        while skipped < offset {
-            let just_skipped = std::io::copy(
-                &mut entry.by_ref().take(offset - skipped),
-                &mut std::io::sink(),
-            )?;
-
-            if just_skipped == 0 {
-                return Ok(0);
+            ZipBacking::Compressed { archive, index } => {
+                // Each positional read replays the stream on this pinned archive.
+                let mut entry = archive.by_index(*index)?;
+                if std::io::copy(&mut entry.by_ref().take(offset), &mut std::io::sink())? != offset
+                {
+                    return Err(Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "compressed ZIP member ended during replay",
+                    ));
+                }
+                entry.read(buf)?
             }
-
-            skipped += just_skipped;
+        };
+        if count == 0 {
+            return Err(Error::new(
+                ErrorKind::UnexpectedEof,
+                "ZIP member ended before its declared size",
+            ));
         }
+        Ok(count)
+    }
 
-        entry.read(buf)
+    fn check_stable(&mut self) -> Result<()> {
+        self.identity.check()
     }
 
     fn len(&self) -> u64 {
@@ -219,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn truncated_stored_member_returns_available_bytes_then_errors() {
+    fn truncated_stored_member_fails_before_serving_bytes() {
         let mut tmp = NamedTempFile::new().unwrap();
         let mut zip = zip::ZipWriter::new(&mut tmp);
         let stored =
@@ -229,14 +247,16 @@ mod tests {
         zip.finish().unwrap();
 
         let mut reader = ZipReader::open(tmp.path(), "member").unwrap();
-        let start = reader.stored_extent.as_ref().unwrap().start;
+        let ZipBacking::Stored { extent, .. } = &reader.backing else {
+            panic!()
+        };
+        let start = extent.start;
         tmp.as_file().set_len(start + 2).unwrap();
         let mut buf = [0; 4];
-        assert_eq!(reader.read_at(0, &mut buf).unwrap(), 2);
-        assert_eq!(&buf[..2], b"ab");
+        assert!(reader.read_at(0, &mut buf).is_err());
         assert_eq!(
             reader.read_at(2, &mut buf).unwrap_err().kind(),
-            ErrorKind::UnexpectedEof
+            ErrorKind::InvalidData
         );
     }
 

@@ -15,6 +15,11 @@ pub trait Reader: Send + Sync {
     /// Return the total length of the underlying data stream.
     fn len(&self) -> u64;
 
+    /// Revalidate a live backing before serving decoder-cached bytes.
+    fn check_stable(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     fn is_empty(&self) -> bool {
         self.len() == 0
     }

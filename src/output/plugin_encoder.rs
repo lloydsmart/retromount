@@ -6,7 +6,7 @@ use crate::output::plan::ArtifactRequest;
 use crate::output::plugin_client::EncoderPluginClient;
 use crate::output::plugin_protocol::{validate_manifest, ProtocolError};
 use crate::output::plugin_protocol_conversion::{
-    from_materialization_response, to_encoder_capability, to_materialization_request,
+    bind_materialization_response, to_encoder_capability, to_materialization_request,
 };
 
 pub struct PluginBackedEncoder {
@@ -68,7 +68,7 @@ impl OutputEncoder for PluginBackedEncoder {
 
         let response = self.client.materialize(&request).map_err(to_io_error)?;
 
-        from_materialization_response(response).map_err(to_io_error)
+        bind_materialization_response(response, artifact).map_err(to_io_error)
     }
 }
 

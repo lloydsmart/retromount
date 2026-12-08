@@ -244,3 +244,21 @@ fn push_u32(bytes: &mut Vec<u8>, value: u32) {
 fn push_u64(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_be_bytes());
 }
+
+#[test]
+fn cached_chd_hunks_and_future_opens_reject_a_truncated_backing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Mutable.chd");
+    fs::write(&path, dvd_chd_fixture()).unwrap();
+    let root = run_opl(&path).unwrap().output_vfs;
+    let mut cached = open_file(&root, "DVD/Mutable.iso").unwrap();
+    assert_read(&mut *cached, 3, 16);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(HEADER_SIZE as u64)
+        .unwrap();
+    assert!(cached.read_at(4, &mut [0; 3]).is_err());
+    assert!(open_file(&root, "DVD/Mutable.iso").is_err());
+}

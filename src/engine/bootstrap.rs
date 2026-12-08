@@ -192,12 +192,15 @@ files:
     #[test]
     fn compiled_flat_presentation_emits_multi_disc_playlist() {
         let content = vec![NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("ff7"),
             source: SourceRef::new("file:/roms/ff7-disc1.cue"),
             title: "Final Fantasy VII".to_string(),
             platform: Platform::Ps1,
             parts: vec![
                 GamePart::Disc(DiscPart {
+                    original: None,
+                    native_chd: None,
                     source: SourceRef::new("file:/roms/ff7-disc2.cue"),
                     disc_number: 2,
                     consumed_sources: vec![],
@@ -205,6 +208,8 @@ files:
                     logical_disc: None,
                 }),
                 GamePart::Disc(DiscPart {
+                    original: None,
+                    native_chd: None,
                     source: SourceRef::new("file:/roms/ff7-disc1.cue"),
                     disc_number: 1,
                     consumed_sources: vec![],
@@ -233,11 +238,14 @@ files:
         let disc_bytes = vec![0x5a; 4096];
         let reader_bytes = disc_bytes.clone();
         let content = vec![NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("ps2:game"),
             source: SourceRef::new("file:/roms/ps2/Game.chd"),
             title: "Game".to_string(),
             platform: Platform::Ps2,
             parts: vec![GamePart::Disc(DiscPart {
+                original: None,
+                native_chd: None,
                 source: SourceRef::new("file:/roms/ps2/Game.chd"),
                 disc_number: 1,
                 consumed_sources: vec![],
@@ -271,11 +279,14 @@ files:
         fn game(title: &str, platform: Platform, media: DiscMedia) -> NormalizedContent {
             let handle_id = format!("test:{title}");
             NormalizedContent::Game(GameContent {
+                original: None,
                 id: ContentId::new(format!("{platform}:{title}")),
                 source: SourceRef::new(format!("file:/roms/{title}.iso")),
                 title: title.to_string(),
                 platform,
                 parts: vec![GamePart::Disc(DiscPart {
+                    original: None,
+                    native_chd: None,
                     source: SourceRef::new(format!("file:/roms/{title}.iso")),
                     disc_number: 1,
                     consumed_sources: vec![],

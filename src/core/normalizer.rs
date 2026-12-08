@@ -50,6 +50,7 @@ pub(crate) fn normalize_decoded_content(
 
                 pending.push(PendingOutput::Direct(NormalizedContent::Game(
                     GameContent {
+                        original: rom.original.clone(),
                         id: rom.id.clone(),
                         source: rom.source.clone(),
                         title: leaf_stem_from_source(&rom.source),
@@ -57,6 +58,7 @@ pub(crate) fn normalize_decoded_content(
                             .platform_hint
                             .unwrap_or_else(|| derive_platform_from_source(&rom.source)),
                         parts: vec![GamePart::Rom(RomPart {
+                            original: rom.original,
                             source: rom.source,
                             size: rom.size,
                         })],
@@ -196,6 +198,8 @@ fn normalize_disc_group(
         .iter()
         .map(|disc| {
             GamePart::Disc(DiscPart {
+                original: disc.original.clone(),
+                native_chd: disc.native_chd.clone(),
                 source: disc.source.clone(),
                 disc_number: disc.disc_number,
                 consumed_sources: disc.consumed_sources.clone(),
@@ -211,6 +215,7 @@ fn normalize_disc_group(
         .collect();
 
     GameContent {
+        original: primary.original.clone(),
         id: ContentId::new(game_id_for(key)),
         source: primary.source.clone(),
         title: primary.title.clone(),
@@ -271,6 +276,7 @@ mod tests {
     fn normalizes_rom_to_game() {
         let normalized = normalize_decoded_content(
             vec![DecodedContent::Rom(DecodedRomContent {
+                original: None,
                 id: ContentId::new("smw"),
                 source: SourceRef::new("file:/roms/Super Mario World.sfc"),
                 size: 4096,
@@ -302,6 +308,8 @@ mod tests {
         let normalized = normalize_decoded_content(
             vec![
                 DecodedContent::Disc(DecodedDiscContent {
+                    original: None,
+                    native_chd: None,
                     id: ContentId::new("ps1/ff7-disc2"),
                     source: SourceRef::new("cue:/roms/ps1/ff7-disc2.cue"),
                     title: "Final Fantasy VII".to_string(),
@@ -311,6 +319,8 @@ mod tests {
                     logical_disc: None,
                 }),
                 DecodedContent::Disc(DecodedDiscContent {
+                    original: None,
+                    native_chd: None,
                     id: ContentId::new("ps1/ff7-disc1"),
                     source: SourceRef::new("cue:/roms/ps1/ff7-disc1.cue"),
                     title: "Final Fantasy VII".to_string(),
@@ -350,11 +360,14 @@ mod tests {
         let normalized = normalize_decoded_content(
             vec![
                 DecodedContent::Rom(DecodedRomContent {
+                    original: None,
                     id: ContentId::new("discs/ps1_multi/game_disc1.bin"),
                     source: SourceRef::new("file:/roms/discs/ps1_multi/game_disc1.bin"),
                     size: 6,
                 }),
                 DecodedContent::Disc(DecodedDiscContent {
+                    original: None,
+                    native_chd: None,
                     id: ContentId::new("discs/ps1_multi/game_disc1.cue"),
                     source: SourceRef::new("file:/roms/discs/ps1_multi/game_disc1.cue"),
                     title: "game".to_string(),
@@ -390,6 +403,8 @@ mod tests {
         let normalized = normalize_decoded_content(
             vec![
                 DecodedContent::Disc(DecodedDiscContent {
+                    original: None,
+                    native_chd: None,
                     id: ContentId::new("ps1_multi/game_disc1.cue"),
                     source: SourceRef::new("file:/roms/ps1_multi/game_disc1.cue"),
                     title: "game".to_string(),
@@ -399,6 +414,8 @@ mod tests {
                     logical_disc: None,
                 }),
                 DecodedContent::Disc(DecodedDiscContent {
+                    original: None,
+                    native_chd: None,
                     id: ContentId::new("ps1_single/game.cue"),
                     source: SourceRef::new("file:/roms/ps1_single/game.cue"),
                     title: "game".to_string(),
@@ -418,6 +435,7 @@ mod tests {
     fn derives_rom_game_title_from_source_leaf_name() {
         let normalized = normalize_decoded_content(
             vec![DecodedContent::Rom(DecodedRomContent {
+                original: None,
                 id: ContentId::new("roms/snes/Super Mario World.sfc"),
                 source: SourceRef::new("file:/roms/snes/Super Mario World.sfc"),
                 size: 4096,
@@ -467,6 +485,7 @@ mod tests {
     #[test]
     fn returns_expected_decoded_content_kind() {
         let content = DecodedContent::Rom(DecodedRomContent {
+            original: None,
             id: ContentId::new("sonic"),
             source: SourceRef::new("file:/roms/sonic.bin"),
             size: 1024,
@@ -478,6 +497,7 @@ mod tests {
     #[test]
     fn returns_expected_normalized_content_kind() {
         let content = NormalizedContent::Text(TextContent {
+            original: None,
             id: ContentId::new("readme"),
             source: SourceRef::new("file:/roms/readme.txt"),
             size: 10,
@@ -489,6 +509,8 @@ mod tests {
     #[test]
     fn preserves_logical_disc_through_normalization() {
         let decoded = DecodedContent::Disc(DecodedDiscContent {
+            original: None,
+            native_chd: None,
             id: ContentId::new("ps2/game.chd"),
             source: SourceRef::new("file:/roms/ps2/game.chd"),
             title: "Game".to_string(),

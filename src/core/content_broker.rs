@@ -23,22 +23,21 @@
 //! At registration the host declares the backing's actual access. Loose files
 //! and stored ZIP members support efficient random access. Compressed ZIP
 //! members support offset reads by replay. A generic legacy
-//! [`InputAccess::Sequential`] alone promises only sequential access.
+//! [`super::input_content::InputAccess::Sequential`] alone promises only sequential access.
 //! [`ContentBroker::input_content`] maps replay and sequential grants to that
 //! legacy value, so only efficient random access passes optical admission.
 //!
-//! C2 can register resolved namespace objects at the source resolver, associate
-//! a verified native representation with its grant, and delegate the adopted
-//! views to a mount recipient during materialization. A reader-backed VFS file
-//! then opens a lease through its existing [`ReaderHandle`]. The mount must own
-//! the adopted grants and session for the lifetime of the published files.
+//! Preparation registers local source objects and builds immutable views.
+//! A transformed backing owns its already-authorized input view. Publication
+//! delegates each selected view into a file-owned account. Unselected grants
+//! retire with preparation, including on an error during publication.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use super::input_content::{InputAccess, InputContent};
+use super::input_content::InputContent;
 use super::reader::Reader;
 use super::reader_handle::ReaderHandle;
 use crate::readers::inline_reader::InlineReader;
@@ -64,7 +63,7 @@ pub struct GrantId(u64);
 pub struct LeaseId(u64);
 
 /// Ordered by the strongest read mode the caller may request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Access {
     /// In-range, nonempty reads advance from zero by the actual bytes returned.
     Sequential,
@@ -111,8 +110,27 @@ pub struct GrantInfo {
     pub policy: GrantPolicy,
 }
 
+type Transform = dyn Fn(Box<dyn Reader>) -> io::Result<Box<dyn Reader>> + Send + Sync;
+
+enum Factory {
+    Local(ReaderHandle),
+    Transform {
+        input: Arc<Content>,
+        build: Arc<Transform>,
+    },
+}
+
+impl Factory {
+    fn open(&self) -> io::Result<Box<dyn Reader>> {
+        match self {
+            Self::Local(handle) => handle.open(),
+            Self::Transform { input, build } => build(Box::new(input.open()?)),
+        }
+    }
+}
+
 struct Backing {
-    factory: ReaderHandle,
+    factory: Factory,
     length: u64,
     access: Access,
 }
@@ -272,13 +290,13 @@ impl ContentBroker {
         access: Access,
         policy: GrantPolicy,
     ) -> io::Result<GrantId> {
-        if policy.access > access {
+        if policy.access > access || factory.grant().is_some() {
             return Err(denied());
         }
         let content = Arc::new(Content {
             id: ContentId(next_id()?),
             backing: Arc::new(Backing {
-                factory,
+                factory: Factory::Local(factory),
                 length,
                 access,
             }),
@@ -323,19 +341,15 @@ impl ContentBroker {
         let info = caller.describe(grant)?;
         let access = info.policy.access;
         info.policy.check_open(access)?;
-        let legacy_access = match access {
-            Access::Sequential | Access::Replay => InputAccess::Sequential,
-            Access::RandomAccess => InputAccess::RandomAccess,
-        };
-        let handle = ReaderHandle::new(format!("broker:{}", grant.0), move || {
-            let lease = caller.open(grant, access)?;
-            Ok(Box::new(LeaseReader {
-                caller: caller.clone(),
-                lease,
-                length: info.length,
-            }))
-        });
-        Ok(InputContent::new(info.length, legacy_access, handle))
+        let handle = ReaderHandle::from_grant(
+            format!("broker:{}", grant.0),
+            GrantBinding {
+                caller,
+                grant,
+                owner: None,
+            },
+        );
+        Ok(InputContent::with_mode(info.length, access, handle))
     }
 
     pub fn shutdown(&self) {
@@ -485,13 +499,171 @@ impl Recipient {
     }
 }
 
+/// Only host-issued handles contain this binding. Its display ID and
+/// serialized description are independent of the authenticated context.
+#[derive(Clone)]
+pub(crate) struct GrantBinding {
+    caller: Recipient,
+    grant: GrantId,
+    owner: Option<Arc<OwnedAccount>>,
+}
+
+impl GrantBinding {
+    pub(crate) fn open(&self) -> io::Result<Box<dyn Reader>> {
+        let info = self.caller.describe(self.grant)?;
+        let lease = self.caller.open(self.grant, info.policy.access)?;
+        Ok(Box::new(LeaseReader {
+            caller: self.caller.clone(),
+            lease,
+            length: info.length,
+            _owner: self.owner.clone(),
+        }))
+    }
+
+    pub(crate) fn slice(&self, offset: u64, length: u64) -> io::Result<Self> {
+        let policy = self.caller.describe(self.grant)?.policy;
+        let grant = self.caller.slice(self.grant, offset, length, policy)?;
+        Ok(Self {
+            grant,
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn transform(&self, length: u64, build: Arc<Transform>) -> io::Result<Self> {
+        let (input, policy) = self.caller.with_account(|account| {
+            let parent = account.grant(self.grant)?;
+            parent.policy.check_open(Access::RandomAccess)?;
+            if !parent.policy.derive {
+                return Err(denied());
+            }
+            Ok((parent.content.clone(), parent.policy))
+        })?;
+        // Edges point only to existing, immutable nodes. Construction cannot
+        // refer to itself or attach a child to an earlier node.
+        let content = Arc::new(Content {
+            id: ContentId(next_id()?),
+            backing: Arc::new(Backing {
+                factory: Factory::Transform { input, build },
+                length,
+                access: policy.access,
+            }),
+            offset: 0,
+            length,
+        });
+        let grant = self.caller.with_account(|account| {
+            account.grant(self.grant)?;
+            account.issue(&content, policy)
+        })?;
+        Ok(Self {
+            grant,
+            ..self.clone()
+        })
+    }
+}
+
+/// A host-held account lifetime. Registry entries never own this guard.
+pub(crate) struct OwnedAccount {
+    broker: Arc<ContentBroker>,
+    recipient: Recipient,
+}
+
+impl OwnedAccount {
+    pub(crate) fn new(broker: Arc<ContentBroker>) -> io::Result<Self> {
+        let recipient = broker.recipient()?;
+        Ok(Self { broker, recipient })
+    }
+
+    pub(crate) fn register(
+        &self,
+        handle: ReaderHandle,
+        length: u64,
+        access: Access,
+    ) -> io::Result<InputContent> {
+        let policy = GrantPolicy {
+            access,
+            open: true,
+            derive: true,
+            delegate: true,
+        };
+        let grant =
+            self.broker
+                .register_reader(self.recipient.id, handle, length, access, policy)?;
+        self.broker.input_content(self.recipient.id, grant)
+    }
+
+    fn authorized(&self, handle: &ReaderHandle) -> io::Result<(GrantId, GrantInfo)> {
+        let binding = handle.grant().ok_or_else(denied)?;
+        if binding.caller.id != self.recipient.id {
+            return Err(denied());
+        }
+        Ok((binding.grant, self.recipient.describe(binding.grant)?))
+    }
+
+    pub(crate) fn check_input(&self, input: &InputContent, length: Option<u64>) -> io::Result<()> {
+        let (_, info) = self.authorized(&input.handle)?;
+        info.policy.check_open(input.mode())?;
+        if info.length != input.size || length.is_some_and(|size| size > info.length) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "input exceeds or disagrees with its admitted extent",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn adopt(&self, handle: &ReaderHandle, length: u64) -> io::Result<ReaderHandle> {
+        let (grant, info) = self.authorized(handle)?;
+        info.policy.check_open(info.policy.access)?;
+        let grant = if info.length == length {
+            grant
+        } else {
+            self.recipient.slice(grant, 0, length, info.policy)?
+        };
+        let owner = Arc::new(Self::new(self.broker.clone())?);
+        let policy = GrantPolicy {
+            derive: false,
+            delegate: false,
+            ..info.policy
+        };
+        let grant = self.recipient.delegate(grant, owner.recipient.id, policy)?;
+        Ok(ReaderHandle::from_grant(
+            handle.id(),
+            GrantBinding {
+                caller: owner.recipient.clone(),
+                grant,
+                owner: Some(owner),
+            },
+        ))
+    }
+}
+
+impl Drop for OwnedAccount {
+    fn drop(&mut self) {
+        let account = self
+            .broker
+            .session
+            .with(|accounts| Ok(accounts.remove(&self.recipient.id)));
+        drop(account);
+    }
+}
+
 struct LeaseReader {
+    _owner: Option<Arc<OwnedAccount>>,
     caller: Recipient,
     lease: LeaseId,
     length: u64,
 }
 
 impl Reader for LeaseReader {
+    fn check_stable(&mut self) -> io::Result<()> {
+        let reader = self
+            .caller
+            .with_account(|account| account.leases.get(&self.lease).cloned().ok_or_else(denied))?;
+        let mut state = reader
+            .lock()
+            .map_err(|_| io::Error::other("broker reader poisoned"))?;
+        state.reader.check_stable()
+    }
     fn len(&self) -> u64 {
         self.length
     }

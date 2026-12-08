@@ -320,7 +320,9 @@ fn decoded_name_collisions_are_rejected_in_both_archive_orders() {
             assert_invalid(open_source_ref(&source(&path, "café.rom")));
             assert_invalid(resolve_source_ref(&source(&path, "café.rom")));
             assert_invalid(
-                zip_entry_content(&path, "café.rom", 22, InputAccess::Sequential).open(),
+                zip_entry_content(&path, "café.rom", 22, InputAccess::Sequential)
+                    .unwrap()
+                    .open(),
             );
         }
     }
@@ -389,7 +391,7 @@ fn unflagged_utf8_names_also_participate_in_decoded_collisions() {
 }
 
 #[test]
-fn compressed_reopening_rechecks_decoded_name_ambiguity() {
+fn open_compressed_member_rejects_changed_archive_before_replay() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("reopened.zip");
     let legacy = Entry {
@@ -413,5 +415,9 @@ fn compressed_reopening_rechecks_decoded_name_ambiguity() {
         ]),
     )
     .unwrap();
-    assert_invalid(reader.read_at(0, &mut [0; 8]));
+    assert_eq!(
+        reader.read_at(0, &mut [0; 8]).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_invalid(ZipReader::open(&path, "café.rom"));
 }

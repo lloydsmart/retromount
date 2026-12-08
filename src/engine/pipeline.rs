@@ -4,12 +4,13 @@ use std::io;
 use crate::core::content::{ContentMeta, DecodedContent, NormalizedContent};
 use crate::core::normalizer::{normalize_decoded_content, NormalizationOptions};
 use crate::core::source::SourceObject;
-use crate::core::vfs::VfsDirectory;
+use crate::core::source_resolver::namespace::Preparation;
+use crate::core::vfs::{FileBacking, VfsDirectory, VfsNode};
 use crate::input::decode::InputDecoder;
 use crate::input::identify::{InputIdentifier, InputIdentity};
 use crate::input::source::InputSource;
 use crate::output::materialize::{materialize_plan, materialize_plan_with_plugins};
-use crate::output::plan::PresentationPlan;
+use crate::output::plan::{PlanEntry, PlannedArtifactKind, PresentationPlan};
 use crate::output::plugin_registry::PluginRegistry;
 use crate::output::presentation_compile::compile_presentation_spec;
 use crate::output::presentation_spec::PresentationSpec;
@@ -90,7 +91,9 @@ pub fn run_pipeline_with_presentation_options(
     )
 }
 
-fn run_pipeline_with_plan_builder<F>(
+/// Invoke the host planner while decoded views still have preparation authority.
+/// Only the materialized tree owns live readers after this call returns.
+pub fn run_pipeline_with_plan_builder<F>(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
     decoder: &dyn InputDecoder,
@@ -101,7 +104,11 @@ fn run_pipeline_with_plan_builder<F>(
 where
     F: FnOnce(&[NormalizedContent], &PolicySet) -> PresentationPlan,
 {
-    let objects = source.enumerate()?;
+    let preparation = Preparation::new()?;
+    let mut objects = source.enumerate()?;
+    for object in &mut objects {
+        preparation.admit(object)?;
+    }
     let mut traced_objects = Vec::new();
     let mut all_decoded_content = Vec::new();
 
@@ -128,13 +135,66 @@ where
     let normalized = normalize_decoded_content(all_decoded_content, &options.normalization);
     let normalized_presentable_content = suppress_consumed_content(&normalized);
     let presentation_plan = build_plan(&normalized_presentable_content, policy);
-    let output_vfs = materialize_presentation_plan(&presentation_plan, options)?;
+    check_source_inputs(&presentation_plan.entries, &preparation)?;
+    let mut output_vfs = materialize_presentation_plan(&presentation_plan, options)?;
+    adopt_files(&mut output_vfs, &preparation)?;
 
     Ok(PipelineTrace {
         objects: traced_objects,
         normalized,
         output_vfs,
     })
+}
+
+/// Standalone v1 plans allow locators. Within preparation every source request
+/// must already have authority, including a request answered with inline bytes.
+fn check_source_inputs(entries: &[PlanEntry], preparation: &Preparation) -> io::Result<()> {
+    for entry in entries {
+        let artifact = match entry {
+            PlanEntry::Directory(dir) => {
+                check_source_inputs(&dir.entries, preparation)?;
+                continue;
+            }
+            PlanEntry::File(file) => &file.artifact,
+            PlanEntry::ArtifactSet(set) => &set.artifact,
+        };
+        if let PlannedArtifactKind::SourceBacked(source) = &artifact.kind {
+            for input in &source.inputs {
+                let original = input.original.as_ref().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "source request has no admitted content binding",
+                    )
+                })?;
+                preparation.account.check_input(original, input.size)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The candidate tree is private until every member has passed B4 and every
+/// live backing has acquired its independent published grant. An error drops
+/// even grants acquired earlier in this walk.
+fn adopt_files(directory: &mut VfsDirectory, preparation: &Preparation) -> io::Result<()> {
+    for node in &mut directory.children {
+        match node {
+            VfsNode::Directory(child) => adopt_files(child, preparation)?,
+            VfsNode::File(file) => match &mut file.backing {
+                FileBacking::Inline(_) => (),
+                FileBacking::Reader(handle) => {
+                    *handle = preparation.account.adopt(handle, file.size)?
+                }
+                FileBacking::Source(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "published source has no admitted content binding",
+                    ))
+                }
+            },
+        }
+    }
+    Ok(())
 }
 
 fn materialize_presentation_plan(

@@ -5,9 +5,17 @@ use std::sync::Arc;
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
+use crate::core::content_broker::GrantBinding;
 use crate::core::reader::Reader;
+use crate::readers::range_reader::RangeReader;
 
 type ReaderOpener = dyn Fn() -> io::Result<Box<dyn Reader>> + Send + Sync;
+
+#[derive(Clone)]
+enum Opener {
+    Local(Arc<ReaderOpener>),
+    Grant(Arc<GrantBinding>),
+}
 
 /// A clonable, opaque handle that can open a live random-access reader.
 ///
@@ -16,7 +24,7 @@ type ReaderOpener = dyn Fn() -> io::Result<Box<dyn Reader>> + Send + Sync;
 #[derive(Clone)]
 pub struct ReaderHandle {
     id: Arc<str>,
-    open: Arc<ReaderOpener>,
+    open: Opener,
 }
 
 impl ReaderHandle {
@@ -26,8 +34,51 @@ impl ReaderHandle {
     ) -> Self {
         Self {
             id: id.into(),
-            open: Arc::new(open),
+            open: Opener::Local(Arc::new(open)),
         }
+    }
+
+    pub(crate) fn from_grant(id: impl Into<Arc<str>>, binding: GrantBinding) -> Self {
+        Self {
+            id: id.into(),
+            open: Opener::Grant(Arc::new(binding)),
+        }
+    }
+
+    pub(crate) fn grant(&self) -> Option<&GrantBinding> {
+        match &self.open {
+            Opener::Grant(binding) => Some(binding),
+            Opener::Local(_) => None,
+        }
+    }
+
+    pub(crate) fn slice(&self, offset: u64, length: u64) -> io::Result<Self> {
+        let id = format!("slice:{}:{offset}:{length}", self.id);
+        if let Some(binding) = self.grant() {
+            return Ok(Self::from_grant(id, binding.slice(offset, length)?));
+        }
+        let source = self.clone();
+        Ok(Self::new(id, move || {
+            Ok(Box::new(RangeReader::new(source.open()?, offset, length)?))
+        }))
+    }
+
+    /// Build an efficient random-access view. The codec receives a fresh,
+    /// bounded dependency reader for each open.
+    pub(crate) fn transform(
+        &self,
+        id: String,
+        length: u64,
+        build: impl Fn(Box<dyn Reader>) -> io::Result<Box<dyn Reader>> + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        if let Some(binding) = self.grant() {
+            return Ok(Self::from_grant(
+                id,
+                binding.transform(length, Arc::new(build))?,
+            ));
+        }
+        let source = self.clone();
+        Ok(Self::new(id, move || build(source.open()?)))
     }
 
     pub fn id(&self) -> &str {
@@ -35,7 +86,10 @@ impl ReaderHandle {
     }
 
     pub fn open(&self) -> io::Result<Box<dyn Reader>> {
-        (self.open)()
+        match &self.open {
+            Opener::Local(open) => open(),
+            Opener::Grant(binding) => binding.open(),
+        }
     }
 }
 

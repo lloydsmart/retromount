@@ -111,11 +111,14 @@ mod grouped_parity_tests {
     #[test]
     fn single_disc_game_has_expected_grouped_output() {
         let content = vec![NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("ps2:ico"),
             source: SourceRef::new("file:/roms/ico.chd"),
             title: "ICO".to_string(),
             platform: Platform::Unknown,
             parts: vec![GamePart::Disc(DiscPart {
+                original: None,
+                native_chd: None,
                 source: SourceRef::new("file:/roms/ico.chd"),
                 disc_number: 1,
                 consumed_sources: vec![],
@@ -139,12 +142,15 @@ mod grouped_parity_tests {
     #[test]
     fn multi_disc_game_with_playlist_has_expected_grouped_output() {
         let content = vec![NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("ps1:final-fantasy-vii"),
             source: SourceRef::new("file:/roms/Final Fantasy VII (Disc 1).cue"),
             title: "Final Fantasy VII".to_string(),
             platform: Platform::Ps1,
             parts: vec![
                 GamePart::Disc(DiscPart {
+                    original: None,
+                    native_chd: None,
                     source: SourceRef::new("file:/roms/Final Fantasy VII (Disc 2).cue"),
                     disc_number: 2,
                     consumed_sources: vec![],
@@ -152,6 +158,8 @@ mod grouped_parity_tests {
                     logical_disc: None,
                 }),
                 GamePart::Disc(DiscPart {
+                    original: None,
+                    native_chd: None,
                     source: SourceRef::new("file:/roms/Final Fantasy VII (Disc 1).cue"),
                     disc_number: 1,
                     consumed_sources: vec![],
@@ -182,33 +190,39 @@ mod grouped_parity_tests {
     fn mixed_content_with_preserved_paths_has_expected_grouped_output() {
         let content = vec![
             NormalizedContent::Bytes(BytesContent {
+                original: None,
                 id: ContentId::new(r"firmware\ps1\bios"),
                 source: SourceRef::new("file:/roms/firmware/ps1/scph1001"),
                 size: 512,
             }),
             NormalizedContent::Game(GameContent {
+                original: None,
                 id: ContentId::new("megadrive:sonic"),
                 source: SourceRef::new("file:/roms/megadrive/sonic.bin"),
                 title: "Sonic the Hedgehog".to_string(),
                 platform: Platform::Megadrive,
                 parts: vec![GamePart::Rom(RomPart {
+                    original: None,
                     source: SourceRef::new("file:/roms/megadrive/sonic.bin"),
                     size: 1024,
                 })],
                 consumed_sources: vec![],
             }),
             NormalizedContent::Game(GameContent {
+                original: None,
                 id: ContentId::new("megadrive:streets-of-rage"),
                 source: SourceRef::new("file:/roms/megadrive/streets-of-rage.bin"),
                 title: "Streets of Rage".to_string(),
                 platform: Platform::Megadrive,
                 parts: vec![GamePart::Rom(RomPart {
+                    original: None,
                     source: SourceRef::new("file:/roms/megadrive/streets-of-rage.bin"),
                     size: 2048,
                 })],
                 consumed_sources: vec![],
             }),
             NormalizedContent::Text(TextContent {
+                original: None,
                 id: ContentId::new("docs/guides/readme"),
                 source: SourceRef::new("file:/roms/docs/guides/readme"),
                 size: 64,
@@ -241,22 +255,26 @@ mod grouped_parity_tests {
     fn duplicate_game_directories_apply_grouped_conflict_handling() {
         let content = vec![
             NormalizedContent::Game(GameContent {
+                original: None,
                 id: ContentId::new("ps1:duplicate-one"),
                 source: SourceRef::new("file:/roms/duplicate-one.bin"),
                 title: "Duplicate Game".to_string(),
                 platform: Platform::Ps1,
                 parts: vec![GamePart::Rom(RomPart {
+                    original: None,
                     source: SourceRef::new("file:/roms/duplicate-one.bin"),
                     size: 100,
                 })],
                 consumed_sources: vec![],
             }),
             NormalizedContent::Game(GameContent {
+                original: None,
                 id: ContentId::new("ps1:duplicate-two"),
                 source: SourceRef::new("file:/roms/duplicate-two.bin"),
                 title: "Duplicate Game".to_string(),
                 platform: Platform::Ps1,
                 parts: vec![GamePart::Rom(RomPart {
+                    original: None,
                     source: SourceRef::new("file:/roms/duplicate-two.bin"),
                     size: 200,
                 })],
@@ -284,11 +302,13 @@ mod grouped_parity_tests {
     fn colliding_preserved_path_files_apply_grouped_conflict_handling() {
         let content = vec![
             NormalizedContent::Bytes(BytesContent {
+                original: None,
                 id: ContentId::new("firmware/primary"),
                 source: SourceRef::new("file:/roms/primary/bios"),
                 size: 512,
             }),
             NormalizedContent::Bytes(BytesContent {
+                original: None,
                 id: ContentId::new("firmware/backup"),
                 source: SourceRef::new("file:/roms/backup/bios"),
                 size: 512,

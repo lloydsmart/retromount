@@ -17,10 +17,6 @@ impl InputIdentifier for BasicInputIdentifier {
     fn identify(&self, object: &SourceObject) -> Result<InputIdentity, io::Error> {
         let path = Path::new(&object.name);
 
-        if path.is_dir() {
-            return Ok(InputIdentity::Directory);
-        }
-
         let identity = match path.extension().and_then(|ext| ext.to_str()) {
             Some(ext) if ext.eq_ignore_ascii_case("cue") => InputIdentity::DiscImage,
             Some(ext) if ext.eq_ignore_ascii_case("chd") => InputIdentity::ChdDisc,
@@ -49,10 +45,14 @@ mod tests {
     use crate::readers::inline_reader::InlineReader;
 
     fn object(name: &str) -> SourceObject {
+        let root = std::env::temp_dir();
+        let path = root.join(name);
         SourceObject {
-            source: SourceRef::new(format!("/tmp/{name}")),
+            source: SourceRef::new(path.to_string_lossy()),
             name: name.to_string(),
-            origin: SourceOrigin::Filesystem(format!("/tmp/{name}").into()),
+            namespace: crate::core::source_resolver::namespace::SourceNamespace::directory(&root)
+                .unwrap(),
+            origin: SourceOrigin::Filesystem(path),
             content: InputContent::new(
                 0,
                 InputAccess::RandomAccess,

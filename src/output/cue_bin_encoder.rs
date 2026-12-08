@@ -1,13 +1,11 @@
 use std::io;
 
 use crate::core::cd::{CdSectorFormat, CdTrack};
-use crate::core::reader_handle::ReaderHandle;
 use crate::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
 use crate::output::encode::{
     MaterializationContext, MaterializedArtifact, MaterializedNamedArtifact, OutputEncoder,
 };
 use crate::output::plan::{ArtifactRequest, ContentArtifact, PlannedArtifactKind};
-use crate::readers::range_reader::RangeReader;
 
 pub struct CueBinEncoder;
 
@@ -112,12 +110,7 @@ impl OutputEncoder for CueBinEncoder {
             let size = track.encoded_len().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "encoded track length overflow")
             })?;
-            let source = track.encoded_content.clone();
-            let offset = track.source_offset;
-            let handle = ReaderHandle::new(
-                format!("cue-bin:{}:{offset}:{size}", track.source),
-                move || Ok(Box::new(RangeReader::new(source.open()?, offset, size)?)),
-            );
+            let handle = track.encoded_content.clone();
             members.push(MaterializedNamedArtifact::new(
                 bin_name,
                 MaterializedArtifact::ReaderBacked { handle, size },

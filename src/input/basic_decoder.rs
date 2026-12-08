@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::core::content::{
     BytesContent, ContentId, DecodedContent, DecodedDiscContent, DecodedRomContent, TextContent,
 };
-use crate::core::cue::parse_cue;
+use crate::core::cue::read_cue;
 use crate::core::source::{SourceObject, SourceRef};
 use crate::input::decode::InputDecoder;
 use crate::input::identify::InputIdentity;
@@ -39,6 +39,7 @@ impl InputDecoder for BasicInputDecoder {
 
         let content = match identity {
             InputIdentity::Text => DecodedContent::Text(TextContent {
+                original: Some(object.content.clone()),
                 id: ContentId::new(path_without_extension(&object.name)),
                 source: object.source.clone(),
                 size,
@@ -48,6 +49,8 @@ impl InputDecoder for BasicInputDecoder {
                 let (title, disc_number) = parse_disc_info_from_name(&raw_name);
 
                 DecodedContent::Disc(DecodedDiscContent {
+                    original: Some(object.content.clone()),
+                    native_chd: None,
                     id,
                     source: object.source.clone(),
                     title,
@@ -60,12 +63,14 @@ impl InputDecoder for BasicInputDecoder {
             InputIdentity::File => {
                 if looks_like_rom_name(&object.name) {
                     DecodedContent::Rom(DecodedRomContent {
+                        original: Some(object.content.clone()),
                         id,
                         source: object.source.clone(),
                         size,
                     })
                 } else {
                     DecodedContent::Bytes(BytesContent {
+                        original: Some(object.content.clone()),
                         id,
                         source: object.source.clone(),
                         size,
@@ -73,6 +78,7 @@ impl InputDecoder for BasicInputDecoder {
                 }
             }
             InputIdentity::Unknown => DecodedContent::Bytes(BytesContent {
+                original: Some(object.content.clone()),
                 id,
                 source: object.source.clone(),
                 size,
@@ -94,30 +100,19 @@ fn content_size_for(object: &SourceObject) -> Result<u64, io::Error> {
 }
 
 fn consumed_sources_for_disc_image(object: &SourceObject) -> Result<Vec<SourceRef>, io::Error> {
-    let cue_text = read_text_from_source(object)?;
-    let parsed = parse_cue(&cue_text)?;
+    let parsed = read_cue(&object.content)?;
 
     let mut consumed = Vec::new();
 
     for file_entry in parsed {
-        let source = resolve_relative_source(object, &file_entry.path);
+        let source = object
+            .namespace
+            .resolve(&object.origin, &file_entry.path)?
+            .source;
         consumed.push(source);
     }
 
     Ok(consumed)
-}
-
-fn read_text_from_source(object: &SourceObject) -> Result<String, io::Error> {
-    let mut reader = object.content.open()?;
-    let mut bytes = vec![0; reader.len() as usize];
-    let bytes_read = reader.read_at(0, &mut bytes)?;
-    bytes.truncate(bytes_read);
-
-    String::from_utf8(bytes).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
-}
-
-fn resolve_relative_source(object: &SourceObject, referenced_path: &Path) -> SourceRef {
-    object.resolve_relative(referenced_path)
 }
 
 fn looks_like_rom_name(name: &str) -> bool {

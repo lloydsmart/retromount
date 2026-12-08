@@ -2,8 +2,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::core::source::{SourceObject, SourceOrigin, SourceRef};
-use crate::core::source_resolver::filesystem_content;
+use crate::core::source::SourceObject;
+use crate::core::source_resolver::namespace::SourceNamespace;
 use crate::input::source::{InputSource, InputSourceKind};
 
 #[derive(Debug, Clone)]
@@ -23,6 +23,8 @@ impl DirectoryInputSource {
     fn collect_files(
         root: &Path,
         current: &Path,
+        namespace: &SourceNamespace,
+        ancestors: &mut Vec<PathBuf>,
         objects: &mut Vec<SourceObject>,
     ) -> Result<(), io::Error> {
         for entry in fs::read_dir(current)? {
@@ -30,27 +32,23 @@ impl DirectoryInputSource {
             let path = entry.path();
 
             if path.is_dir() {
-                Self::collect_files(root, &path, objects)?;
+                let canonical = path.canonicalize()?;
+                if !canonical.starts_with(&ancestors[0]) || ancestors.contains(&canonical) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "directory symlink escape or cycle",
+                    ));
+                }
+                ancestors.push(canonical);
+                Self::collect_files(root, &path, namespace, ancestors, objects)?;
+                ancestors.pop();
                 continue;
             }
 
             if path.is_file() {
                 let relative = path.strip_prefix(root).unwrap_or(&path);
 
-                let name = relative
-                    .components()
-                    .map(|component| component.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/");
-
-                let source = SourceRef::new(path.to_string_lossy().into_owned());
-
-                objects.push(SourceObject {
-                    source,
-                    name,
-                    origin: SourceOrigin::Filesystem(path.clone()),
-                    content: filesystem_content(&path)?,
-                });
+                objects.push(namespace.object(relative)?);
             }
         }
 
@@ -65,7 +63,15 @@ impl InputSource for DirectoryInputSource {
 
     fn enumerate(&self) -> Result<Vec<SourceObject>, io::Error> {
         let mut objects = Vec::new();
-        Self::collect_files(&self.root, &self.root, &mut objects)?;
+        let root = &self.root;
+        let namespace = SourceNamespace::directory(root)?;
+        Self::collect_files(
+            root,
+            root,
+            &namespace,
+            &mut vec![root.canonicalize()?],
+            &mut objects,
+        )?;
         objects.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(objects)
     }

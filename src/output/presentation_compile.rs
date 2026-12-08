@@ -1,4 +1,7 @@
+use crate::core::cd::CdDisc;
+use crate::core::content::ValidatedChd;
 use crate::core::content::{ContentMeta, DiscPart, GameContent, GamePart, NormalizedContent};
+use crate::core::input_content::InputContent;
 use crate::core::source::SourceRef;
 use crate::output::capabilities::{CapabilityRequirements, ContentType, Format};
 use crate::output::plan::{
@@ -11,6 +14,7 @@ use crate::output::presentation_spec::{
     ArtifactSpec, FileRuleSpec, LayoutSpec, NamingSpec, PresentationSpec, SelectSpec,
 };
 use crate::policy::PolicySet;
+use std::sync::Arc;
 
 /// Compiles a declarative `PresentationSpec` into a concrete `PresentationPlan`.
 ///
@@ -145,7 +149,10 @@ fn try_compile_rule(
         };
         let artifact = ArtifactRequest::new(
             artifact_id,
-            PlannedArtifactKind::ContentBacked(ContentArtifact::cd_disc(cd_disc)),
+            PlannedArtifactKind::ContentBacked(native_or_cd(
+                cd_disc,
+                match_result.native_chd.filter(|_| is_native_chd_set),
+            )),
             build_requirements(&rule.artifact),
         );
         return vec![PlanEntry::ArtifactSet(PlanArtifactSet::new(
@@ -166,15 +173,26 @@ fn try_compile_rule(
             Some(logical_disc) => {
                 PlannedArtifactKind::ContentBacked(ContentArtifact::logical_disc(logical_disc))
             }
-            None => PlannedArtifactKind::SourceBacked(SourceArtifact::single(
+            None => PlannedArtifactKind::SourceBacked(SourceArtifact::from_original(
                 match_result.source,
                 match_result.size,
+                match_result.original,
             )),
         },
         build_requirements(&rule.artifact),
     );
 
     vec![PlanEntry::File(PlanFile::new(allocated_name, artifact))]
+}
+
+fn native_or_cd(disc: CdDisc, binding: Option<Arc<ValidatedChd>>) -> ContentArtifact {
+    match binding {
+        Some(binding) => ContentArtifact::NativeChd {
+            binding,
+            sbi: disc.sbi,
+        },
+        None => ContentArtifact::cd_disc(disc),
+    }
 }
 
 fn matches_source_format_filters(rule: &FileRuleSpec, item: &NormalizedContent) -> bool {
@@ -189,6 +207,7 @@ fn matches_source_format_filters(rule: &FileRuleSpec, item: &NormalizedContent) 
         .parts
         .iter()
         .map(|part| match part {
+            GamePart::Disc(disc) if disc.native_chd.is_some() => Some(Format::Chd),
             GamePart::Disc(disc) => source_format(&disc.source),
             GamePart::Rom(rom) => source_format(&rom.source),
         })
@@ -299,7 +318,10 @@ fn try_compile_multi_disc_chd_game(
             "chd",
             ArtifactRequest::new(
                 artifact_id,
-                PlannedArtifactKind::ContentBacked(ContentArtifact::cd_disc(cd_disc.clone())),
+                PlannedArtifactKind::ContentBacked(native_or_cd(
+                    cd_disc.clone(),
+                    disc.native_chd.clone(),
+                )),
                 build_requirements(&disc_spec),
             ),
         )));
@@ -431,10 +453,13 @@ fn try_compile_multi_disc_rule(
                             Some(logical_disc) => PlannedArtifactKind::ContentBacked(
                                 ContentArtifact::logical_disc(logical_disc.clone()),
                             ),
-                            None => PlannedArtifactKind::SourceBacked(SourceArtifact::single(
-                                disc.source.clone(),
-                                None,
-                            )),
+                            None => {
+                                PlannedArtifactKind::SourceBacked(SourceArtifact::from_original(
+                                    disc.source.clone(),
+                                    None,
+                                    disc.original.clone(),
+                                ))
+                            }
                         },
                         build_requirements(&rule.artifact),
                     ),
@@ -560,15 +585,19 @@ fn child_names(directory: &PlanDirectory) -> Vec<String> {
 }
 
 struct SourceMatch {
+    original: Option<InputContent>,
+    native_chd: Option<Arc<ValidatedChd>>,
     source: SourceRef,
     size: Option<u64>,
     logical_disc: Option<crate::core::content::LogicalDisc>,
-    cd_disc: Option<crate::core::cd::CdDisc>,
+    cd_disc: Option<CdDisc>,
 }
 
 fn match_game(item: &NormalizedContent) -> Option<SourceMatch> {
     match item {
         NormalizedContent::Game(game) => Some(SourceMatch {
+            original: game.original.clone(),
+            native_chd: None,
             source: game.source.clone(),
             size: None,
             logical_disc: None,
@@ -584,6 +613,8 @@ fn match_game_without_parts(item: &NormalizedContent) -> Option<SourceMatch> {
     };
 
     game.parts.is_empty().then(|| SourceMatch {
+        original: game.original.clone(),
+        native_chd: None,
         source: game.source.clone(),
         size: None,
         logical_disc: None,
@@ -602,6 +633,8 @@ fn match_single_disc_game(item: &NormalizedContent) -> Option<SourceMatch> {
 
     match &game.parts[0] {
         GamePart::Disc(disc) => Some(SourceMatch {
+            original: disc.original.clone(),
+            native_chd: disc.native_chd.clone(),
             source: disc.source.clone(),
             size: None,
             logical_disc: disc.logical_disc.clone(),
@@ -651,6 +684,8 @@ fn match_single_rom_game(item: &NormalizedContent) -> Option<SourceMatch> {
 
     match &game.parts[0] {
         GamePart::Rom(rom) => Some(SourceMatch {
+            original: rom.original.clone(),
+            native_chd: None,
             source: rom.source.clone(),
             size: Some(rom.size),
             logical_disc: None,
@@ -663,6 +698,8 @@ fn match_single_rom_game(item: &NormalizedContent) -> Option<SourceMatch> {
 fn match_bytes(item: &NormalizedContent) -> Option<SourceMatch> {
     match item {
         NormalizedContent::Bytes(bytes) => Some(SourceMatch {
+            original: bytes.original.clone(),
+            native_chd: None,
             source: bytes.source.clone(),
             size: Some(bytes.size),
             logical_disc: None,
@@ -675,6 +712,8 @@ fn match_bytes(item: &NormalizedContent) -> Option<SourceMatch> {
 fn match_text(item: &NormalizedContent) -> Option<SourceMatch> {
     match item {
         NormalizedContent::Text(text) => Some(SourceMatch {
+            original: text.original.clone(),
+            native_chd: None,
             source: text.source.clone(),
             size: Some(text.size),
             logical_disc: None,
@@ -853,11 +892,14 @@ mod tests {
         );
 
         let content = vec![NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("ps2:shadow-of-the-colossus"),
             source: SourceRef::new("file:/roms/Shadow of the Colossus.chd"),
             title: "Shadow of the Colossus".to_string(),
             platform: Platform::Unknown,
             parts: vec![GamePart::Disc(DiscPart {
+                original: None,
+                native_chd: None,
                 source: SourceRef::new("file:/roms/Shadow of the Colossus.chd"),
                 disc_number: 1,
                 consumed_sources: vec![],
@@ -896,11 +938,14 @@ mod tests {
             .in_directory(["CD"])],
         );
         let content = vec![NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("ps2:game"),
             source: SourceRef::new("file:/roms/Game.iso"),
             title: "Game".to_string(),
             platform: Platform::Ps2,
             parts: vec![GamePart::Disc(DiscPart {
+                original: None,
+                native_chd: None,
                 source: SourceRef::new("file:/roms/Game.iso"),
                 disc_number: 1,
                 consumed_sources: vec![],
@@ -935,6 +980,7 @@ mod tests {
         );
 
         let content = vec![NormalizedContent::Bytes(BytesContent {
+            original: None,
             id: ContentId::new("bytes:readme"),
             source: SourceRef::new("file:/roms/manual"),
             size: 123,
@@ -965,6 +1011,7 @@ mod tests {
         );
 
         let content = vec![NormalizedContent::Text(TextContent {
+            original: None,
             id: ContentId::new("text:notes"),
             source: SourceRef::new("file:/roms/readme"),
             size: 42,

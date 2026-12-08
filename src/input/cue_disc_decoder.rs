@@ -3,16 +3,14 @@ use std::path::Path;
 
 use crate::core::cd::{CdDisc, CdIndex, CdSectorFormat, CdTrack, CdTrackKind};
 use crate::core::content::{ContentId, DecodedContent, DecodedDiscContent, DiscMedia, LogicalDisc};
-use crate::core::cue::{parse_cue, CueFileEntry, CueTrackEntry};
+use crate::core::cue::{read_cue, CueFileEntry, CueTrackEntry};
 use crate::core::input_content::InputContent;
 use crate::core::reader_handle::ReaderHandle;
 use crate::core::source::{SourceObject, SourceRef};
-use crate::core::source_resolver::resolve_source_ref;
 use crate::input::basic_decoder::parse_disc_info_from_name;
 use crate::input::decode::InputDecoder;
 use crate::input::identify::InputIdentity;
 use crate::input::sbi_sidecar::discover_sbi_sidecar;
-use crate::readers::range_reader::RangeReader;
 use crate::readers::raw_cd_sector_reader::{
     validate_raw_cd_track, RawCdDataMode, RawCdSectorReader,
 };
@@ -34,8 +32,7 @@ impl CueDiscDecoder {
     }
 
     fn decode_cd(object: &SourceObject) -> io::Result<CdDisc> {
-        let cue_text = read_cue_text(object)?;
-        let files = parse_cue(&cue_text)?;
+        let files = read_cue(&object.content)?;
         let mut tracks = Vec::new();
         let mut previous_track_number = None;
 
@@ -57,8 +54,9 @@ impl CueDiscDecoder {
                 ));
             }
 
-            let source = object.resolve_relative(&file.path);
-            let content = resolve_source_ref(&source)?;
+            let SourceObject {
+                source, content, ..
+            } = object.namespace.resolve(&object.origin, &file.path)?;
             content.open_random_access().map_err(|error| {
                 io::Error::new(
                     error.kind(),
@@ -139,6 +137,8 @@ impl InputDecoder for CueDiscDecoder {
         }
 
         Ok(vec![DecodedContent::Disc(DecodedDiscContent {
+            original: Some(object.content.clone()),
+            native_chd: None,
             id: ContentId::new(object.name.clone()),
             source: object.source.clone(),
             title,
@@ -205,13 +205,13 @@ fn build_track(
     let source_offset = extent_start
         .checked_mul(sector_size)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CUE track offset overflow"))?;
-    let logical_source_offset = index_one
-        .checked_mul(sector_size)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CUE track offset overflow"))?;
+    // The source extent was checked in sectors against the authoritative file length.
+    let encoded = content
+        .handle
+        .slice(source_offset, sector_count * sector_size)?;
     let logical_content = logical_track_handle(
-        &content,
-        &source,
-        logical_source_offset,
+        &encoded,
+        (index_one - extent_start) * sector_size,
         playable_sector_count,
         sector_format,
     )?;
@@ -238,7 +238,7 @@ fn build_track(
         sector_count,
         source,
         source_offset,
-        encoded_content: content.handle,
+        encoded_content: encoded,
         logical_content,
         subchannel_content: None,
         subchannel_format: None,
@@ -308,90 +308,29 @@ fn track_format(mode: &str) -> io::Result<(CdTrackKind, CdSectorFormat)> {
 }
 
 fn logical_track_handle(
-    content: &InputContent,
-    source: &SourceRef,
-    source_offset: u64,
-    sector_count: u64,
+    encoded: &ReaderHandle,
+    offset: u64,
+    sectors: u64,
     format: CdSectorFormat,
 ) -> io::Result<Option<ReaderHandle>> {
-    let id = format!(
-        "cd-logical:{}:{source_offset}:{sector_count}:{format:?}",
-        source
-    );
-    let source_content = content.clone();
-
-    match format {
-        CdSectorFormat::Mode1_2048 => {
-            let length = sector_count.checked_mul(2048).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "logical track length overflow")
-            })?;
-            Ok(Some(ReaderHandle::new(id, move || {
-                Ok(Box::new(RangeReader::new(
-                    source_content.open_random_access()?,
-                    source_offset,
-                    length,
-                )?))
-            })))
-        }
-        CdSectorFormat::Mode1_2352 => {
-            validate_raw_cd_track(
-                content.open_random_access()?,
-                source_offset,
-                sector_count,
-                RawCdDataMode::Mode1,
-            )?;
-            Ok(Some(ReaderHandle::new(id, move || {
-                Ok(Box::new(RawCdSectorReader::new(
-                    source_content.open_random_access()?,
-                    source_offset,
-                    sector_count,
-                    RawCdDataMode::Mode1,
-                )?))
-            })))
-        }
-        CdSectorFormat::Mode2_2352 => {
-            let compatible = validate_raw_cd_track(
-                content.open_random_access()?,
-                source_offset,
-                sector_count,
-                RawCdDataMode::Mode2Form1,
-            )?;
-            Ok(compatible.then(|| {
-                ReaderHandle::new(id, move || {
-                    Ok(Box::new(RawCdSectorReader::new(
-                        source_content.open_random_access()?,
-                        source_offset,
-                        sector_count,
-                        RawCdDataMode::Mode2Form1,
-                    )?))
-                })
-            }))
-        }
-        CdSectorFormat::Audio2352 => Ok(None),
+    let mode = match format {
+        CdSectorFormat::Audio2352 => return Ok(None),
+        CdSectorFormat::Mode1_2048 => return Ok(Some(encoded.slice(offset, sectors * 2048)?)),
+        CdSectorFormat::Mode1_2352 => RawCdDataMode::Mode1,
+        CdSectorFormat::Mode2_2352 => RawCdDataMode::Mode2Form1,
+    };
+    if !validate_raw_cd_track(encoded.open()?, offset, sectors, mode)? {
+        return Ok(None);
     }
-}
-
-fn read_cue_text(object: &SourceObject) -> io::Result<String> {
-    let mut reader = object.content.open()?;
-    let size = usize::try_from(object.content.size).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "CUE file is too large to parse on this platform",
-        )
-    })?;
-    let mut bytes = vec![0; size];
-    let mut read = 0;
-
-    while read < bytes.len() {
-        let count = reader.read_at(read as u64, &mut bytes[read..])?;
-        if count == 0 {
-            break;
-        }
-        read += count;
-    }
-    bytes.truncate(read);
-
-    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    Ok(Some(encoded.transform(
+        format!("cd-logical:{}", encoded.id()),
+        sectors * 2048,
+        move |reader| {
+            Ok(Box::new(RawCdSectorReader::new(
+                reader, offset, sectors, mode,
+            )?))
+        },
+    )?))
 }
 
 fn unique_track_sources(disc: &CdDisc) -> Vec<SourceRef> {
@@ -574,6 +513,12 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0].sector_count, 1);
         assert_eq!(tracks[1].source_offset, 2352);
+        let mut second = tracks[1].encoded_content.open().unwrap();
+        assert_eq!(second.len(), 4704);
+        let mut pair = [0; 2];
+        assert_eq!(second.read_at(2351, &mut pair).unwrap(), 2);
+        assert_eq!(pair, [0x52, 0x63]);
+        assert_eq!(second.read_at(4704, &mut pair).unwrap(), 0);
         assert_eq!(tracks[1].sector_count, 2);
         assert_eq!(tracks[1].file_backed_pregap_sectors, 1);
         assert_eq!(tracks[1].declared_pregap_sectors, 0);

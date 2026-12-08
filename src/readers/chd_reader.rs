@@ -10,6 +10,7 @@ use crate::core::reader_handle::ReaderHandle;
 const DEFAULT_CACHE_HUNKS: usize = 4;
 
 trait HunkSource: Send + Sync {
+    fn check_stable(&mut self) -> io::Result<()>;
     fn hunk_size(&self) -> u32;
     fn logical_bytes(&self) -> u64;
     fn read_hunk(&mut self, index: u32, output: &mut [u8]) -> io::Result<()>;
@@ -21,6 +22,9 @@ struct ChdHunkSource {
 }
 
 impl HunkSource for ChdHunkSource {
+    fn check_stable(&mut self) -> io::Result<()> {
+        self.chd.inner().check_stable()
+    }
     fn hunk_size(&self) -> u32 {
         self.chd.header().hunk_size()
     }
@@ -49,7 +53,11 @@ pub struct ChdReader {
 
 impl ChdReader {
     pub fn open(handle: &ReaderHandle) -> io::Result<Self> {
-        let cursor = ReaderCursor::new(handle.open()?);
+        Self::from_reader(handle.open()?)
+    }
+
+    pub(crate) fn from_reader(reader: Box<dyn Reader>) -> io::Result<Self> {
+        let cursor = ReaderCursor::new(reader);
         let chd = Chd::open(cursor, None)
             .map_err(|error| io::Error::other(format!("failed to open CHD: {error}")))?;
 
@@ -109,6 +117,7 @@ impl Reader for ChdReader {
             return Ok(0);
         }
 
+        self.source.check_stable()?;
         let requested = (self.logical_bytes - offset).min(buffer.len() as u64) as usize;
         let mut copied = 0;
 
@@ -151,6 +160,9 @@ mod tests {
     }
 
     impl HunkSource for FakeHunkSource {
+        fn check_stable(&mut self) -> io::Result<()> {
+            Ok(())
+        }
         fn hunk_size(&self) -> u32 {
             self.hunk_size
         }
@@ -214,6 +226,9 @@ mod tests {
         struct FailingHunkSource;
 
         impl HunkSource for FailingHunkSource {
+            fn check_stable(&mut self) -> io::Result<()> {
+                Ok(())
+            }
             fn hunk_size(&self) -> u32 {
                 8
             }

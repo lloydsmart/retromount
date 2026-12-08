@@ -104,12 +104,15 @@ mod flat_parity_tests {
 
     fn multi_disc_game(id: &str) -> NormalizedContent {
         NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new(id),
             source: SourceRef::new(format!("file:/roms/{id}-disc1.cue")),
             title: "Final Fantasy VII".to_string(),
             platform: Platform::Ps1,
             parts: vec![
                 GamePart::Disc(DiscPart {
+                    original: None,
+                    native_chd: None,
                     source: SourceRef::new(format!("file:/roms/{id}-disc2.cue")),
                     disc_number: 2,
                     consumed_sources: vec![],
@@ -117,6 +120,8 @@ mod flat_parity_tests {
                     logical_disc: None,
                 }),
                 GamePart::Disc(DiscPart {
+                    original: None,
+                    native_chd: None,
                     source: SourceRef::new(format!("file:/roms/{id}-disc1.cue")),
                     disc_number: 1,
                     consumed_sources: vec![],
@@ -168,11 +173,14 @@ mod flat_parity_tests {
     #[test]
     fn single_disc_game_has_expected_flat_output() {
         let content = vec![NormalizedContent::Game(GameContent {
+            original: None,
             id: ContentId::new("ps2:ico"),
             source: SourceRef::new("file:/roms/ico.chd"),
             title: "ICO".to_string(),
             platform: Platform::Unknown,
             parts: vec![GamePart::Disc(DiscPart {
+                original: None,
+                native_chd: None,
                 source: SourceRef::new("file:/roms/ico.chd"),
                 disc_number: 1,
                 consumed_sources: vec![],
@@ -208,6 +216,7 @@ mod flat_parity_tests {
     #[test]
     fn bytes_content_has_expected_flat_output() {
         let content = vec![NormalizedContent::Bytes(BytesContent {
+            original: None,
             id: ContentId::new("bytes:manual"),
             source: SourceRef::new("file:/roms/manual"),
             size: 123,
@@ -224,6 +233,7 @@ mod flat_parity_tests {
     #[test]
     fn nested_zip_members_use_a_leaf_in_flat_and_grouped_layouts() {
         let content = NormalizedContent::Bytes(BytesContent {
+            original: None,
             id: ContentId::new("inner/payload.bin"),
             source: SourceRef::new("zip:/collection.zip#inner/payload.bin"),
             size: 5,
@@ -247,6 +257,7 @@ mod flat_parity_tests {
         spec.files
             .push(spec.files[0].clone().in_directory(["copy"]));
         let content = NormalizedContent::Bytes(BytesContent {
+            original: None,
             id: ContentId::new("payload"),
             source: SourceRef::new("file:/payload.bin"),
             size: 5,
@@ -328,6 +339,7 @@ mod flat_parity_tests {
     #[test]
     fn text_content_has_expected_flat_output() {
         let content = vec![NormalizedContent::Text(TextContent {
+            original: None,
             id: ContentId::new("text:readme"),
             source: SourceRef::new("file:/roms/readme"),
             size: 42,

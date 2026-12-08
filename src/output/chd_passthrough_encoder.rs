@@ -1,6 +1,5 @@
 use std::io;
 
-use crate::core::source_resolver::open_source_ref;
 use crate::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
 use crate::output::encode::{
     MaterializationContext, MaterializedArtifact, MaterializedNamedArtifact, OutputEncoder,
@@ -62,32 +61,23 @@ impl OutputEncoder for ChdPassthroughEncoder {
                 format!("unsupported capability '{selected_capability_id}'"),
             ));
         }
-        let PlannedArtifactKind::ContentBacked(ContentArtifact::CdDisc(disc)) = &artifact.kind
+        let PlannedArtifactKind::ContentBacked(ContentArtifact::NativeChd { binding, sbi }) =
+            &artifact.kind
         else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "CHD passthrough requires track-aware CD content",
+                "CHD passthrough requires a validated native CHD binding",
             ));
         };
-        let source = disc
-            .tracks
-            .first()
-            .map(|track| track.source.clone())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CHD has no tracks"))?;
-        if !source.file_name().to_ascii_lowercase().ends_with(".chd")
-            || disc.tracks.iter().any(|track| track.source != source)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "CHD passthrough requires every track to originate from one CHD source",
-            ));
-        }
-        let size = open_source_ref(&source)?.len();
+        let content = binding.content();
         let mut members = vec![MaterializedNamedArtifact::new(
             format!("{artifact_name}.chd"),
-            MaterializedArtifact::SourceBacked { source, size },
+            MaterializedArtifact::ReaderBacked {
+                handle: content.handle.clone(),
+                size: content.size,
+            },
         )];
-        if let Some(sbi) = &disc.sbi {
+        if let Some(sbi) = sbi {
             members.push(MaterializedNamedArtifact::new(
                 format!("{artifact_name}.sbi"),
                 MaterializedArtifact::ReaderBacked {

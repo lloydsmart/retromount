@@ -51,11 +51,13 @@ pub struct CdTrack {
     pub kind: CdTrackKind,
     pub sector_format: CdSectorFormat,
     /// Number of encoded sectors in the preserved track extent. The extent
-    /// begins at `source_offset` and includes file-backed INDEX 00 content.
+    /// includes file-backed INDEX 00 content.
     pub sector_count: u64,
     pub source: SourceRef,
-    /// Byte offset of the earliest preserved index in the encoded source.
+    /// Original BIN byte offset of the earliest preserved index. CHD frames
+    /// are decoded projections and carry no compressed-file byte offset (zero).
     pub source_offset: u64,
+    /// Zero-based view of exactly the preserved sectors, including INDEX 00.
     pub encoded_content: ReaderHandle,
     pub logical_content: Option<ReaderHandle>,
     pub subchannel_content: Option<ReaderHandle>,

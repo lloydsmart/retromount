@@ -1,4 +1,7 @@
+use crate::core::content::ValidatedChd;
+use crate::core::input_content::InputContent;
 use std::io;
+use std::sync::Arc;
 
 use crate::core::cd::CdDisc;
 use crate::core::content::LogicalDisc;
@@ -129,6 +132,10 @@ pub enum PlannedArtifactKind {
 pub enum ContentArtifact {
     LogicalDisc(LogicalDisc),
     CdDisc(CdDisc),
+    NativeChd {
+        binding: Arc<ValidatedChd>,
+        sbi: Option<crate::core::cd::CdSbi>,
+    },
 }
 
 impl ContentArtifact {
@@ -150,8 +157,23 @@ impl SourceArtifact {
     pub fn single(source: SourceRef, size: impl Into<Option<u64>>) -> Self {
         Self {
             inputs: vec![SourceArtifactInput {
+                original: None,
                 source,
                 size: size.into(),
+            }],
+        }
+    }
+
+    pub(crate) fn from_original(
+        source: SourceRef,
+        size: Option<u64>,
+        original: Option<InputContent>,
+    ) -> Self {
+        Self {
+            inputs: vec![SourceArtifactInput {
+                source,
+                size,
+                original,
             }],
         }
     }
@@ -167,6 +189,7 @@ impl SourceArtifact {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceArtifactInput {
+    pub original: Option<InputContent>,
     pub source: SourceRef,
     /// None uses the entire source. An explicit extent may be zero.
     pub size: Option<u64>,
@@ -176,7 +199,10 @@ impl SourceArtifactInput {
     pub fn resolved_size(&self) -> io::Result<u64> {
         match self.size {
             Some(size) => Ok(size),
-            None => Ok(resolve_source_ref(&self.source)?.size),
+            None => match &self.original {
+                Some(input) => Ok(input.size),
+                None => Ok(resolve_source_ref(&self.source)?.size),
+            },
         }
     }
 }
@@ -223,10 +249,12 @@ mod tests {
     fn source_artifact_multiple_is_multi_source() {
         let artifact = SourceArtifact::multiple(vec![
             SourceArtifactInput {
+                original: None,
                 source: SourceRef::new("file:/roms/disc1.bin"),
                 size: Some(1024),
             },
             SourceArtifactInput {
+                original: None,
                 source: SourceRef::new("file:/roms/disc2.bin"),
                 size: Some(2048),
             },
