@@ -12,8 +12,6 @@ use retromount::native::{Budget, Cancellation, ExportSpec, LANE_BYTES, MANAGEMEN
 use std::io;
 use std::sync::Mutex;
 
-// Other tests in this binary exercise the process-wide direct-child budget.
-static PROCESS_TEST: Mutex<()> = Mutex::new(());
 const LARGE: u64 = (1 << 33) + 197;
 const RW: Access = Access::RandomAccess;
 
@@ -70,6 +68,16 @@ fn events(bundle: &Path, event: &str) -> usize {
         .lines()
         .filter(|s| s.split_whitespace().next() == Some(event))
         .count()
+}
+// Read only after the fixture has acknowledged reaching the matching barrier.
+fn event_values(bundle: &Path, event: &str) -> Vec<u64> {
+    fs::read_to_string(bundle.join("events"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| *name == event)
+        .map(|(_, value)| value.parse().unwrap())
+        .collect()
 }
 fn budget(slots: usize) -> Budget {
     Budget {
@@ -401,78 +409,173 @@ fn callback_panic_retains_lease_and_capacity_until_settlement_or_reap() {
     }
 }
 
+// Each export retains its selected dependency after the offering grant is revoked.
+fn decoded_chain(session: &Session, inv: &Inventory, decoder: &str) -> InputContent {
+    let broker = ContentBroker::default();
+    let r = broker.recipient().unwrap();
+    let source = operation(session, inv, ID, "source")
+        .export(&r, spec(&[]))
+        .unwrap();
+    let id = grant(&broker, &r, source);
+    let decoded = operation(session, inv, decoder, "decode")
+        .export(&r, spec(&[(id, RW)]))
+        .unwrap();
+    r.revoke(id).unwrap();
+    assert!(r.describe(id).is_err());
+    decoded
+}
+
 #[test]
 fn admitted_callbacks_progress_and_cancellation_keeps_the_chain_charged() {
+    use retromount::core::reader::Reader;
+    const COUNT: usize = 4097;
+    fn read(reader: &mut dyn Reader, offset: u64) -> io::Result<()> {
+        let mut bytes = vec![0xcc; COUNT];
+        let n = reader.read_at(offset, &mut bytes).inspect_err(|_| {
+            assert!(
+                bytes.iter().all(|&byte| byte == 0xcc),
+                "failed read delivered bytes"
+            );
+        })?;
+        assert_eq!(n, COUNT);
+        assert!(bytes
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| b == (offset + i as u64) as u8));
+        Ok(())
+    }
+
     let _serial = PROCESS_TEST.lock().unwrap();
-    for shared in [true, false] {
+    for shared in [false, true] {
         for cancel in [false, true] {
             let temp = TempDir::new().unwrap();
-            let src = install(temp.path(), "source", ID, "serve-gate-read");
+            let src = install(temp.path(), "source", ID, "serve-gate-chain");
             let dec_id = if shared { ID } else { "fixture.decoder" };
             let dec = if shared {
                 src.clone()
             } else {
-                install(temp.path(), "decoder", dec_id, "serve-log")
+                install(temp.path(), "decoder", dec_id, "serve-gate-chain")
+            };
+            let endpoints = if shared { 1 } else { 2 };
+            let limits = Budget {
+                endpoint_slots: (4 / endpoints) as u16,
+                bytes: 4 * LANE_BYTES + endpoints * MANAGEMENT_BYTES,
+                ..budget(4)
             };
             let inv = discovery(temp.path()).scan().unwrap();
-            let s = Session::with_budget(&inv, budget(4));
-            let broker = ContentBroker::default();
-            let r = broker.recipient().unwrap();
-            let source = operation(&s, &inv, ID, "source")
-                .export(&r, spec(&[]))
-                .unwrap();
-            let id = grant(&broker, &r, source);
-            let decoded = operation(&s, &inv, dec_id, "decode")
-                .export(&r, spec(&[(id, RW)]))
-                .unwrap();
-            r.revoke(id).unwrap();
+            let s = Session::with_budget(&inv, limits);
+            let decoded = decoded_chain(&s, &inv, dec_id);
             let mut a = decoded.open().unwrap();
             let mut b = decoded.open().unwrap();
             let mut extra = decoded.open().unwrap();
             let token = Cancellation::default();
-            thread::scope(|scope| {
-                let t1 = scope.spawn(|| token.scope(|| a.read_at(47, &mut [0; 17])));
-                let t2 = scope.spawn(|| b.read_at(4, &mut [0; 17]));
-                wait_until(|| events(&src, "source-read") == 2 && events(&dec, "upstream") == 2);
-                assert_eq!(s.accounting().total.slots, 4);
+            let first_token = token.clone();
+            let mut a = thread::scope(|scope| {
+                let deadline = Instant::now() + limits.timeout;
+                let t1 = scope.spawn(move || {
+                    let result = first_token.scope(|| read(a.as_mut(), 47));
+                    (a, result)
+                });
+                let t2 = scope.spawn(|| read(b.as_mut(), 4));
+
+                wait_until(|| events(&dec, "decoder-ready") == 2);
+                assert_eq!(events(&src, "source-read"), 0);
+                let charged = s.accounting().total;
+                assert_eq!(charged.slots, limits.slots);
+                assert_eq!(charged.bytes, limits.bytes);
+                for offset in [1, 2, 3] {
+                    assert_eq!(
+                        extra.read_at(offset, &mut [0]).unwrap_err().kind(),
+                        io::ErrorKind::WouldBlock
+                    );
+                }
+                assert_eq!(events(&dec, "decoder-ready"), 2);
+
+                fs::write(dec.join("callbacks"), []).unwrap();
+                wait_until(|| events(&src, "reply-bytes") == 2 && events(&dec, "upstream") == 2);
+                let bodies = event_values(&src, "reply-bytes");
+                assert_eq!(bodies, [COUNT as u64; 2]);
+                let held_reply_bytes: u64 = bodies.iter().sum();
+                assert!(held_reply_bytes <= charged.reply_bytes() as u64);
+                // Both decoder workers still await replies, each with one source worker blocked.
                 assert_eq!(
-                    extra.read_at(1, &mut [0; 1]).unwrap_err().kind(),
+                    extra.read_at(1, &mut [0]).unwrap_err().kind(),
                     io::ErrorKind::WouldBlock
                 );
+                let actual_visits = events(&dec, "upstream") + bodies.len();
+                assert_eq!(actual_visits, charged.slots);
+                assert_eq!(bodies.len(), limits.slots / 2);
+                eprintln!(
+                    "shared={shared} cancel={cancel} visits={actual_visits} downstream={} held_reply_bytes={} \
+                     reserved_slots={} reserved_bytes={} reserved_reply_bytes={} \
+                     reserved_dispatch_entries={} management_lanes={}",
+                    bodies.len(), held_reply_bytes, charged.slots, charged.bytes,
+                    charged.reply_bytes(), charged.dispatch_entries(), charged.management_slots
+                );
+
                 if cancel {
                     token.cancel();
-                    assert!(t1.join().unwrap().is_err());
-                    wait_until(|| events(&src, "cancel") >= 1 && events(&dec, "cancel") >= 1);
-                    assert_eq!(s.accounting().total.slots, 4);
-                    // Even a fresh root on this same lease is rejected.
-                    fs::write(src.join("proceed"), []).unwrap();
+                    let (mut a, outcome) = t1.join().unwrap();
+                    assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                    wait_until(|| events(&src, "cancel") == if shared { 2 } else { 1 });
+                    if !shared {
+                        wait_until(|| events(&dec, "cancel") == 1);
+                    }
+                    let held = s.accounting().total;
+                    assert_eq!(
+                        (held.slots, held.bytes, held.reply_bytes()),
+                        (charged.slots, charged.bytes, charged.reply_bytes())
+                    );
+
+                    fs::write(src.join("reply-4"), []).unwrap();
+                    t2.join().unwrap().unwrap();
+                    assert_eq!(s.accounting().total.slots, 2);
+                    // A whole chain fits, but the cancelled caller's mutable lease is busy.
+                    assert_eq!(
+                        a.read_at(99, &mut [0]).unwrap_err().kind(),
+                        io::ErrorKind::WouldBlock
+                    );
+                    let newer = scope.spawn(|| read(extra.as_mut(), 89));
+                    wait_until(|| events(&src, "reply-bytes") == 3);
+                    fs::write(src.join("reply-47"), []).unwrap();
+                    wait_until(|| s.accounting().total.slots == 2);
+                    assert!(!newer.is_finished(), "late reply completed the new root");
+                    fs::write(src.join("reply-89"), []).unwrap();
+                    newer.join().unwrap().unwrap();
+                    a
                 } else {
-                    fs::write(src.join("proceed"), []).unwrap();
-                    assert_eq!(t1.join().unwrap().unwrap(), 17);
+                    fs::write(src.join("reply-47"), []).unwrap();
+                    fs::write(src.join("reply-4"), []).unwrap();
+                    let (a, result) = t1.join().unwrap();
+                    result.unwrap();
+                    t2.join().unwrap().unwrap();
+                    assert!(
+                        Instant::now() < deadline,
+                        "admitted chains missed the deadline"
+                    );
+                    a
                 }
-                assert_eq!(t2.join().unwrap().unwrap(), 17);
             });
-            wait_until(|| s.accounting().total.slots == 0);
-            let mut buf = [0; 17];
-            assert_eq!(a.read_at((1 << 32) + 42, &mut buf).unwrap(), 17);
-            assert_eq!(buf, (42..59).collect::<Vec<_>>().as_slice());
+            let high = (1 << 32) + 42;
+            fs::write(src.join(format!("reply-{high}")), []).unwrap();
+            read(a.as_mut(), high).unwrap();
             let accounting = s.accounting();
-            assert_eq!(accounting.total.peak_slots, 4);
-            assert_eq!(
-                accounting.total.peak_bytes,
-                4 * LANE_BYTES + accounting.endpoints.len() * MANAGEMENT_BYTES
-            );
+            assert_eq!(accounting.total.slots, 0);
+            assert_eq!(accounting.total.peak_slots, limits.slots);
+            assert_eq!(accounting.total.peak_bytes, limits.bytes);
             assert_eq!(accounting.total.peak_reply_bytes(), 524288);
             assert_eq!(accounting.total.peak_dispatch_entries(), 16);
             assert_eq!(accounting.total.peak_leases, 6);
             assert_eq!(accounting.total.peak_exports, 2);
+            assert_eq!(accounting.endpoints.len(), endpoints);
             for u in accounting.endpoints.values() {
-                assert_eq!(u.peak_slots, if shared { 4 } else { 2 });
+                assert_eq!(u.peak_slots, usize::from(limits.endpoint_slots));
             }
             drop((a, b, extra, decoded));
             assert_eq!(s.accounting().total.leases, 0);
             assert_eq!(s.accounting().total.exports, 0);
             s.shutdown();
+            assert_clear(retromount::native::host_usage());
             reaped(&src);
             if !shared {
                 reaped(&dec);
@@ -510,24 +613,25 @@ fn late_creations_are_released_before_capacity_returns() {
             fs::write(bundle.join("proceed"), []).unwrap();
         });
         wait_until(|| s.accounting().total.slots == 0);
-        assert_eq!(
-            events(
-                &bundle,
-                if action == "open" {
-                    "released-lease"
-                } else {
-                    "released-export"
-                }
-            ),
-            1
-        );
+        let released = if action == "open" {
+            "released-lease"
+        } else {
+            "released-export"
+        };
+        let created = event_values(&bundle, action);
+        assert_eq!(created.len(), 1);
+        assert_eq!(event_values(&bundle, released), created);
+        assert_eq!(s.accounting().total.leases, 0);
+        assert_eq!(s.accounting().total.exports, usize::from(source.is_some()));
         drop(source);
         assert_eq!(
             (s.accounting().total.exports, s.accounting().total.leases),
             (0, 0)
         );
         s.shutdown();
+        assert_clear(retromount::native::host_usage());
         reaped(&bundle);
+        assert_eq!(event_values(&bundle, released), created);
     }
 }
 
@@ -559,18 +663,30 @@ fn malformed_or_unresponsive_peers_retire_only_their_generation() {
         let source = operation(&s, &inv, ID, "source")
             .export(&r, spec(&[]))
             .unwrap();
+        let id = grant(&broker, &r, source);
+        let source = broker.input_content(r.id(), id).unwrap();
         let mut reader = source.open().unwrap();
+        let active = s.accounting().total;
+        assert_eq!(
+            (active.exports, active.leases, active.management_slots),
+            (1, 1, 1)
+        );
         let start = Instant::now();
         assert!(reader.read_at(0, &mut [0; 35]).is_err(), "{case}");
         wait_until(|| s.accounting().total.slots == 0 && bind(&s, &inv, ID, 0).is_err());
         assert!(start.elapsed() < Duration::from_secs(2));
+        if case == "hang-read" {
+            assert_eq!(events(&bundle, "cancel"), 1);
+            assert!(start.elapsed() >= Duration::from_millis(200 + 250));
+        }
+        assert_clear(s.accounting().total);
         assert!(source.open().is_err());
         assert_eq!(launches(&bundle).len(), 2);
-        assert_eq!(
-            (s.accounting().total.exports, s.accounting().total.leases),
-            (0, 0)
-        );
+        drop(reader);
+        r.revoke(id).unwrap();
+        assert!(r.describe(id).is_err());
         reaped(&bundle);
+        assert_clear(retromount::native::host_usage());
     }
 }
 
@@ -813,6 +929,18 @@ impl InputSource for PublicationCollection {
     }
 }
 
+fn publish_remote(path: PathBuf, content: InputContent) -> retromount::core::vfs::VfsDirectory {
+    let c = retromount::engine::components::pipeline_components("flat").unwrap();
+    retromount::engine::pipeline::run_pipeline_with_presentation(
+        &PublicationCollection { path, content },
+        c.identifier.as_ref(),
+        c.decoder.as_ref(),
+        &c.presentation,
+        &c.policy,
+    )
+    .unwrap()
+}
+
 #[test]
 fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
     use retromount::core::content::{DiscMedia, LogicalDisc};
@@ -972,6 +1100,7 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
             .unwrap()
             .clone();
         drop(trace);
+        let mut existing = (failure == "published").then(|| open_vfs_file(&file).unwrap());
         if failure == "published" {
             fs::write(src.join("exit-now"), []).unwrap();
             wait_until(|| bind(&s, &inv, ID, 0).is_err());
@@ -984,11 +1113,30 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
             .read_at(0, &mut local_bytes)
             .unwrap();
         assert_eq!(&local_bytes, b"independent");
-        if failure == "published" {
+        if let Some(existing) = existing.as_mut() {
             assert!(open_vfs_file(&file).is_err());
             let mut buf = [0; 11];
             open_vfs_file(&saved).unwrap().read_at(0, &mut buf).unwrap();
             assert_eq!(&buf, b"remote.dat\n");
+            assert!(existing.read_at(7, &mut buf).is_err());
+            assert_eq!(launches(&src).len(), 2);
+            assert_eq!(launches(&decoder).len(), 2);
+
+            // Restore availability, keeping the original published handle and open alive.
+            fs::remove_file(src.join("exit-now")).unwrap();
+            let fresh = Session::new(&inv);
+            let remount = publish_remote(
+                temp.path().join("media"),
+                decoded_chain(&fresh, &inv, "fixture.decoder"),
+            );
+            let mut rebound = open_vfs_file(remount.find_file("remote.dat").unwrap()).unwrap();
+            assert_eq!(rebound.read_at(31, &mut buf).unwrap(), 11);
+            assert_eq!(buf, [31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41]);
+            assert!(existing.read_at(31, &mut buf).is_err());
+            assert!(open_vfs_file(&file).is_err());
+            assert_eq!(launches(&src).len(), 4);
+            drop((rebound, remount));
+            fresh.shutdown();
             drop(file);
         } else {
             let mut reader = open_vfs_file(&file).unwrap();
@@ -998,6 +1146,7 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
             assert_eq!(buf, [7, 8, 9]);
             drop(reader);
         }
+        drop(existing);
         reaped(&src);
         reaped(&decoder);
     }
@@ -1312,3 +1461,6 @@ fn a_hung_child_does_not_retire_a_responsive_parent_generation() {
     assert_eq!(bytes, [27, 28]);
     assert_eq!(launches(&dec).len(), 2);
 }
+
+#[path = "persistent_gate.rs"]
+mod persistent_gate;

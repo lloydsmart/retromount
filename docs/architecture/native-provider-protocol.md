@@ -354,5 +354,6 @@ limitations above continue to apply.
 The literal interoperability test drives the fixture executable without using
 the protocol crate. The host regressions cover C2 publication, saturated
 same-process and cross-process callbacks, pipe backpressure, cancellation and
-late resource release. The separate D3 gate adds mounted reads and sustained
-saturation measurements.
+late resource release. The [D3 acceptance gate](../roadmap/phase7d3-reader-gate.md)
+records saturated reservations, observed nested work, repeated session teardown
+and byte comparisons through a live Linux mount.
