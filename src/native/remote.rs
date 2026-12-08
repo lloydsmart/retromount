@@ -45,8 +45,8 @@ impl From<Mode> for Access {
 }
 
 pub struct BoundOperation {
-    instance: Arc<Instance>,
-    operation: Operation,
+    pub(super) instance: Arc<Instance>,
+    pub(super) operation: Operation,
 }
 
 pub struct ExportSpec {
@@ -80,6 +80,29 @@ impl BoundOperation {
         }
     }
     pub fn export(&self, recipient: &Recipient, spec: ExportSpec) -> io::Result<InputContent> {
+        use retromount_protocol::native::contracts::{Product, RuntimeOp, Shape};
+        if !self
+            .operation
+            .signature
+            .requires
+            .contains(&RuntimeOp::BrokeredReads)
+            || matches!(
+                self.operation.signature.output,
+                Product::Representation {
+                    shape: Shape::AtomicSet,
+                    ..
+                }
+            )
+            || self
+                .operation
+                .signature
+                .requires
+                .contains(&RuntimeOp::RenderFile)
+        {
+            return Err(io::Error::other(
+                "selected operation does not produce reader exports",
+            ));
+        }
         if spec.dependencies.len() > MAX_DEPENDENCIES {
             return Err(invalid());
         }

@@ -272,12 +272,23 @@ fn optical_signatures_require_bound_sector_geometry_and_complete_set_runtime() {
         ("example.native", json!({"kind":"native_chd"}), "file"),
     ] {
         definition(&cat, rep, view.clone(), shape);
-        wrap(&install(&root, rep, rep, ""), rep, view, shape, |sig| {
-            if shape == "atomic_set" {
-                sig["sbi"] = json!("optional");
-                sig["guarantees"] = json!(["lossless", "preserve_sbi"]);
-            }
-        });
+        wrap(
+            &install(
+                &root,
+                rep,
+                rep,
+                if shape == "atomic_set" { "no-sets" } else { "" },
+            ),
+            rep,
+            view,
+            shape,
+            |sig| {
+                if shape == "atomic_set" {
+                    sig["sbi"] = json!("optional");
+                    sig["guarantees"] = json!(["lossless", "preserve_sbi"]);
+                }
+            },
+        );
     }
     let inv = setup(&root, &cat).scan().unwrap();
     assert!(!inv.has_errors());
@@ -349,7 +360,7 @@ fn optical_signatures_require_bound_sector_geometry_and_complete_set_runtime() {
         .candidates
         .iter()
         .any(|c| matches!(&c.rejection,Some(Rejection::Runtime(e)) if e.contains("CompleteSet"))));
-    assert!(launches(&root.join("example.cue-bin")).is_empty());
+    assert_eq!(launches(&root.join("example.cue-bin")).len(), 1);
     assert!(matches!(
         resolve(
             "example.native",
@@ -383,10 +394,9 @@ fn optical_signatures_require_bound_sector_geometry_and_complete_set_runtime() {
         facts.access,
         retromount_protocol::native::serving::Mode::Sequential
     );
-    assert!(evidence
-        .candidates
-        .iter()
-        .any(|c| matches!(&c.rejection, Some(Rejection::Runtime(_)))));
+    assert!(evidence.candidates.iter().any(
+        |c| c.operation.id == "example.cue-bin/wrap" && c.rejection == Some(Rejection::Access)
+    ));
     cue.sbi = Some(CdSbi {
         source: SourceRef::new("display.sbi"),
         size: 4,
@@ -630,7 +640,8 @@ fn wrong_major_conflicting_and_incomplete_implementations_cannot_bind() {
         .unwrap()
         .provider
         .operations
-        .last()
+        .iter()
+        .find(|op| op.id.ends_with("/wrap"))
         .unwrap();
     assert!(entry.operation_errors[&op.id].contains("Missing"));
     assert!(Session::new(&inv).bind(ID, &op.id, &op.signature).is_err());
@@ -649,6 +660,39 @@ fn wrong_major_conflicting_and_incomplete_implementations_cannot_bind() {
     assert!(matches!(
         resolve(req).outcome,
         Outcome::Definition(DefinitionError::Conflict)
+    ));
+    assert!(launches(&bundle).is_empty());
+}
+
+#[test]
+fn check_input_remains_ineligible_for_a_complete_set() {
+    let _serial = PROCESS_TEST.lock().unwrap();
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("providers");
+    let cat = temp.path().join("catalog");
+    definition(&cat, REP, json!({"kind":"bytes"}), "atomic_set");
+    let bundle = install(&root, "checked", ID, "");
+    wrap(&bundle, REP, json!({"kind":"bytes"}), "atomic_set", |sig| {
+        sig["requires"] = json!(["complete_set", "check_input"]);
+    });
+    let broker = ContentBroker::default();
+    let recipient = broker.recipient().unwrap();
+    let grant = broker
+        .register_generated(recipient.id(), b"checked", policy(Access::Replay))
+        .unwrap();
+    let bytes = broker.input_content(recipient.id(), grant).unwrap();
+    let inventory = setup(&root, &cat).scan().unwrap();
+    let resolution = Session::new(&inventory).resolve(
+        request(REP, Shape::AtomicSet),
+        BoundInput::Bytes(&bytes),
+        Policy::default(),
+    );
+    assert!(matches!(
+        resolution.outcome,
+        Outcome::NoEligibleImplementation
+    ));
+    assert!(resolution.candidates.iter().any(
+        |c| matches!(&c.rejection,Some(Rejection::Runtime(reason)) if reason.contains("CheckInput"))
     ));
     assert!(launches(&bundle).is_empty());
 }

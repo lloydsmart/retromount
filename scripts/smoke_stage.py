@@ -22,6 +22,8 @@ def verify(prefix, work):
         bundle / "provider.json": 0o644,
         catalog.parent / "inputs/synthetic-format.json": 0o644,
         catalog.parent / "representations/wrapped-bytes.json": 0o644,
+        catalog.parent / "representations/primary-list.json": 0o644,
+        catalog.parent / "representations/split-set.json": 0o644,
         catalog / "opl.yaml": 0o644,
         catalog / "duckstation.yaml": 0o644,
     }
@@ -63,7 +65,7 @@ def verify(prefix, work):
     ))["verified"]
     provider, = verified
     bindings = provider["bindings"]
-    if (provider["id"] != provider_id or len(bindings) != 3
+    if (provider["id"] != provider_id or len(bindings) != 5
             or {b["operation"]["role"] for b in bindings} != {"source", "decoder", "encoder"}
             or len({(b["pid"], b["generation"]) for b in bindings}) != 1
             or any(b["protocol"] != 2 for b in bindings)):

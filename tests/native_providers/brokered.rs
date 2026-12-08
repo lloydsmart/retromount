@@ -1464,3 +1464,6 @@ fn a_hung_child_does_not_retire_a_responsive_parent_generation() {
 
 #[path = "persistent_gate.rs"]
 mod persistent_gate;
+
+#[path = "atomic.rs"]
+mod atomic;

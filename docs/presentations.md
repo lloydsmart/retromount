@@ -250,3 +250,43 @@ Rules may constrain `source_formats` or `excluded_source_formats`. These
 filters select representations from the normalized source identity; they do
 not reinterpret or convert the source. A format cannot appear in both sets on
 one rule, and every part of a multi-part game must satisfy the selected rule.
+
+## Version 2 native presentation compiler
+
+The E2 library entry point accepts a portable v2 document, admitted canonical
+content and locally configured provider discovery and policy. Application
+aliases and production YAML v1 continue through their existing entry points.
+The fixture document runs in the native process tests. [Example v2 document](../crates/fixture-provider/catalog/example-v2.yaml)
+
+A document has `version: 2`, a nonempty `name` and ordered `rules`. A rule
+uses a closed `do` discriminator. Unknown fields and unsupported versions
+produce errors. Documents are limited to 64 KiB and 24 levels of rule or
+predicate nesting.
+
+| Construct | Behavior |
+| --- | --- |
+| `for_each` | Select `items` at the root, `parts` within an item, or `sbi` within a part. Part order can be `input` or `disc_number`. Numeric ties preserve normalized part order. |
+| `when` | A typed `predicate` guards nested rules. Tests include `kind`, `platform`, `media`, `part_count` with inclusive bounds, `has_view`, `all` and `every_part`. The last test requires a nonempty game and evaluates the predicate for every part. |
+| `exclusive` | Evaluate each named branch's `when` predicate in the same scope. Run the sole match. `zero: skip` suppresses output and `zero: error` reports a missing match. Two matches identify the ambiguous branch names. |
+| `directory` | `mode: shared` merges a common naming key under one parent. `mode: distinct` reserves a separate occurrence. `create: always` creates a directory each time the rule is reached. `on_output` requires a child entry. Place the rule at the root, inside an iteration or inside a guard to control its lifetime. |
+| `emit` | Request `file` or `atomic_set`, an exact representation `contract`, a `stem` and an `input`. Optional `guarantees` strengthen the contract. `suffix` overrides the default display suffix. A set may name its dedicated `set_directory` separately. |
+| `input.from: view` | Select a canonical byte, logical-sector, CD-track or native-CHD view. A matched required input must exist. `optional: true` skips an absent view. A present inconsistent extent fails validation. |
+| `input.from: primaries` | Require the ordered primaries carrying the specified emission `label`. The default scope is the item. Explicit `scope: part` or `scope: collection` narrows or widens the relationship. Forward references are supported. |
+
+Templates combine literal text with `{title}`, `{platform}`, `{disc_number}`
+or `{display_name}`. Each field must be available in the selected context.
+Templates allow at most 32 tokens. After expanding the semantic fields
+(up to 4 KiB of UTF-8 per template), the host applies the formatting policy.
+It checks that the formatted name is a safe single component, then checks
+the allocated name, including any suffix or conflict adjustment, against
+the same 255-byte component limit. Shared directories use the expanded
+name as their grouping key. Distinct keys that format to the same name go
+through conflict resolution. Unresolved sibling collisions fail across file,
+ordinary directory and reserved set names.
+
+Occurrence IDs follow declaration and iteration order, starting at zero.
+The plan indexes each full allocated primary path. It computes the common
+prefix with the referring file's parent and emits the necessary upward
+steps followed by the target components. It checks that traversal against
+the intended primary in the virtual root. Only the host creates those steps.
+The provider serializes the ordered strings according to its representation.

@@ -173,7 +173,7 @@ impl<'a> Session<'a> {
         self.slot(id)?.probe()
     }
 
-    fn selected(
+    pub(super) fn selected(
         &self,
         id: &str,
         operation: &str,
@@ -197,11 +197,10 @@ impl<'a> Session<'a> {
         Ok((instance, op))
     }
 
-    /// D2 provides brokered reader operations. Complete-set return and content
-    /// checks need their own bounded host messages before they can negotiate.
+    /// Probe support before ranking. Serving must repeat the same advertisement.
     pub(super) fn check_runtime(&self, id: &str, signature: &Signature) -> io::Result<()> {
         for op in &signature.requires {
-            if *op != RuntimeOp::BrokeredReads {
+            if *op == RuntimeOp::CheckInput {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!("host lacks {op:?}"),
@@ -218,8 +217,21 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    pub fn catalogue(&self) -> &super::catalogue::Catalogue {
+        self.inventory.catalogue()
+    }
+
     pub fn bind(&self, id: &str, operation: &str, required: &Signature) -> io::Result<Binding> {
         let (instance, op) = self.selected(id, operation, required)?;
+        self.binding(id, instance, op)
+    }
+
+    pub(super) fn binding(
+        &self,
+        id: &str,
+        instance: &Instance,
+        op: &Operation,
+    ) -> io::Result<Binding> {
         Ok(Binding {
             provider_id: id.into(),
             implementation_version: self.slot(id)?.provider.implementation_version.clone(),

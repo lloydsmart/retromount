@@ -17,11 +17,24 @@ pub struct Representation {
     pub contract: Contract<RepresentationId>,
     pub shapes: BTreeSet<Shape>,
     pub primary_role: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_roles: BTreeMap<String, MemberRole>,
     /// Preferred suffix first. Unlike shape and guarantee sets, order matters.
     pub suffixes: Vec<String>,
     pub inputs: BTreeSet<View>,
     #[serde(default)]
     pub guarantees: BTreeSet<Guarantee>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberRole {
+    pub min: u8,
+    pub max: u8,
+    pub referenced_by_primary: bool,
+    /// Members with this role partition the sole canonical byte input.
+    #[serde(default)]
+    pub partitions_input: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +59,11 @@ impl Definition for Representation {
         if self.shapes.is_empty() || self.inputs.is_empty() {
             return Err("representation needs at least one shape and input view");
         }
-        if self.inputs.iter().any(|v| !v.is_content()) {
+        if self
+            .inputs
+            .iter()
+            .any(|v| !v.is_content() && !matches!(v, View::OrderedPrimaries {}))
+        {
             return Err("expected a canonical encoder input view");
         }
         if self.primary_role.is_empty()
@@ -56,6 +73,31 @@ impl Definition for Representation {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
             return Err("invalid primary role");
+        }
+        if self.member_roles.iter().any(|(role, r)| {
+            role == &self.primary_role
+                || role.is_empty()
+                || !role
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || (r.partitions_input
+                    && (self.inputs != BTreeSet::from([View::Bytes {}])
+                        || !r.referenced_by_primary))
+                || r.min > r.max
+                || r.max == 0
+        }) {
+            return Err("invalid secondary member role or cardinality");
+        }
+        if !self.member_roles.is_empty()
+            && (!self.shapes.contains(&Shape::AtomicSet)
+                || self
+                    .member_roles
+                    .values()
+                    .map(|r| usize::from(r.min))
+                    .sum::<usize>()
+                    >= retromount_protocol::native::artifact::MAX_MEMBERS)
+        {
+            return Err("required secondary roles exceed supported set shape or member bound");
         }
         if self.suffixes.is_empty()
             || self

@@ -47,13 +47,13 @@ fn exercise(mut input: impl Write, mut out: impl Read) {
     let ad = &ready["advertisement"];
     assert_eq!(
         ad["runtime_operations"],
-        serde_json::json!(["brokered_reads"])
+        serde_json::json!(["brokered_reads", "complete_set", "render_file"])
     );
     let wrap = ad["provider"]["operations"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|op| op["role"] == "encoder")
+        .find(|op| op["id"] == "fixture.retromount.inline-bytes/wrap")
         .unwrap();
     assert_eq!(wrap["signature"]["input"]["kind"], "bytes");
     assert_eq!(
@@ -71,6 +71,9 @@ fn exercise(mut input: impl Write, mut out: impl Read) {
         ),
         (br#"{"op":"release_lease","lease":2}"#, 2),
         (br#"{"op":"release_export","export":1}"#, 2),
+        (br#"{"op":"render","artifact":{"operation":"fixture.retromount.inline-bytes/wrap-set",
+        "reservation":{"shape":"atomic_set","contract":{"id":"fixture.split-set","major":1},"stem":"X","primary":"X.m3u","primary_role":"index"},
+        "view":{"kind":"bytes"},"extents":[{"role":{"kind":"content"},"offer":{"length":9,"mode":"replay"}}],"references":[]}}"#,2),
     ];
     for (index, &(body, kind)) in requests.iter().enumerate() {
         let id = index as u64 + 1;
@@ -94,9 +97,19 @@ fn exercise(mut input: impl Write, mut out: impl Read) {
             assert_eq!(payload, [254, 255, 0, 1]);
         } else {
             let json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            if index == 5 {
+                assert_eq!(
+                    json["members"][1]["backing"],
+                    serde_json::json!({"kind":"slice","offer":0,"offset":4,"length":5})
+                );
+                assert_eq!(
+                    json["members"][2]["references"],
+                    serde_json::json!(["a", "b"])
+                );
+            }
             assert_eq!(
                 json["result"],
-                ["exported", "opened", "", "released", "released"][index]
+                ["exported", "opened", "", "released", "released", "rendered"][index]
             );
         }
     }

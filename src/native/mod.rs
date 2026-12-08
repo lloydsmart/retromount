@@ -5,6 +5,7 @@ pub mod catalogue;
 mod discovery;
 mod process;
 mod remote;
+pub(crate) mod render;
 pub mod resolution;
 mod session;
 

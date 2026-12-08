@@ -609,6 +609,10 @@ pub(crate) struct GrantBinding {
 }
 
 impl GrantBinding {
+    pub(crate) fn credentials(&self) -> (&Recipient, GrantId) {
+        (&self.caller, self.grant)
+    }
+
     pub(crate) fn describe_dependency(&self) -> io::Result<GrantInfo> {
         let info = self.caller.describe(self.grant)?;
         info.policy.check_dependency(info.policy.access)?;
@@ -713,6 +717,31 @@ pub(crate) struct Publication<'a> {
 }
 
 impl Publication<'_> {
+    /// Adopt the private candidate. Dropping a partially adopted tree releases
+    /// all independent accounts acquired by earlier members.
+    pub(crate) fn adopt_tree(
+        &mut self,
+        directory: &mut crate::core::vfs::VfsDirectory,
+    ) -> io::Result<()> {
+        use crate::core::vfs::{FileBacking, VfsNode};
+        for node in &mut directory.children {
+            match node {
+                VfsNode::Directory(child) => self.adopt_tree(child)?,
+                VfsNode::File(file) => match &mut file.backing {
+                    FileBacking::Inline(_) => (),
+                    FileBacking::Reader(handle) => *handle = self.adopt(handle, file.size)?,
+                    FileBacking::Source(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "published source has no admitted content binding",
+                        ))
+                    }
+                },
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_providers(self) -> io::Result<()> {
         for export in self.required {
             export.check()?;

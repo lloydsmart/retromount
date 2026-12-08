@@ -105,6 +105,9 @@ single read with spare workers does not exercise it.
 | E3. Compose and stage ordinary standard catalogues | E2, D1, B5 | Stage four ordinary presentation documents and separate intake profiles. Compare alias and file-path execution across preview, inspect, configured views and mount preparation. Verify the legacy aliases and ignored encoder setting. Translate supported YAML v1 through the same compiler and document corrections to invalid legacy behaviour. |
 | E4. Frozen-host extension gate | E3, D3 | Pass the independent contract, alternative provider and atomic multi-file scenarios below. Freeze the host binary for the entire test. |
 
+The [E2 acceptance report](phase7e2-presentation.md) records the v2 compiler,
+complete-set protocol and publication tests.
+
 For E3, compare flat and grouped plans for single ROMs, bytes, text, games
 without parts and ordered multi-disc files plus M3U. Check grouped relative
 parents and distinct game directories. Compare OPL's CD/DVD directories and

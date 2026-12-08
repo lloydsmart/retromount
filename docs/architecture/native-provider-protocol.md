@@ -1,4 +1,4 @@
-# Native provider discovery, negotiation and brokered reads
+# Native provider discovery, negotiation and serving
 
 Retromount's `providers inventory` command reads installed metadata.
 `providers verify` additionally probes each eligible executable, negotiates
@@ -76,7 +76,7 @@ and lists every origin. It compares sets by membership and suffixes in order.
 Different validated meanings appear together with status `conflict`. A
 request for that key fails even when an installed provider references it.
 Missing or invalid files, unsupported schema versions and root errors carry
-path diagnostics. The fixture stages one input and one representation definition.
+path diagnostics. The fixture stages one input definition and three representation definitions.
 
 ## Descriptor schema 2
 
@@ -116,11 +116,11 @@ A signature requires the following fields.
 | Field | Meaning |
 | --- | --- |
 | `semantic_major` | Host canonical semantics version, currently 1. |
-| `input` | A tagged view object. Source and decoder fixtures use `collection` and `identified`. An identified view includes a typed input-format `format` key. Other kinds are `source_object`, `bytes`, `native_chd`, `cd_tracks` and `logical_sectors`. The latter requires a positive 32-bit `sector_size` in bytes. |
+| `input` | A tagged view object. Source and decoder fixtures use `collection` and `identified`. An identified view includes a typed input-format `format` key. Other kinds include `source_object`, `bytes`, `native_chd`, `cd_tracks`, `ordered_primaries` and `logical_sectors`. Logical sectors require a positive 32-bit `sector_size` in bytes. |
 | `output` | Either `{"kind":"semantic","view":VIEW}` or an encoder product `{"kind":"representation","contract":KEY,"shape":"file"}`. The other shape is `atomic_set`. |
 | `access` | Minimum access to the required input extents, ordered `sequential`, `replay`, `random_access`. |
-| `requires` | Source, decoder and file encoder operations must declare `brokered_reads`. Atomic-set encoders must declare `complete_set`. Providers can declare additional requirements, such as `check_input` for a dynamic precondition. |
-| `min_length` | Optional minimum input length in bytes, default zero. A track view counts its encoded track extents. |
+| `requires` | Sources, decoders and reader-producing file encoders declare `brokered_reads`. Structured file encoders declare `render_file`, including all operations consuming `ordered_primaries`. Atomic-set encoders declare `complete_set`. Providers can declare additional requirements, such as `check_input` for a dynamic precondition. |
+| `min_length` | Optional minimum input length in bytes, default zero. A track view counts its encoded track extents. An ordered-primary view measures cardinality in paths. |
 | `sbi` | Optional SBI acceptance on track or native views. Values are `absent` (default), `optional` and `required`. |
 | `guarantees` | Optional set of promises from `lossless`, `preserve_sbi` and `preserve_subchannel`. Defaults to empty. |
 
@@ -219,7 +219,9 @@ agree with a strongest identity. Ties report identities and observations.
 The established identity constrains decoder selection and accompanies a
 selected decoder's execution error. The production identifier, decoders and
 v1 presentation capability matcher retain their current entry points during
-migration. V2 compiler callers will use the typed resolver directly.
+migration. V2 preparation keeps the chosen live operation and the validated
+grant for each extent alongside its semantic role. The diagnostic report can
+be serialized independently of that executable authority.
 
 ## Ownership, deadlines and cleanup
 
@@ -263,9 +265,9 @@ format implementations still run through their existing paths.
 Schema 2 providers declare `runtime_operations` in their probe and ready
 advertisements. The host checks each requirement against its own implemented
 operations and the bounded probe before ranking. The entire advertisement
-must agree in the serving handshake. The D2 host and fixture implement
-`brokered_reads`. Operations requiring `complete_set` or `check_input`
-remain ineligible until a bounded corresponding host operation exists.
+must agree in the serving handshake. The host and fixture implement
+`brokered_reads`, `complete_set` and `render_file`. Requiring `check_input`
+produces an ineligible-operation diagnostic.
 Protocol 2 retains the bootstrap framing, hello, ready limits, generation and
 operational messages. The schema selects the advertisement vocabulary.
 
@@ -337,6 +339,14 @@ nodes cannot acquire edges to it. The host bounds remote depth at eight,
 fan-out at four and the expanded plan at 32 remote visits. Local transforms
 in a dependency are traversed to identify the underlying remote generation.
 
+The requested mode is a ceiling. For a v2 file backed by an encoder export,
+the host also checks the actual grant before publication. A nonempty file
+requires at least `replay` so one open reader can serve arbitrary offsets,
+including repeated reads. A provider may return `replay` to a
+`random_access` request. Returning `sequential` for a nonempty file fails
+the entire preparation and releases the provisional export. Sequential
+exports remain valid for consumers whose operation permits sequential reads.
+
 The following exchange opens export 7. The successful request ID, here 8,
 also names the new lease. An open acquires a separate upstream reader for each
 selected dependency. All upstream readers belong to that specific open.
@@ -382,6 +392,113 @@ and cancellation while their application slots are occupied.
 ```json
 {"op":"release_export","export":7}
 ```
+
+## Structured file and complete-set rendering
+
+Protocol 2 kind 1 accepts one `render` request for a selected encoder. Kind
+2 returns one `rendered` reply under the original request ID and generation.
+The definition supplies the primary role and default suffix. The host
+reserves the private directory, stem and primary before dispatch. The
+provider receives virtual names and indexed offers. An offer carries the
+authoritative length and access mode of one validated extent. This example
+splits nine bytes into two siblings. The inline primary contains filenames
+and newlines encoded by the fixture.
+
+```json
+{
+  "op": "render",
+  "artifact": {
+    "operation": "fixture.retromount.inline-bytes/wrap-set",
+    "reservation": {
+      "contract": {"id": "fixture.split-set", "major": 1},
+      "shape": "atomic_set", "stem": "X", "primary": "X.m3u", "primary_role": "index"
+    },
+    "view": {"kind": "bytes"},
+    "extents": [{"role": {"kind": "content"}, "offer": {"length": 9, "mode": "replay"}}],
+    "references": []
+  }
+}
+```
+
+```json
+{
+  "result": "rendered",
+  "members": [
+    {"key":"a","name":"X-a.bin","role":"slice","references":[],
+     "backing":{"kind":"slice","offer":0,"offset":0,"length":4}},
+    {"key":"b","name":"X-b.bin","role":"slice","references":[],
+     "backing":{"kind":"slice","offer":0,"offset":4,"length":5}},
+    {"key":"primary","name":"X.m3u","role":"index","references":["a","b"],
+     "backing":{"kind":"inline","bytes":[88,45,97,46,98,105,110,10,88,45,98,46,98,105,110,10]}}
+  ]
+}
+```
+
+Member keys address siblings in this result. Every component and member key
+must be unique in its respective namespace. Each set contains exactly one
+member with the reserved primary name and role. A definition can declare
+secondary roles with `min`, `max`, and `referenced_by_primary`. The primary
+must reference each designated sibling exactly once. Secondary members have
+empty reference lists. A byte representation can additionally declare
+`partitions_input: true` on a designated role. Slices with that role must
+cover the entire input contiguously in primary reference order. A
+preservation guarantee for a supplied SBI or subchannel requires a retained
+full extent for that input. Other semantic encoding promises are checked
+through signature eligibility and provider conformance. The host validates
+structure and grants without interpreting document syntax.
+
+A slice inherits its offered grant's access mode. When a partition or a
+preservation guarantee requires live slices, the resolver checks each
+required nonempty extent for at least `replay` before ranking candidates.
+The same check applies to the input that caps a file encoder's reader
+export. Structured operations that can return independent inline bytes can
+still take sequential input. For each slice actually returned, the host
+checks the derived grant's length and mode in the private tree. Any
+nonempty sequential slice fails the whole preparation, including earlier
+outputs. Empty slices can return EOF at any offset. Replay-backed remote
+content and compressed ZIP entries can serve offset reads at replay cost.
+
+`render_file` uses the same envelope with shape `file` and exactly one member.
+The host-owned `ordered_primaries` view carries the allocated relative paths
+in `references` and has zero byte extents. In a track view, each track offer
+identifies its number, sector format, sector count, ordered index pairs,
+file-backed pregap and declared pregap. Each subchannel names its track and
+raw/normal encoding. SBI has a separate extent. Offset zero addresses the
+beginning of each offered extent.
+
+| Limit | Bound |
+| --- | --- |
+| Structured control request or reply | Smaller of the negotiated control size and 32 KiB, including JSON syntax |
+| Extents | 199 positional offers, enough for 99 tracks, 99 subchannels and one SBI |
+| Members | 201 per reply |
+| References | 256 per list, with a 16 KiB total UTF-8 path budget for ordered primaries |
+| Inline payload | 16 KiB across the result, also subject to the encoded frame ceiling |
+| Generated names and keys | Single virtual components up to 255 UTF-8 bytes |
+
+Rendering occupies one admitted application visit, one request/reply lane
+and its existing execution, byte and dispatch reservations. The host checks
+the length before receiving the reply body and bounds request serialization.
+Render workers produce metadata, inline bytes or slices and have no child
+read callbacks. A slice retains its offered broker backing. Opening that
+backing for B4 validation or a later read uses the existing reader admission
+and transitive dependency graph. Export creation retains its four-offer
+limit. The separate 199-offer render limit controls metadata describing
+independent members. If the geometry or result exceeds a frame, the operation
+fails in full. A future extraction needing larger index tables or newly
+created remote member readers needs a bounded wire and accounting extension.
+
+A rendered reply creates zero provider-side resources. Cancellation and late
+success settle on the original request before the worker relinquishes the
+visit. The host drops unadopted slices with the preparation account. It
+checks selected remote inputs and required serving generations through
+publication. Inline bytes require no serving process after publication.
+
+These are extensions to descriptor schema 2, definition schema 1 and
+protocol 2. Older providers advertising only brokered reads remain usable
+for those operations. An older strict host can reject a definition,
+descriptor or advertisement using the new fields or enum values. Install
+the updated fixture descriptor and executable together. IPC v1 continues
+to use its existing wire messages.
 
 ## Admission, cancellation and publication
 

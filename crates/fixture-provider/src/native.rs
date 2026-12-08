@@ -2,6 +2,7 @@
 //! scenarios are opt-in files in the synthetic bundle, independent of host code.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+mod artifact;
 mod serving;
 use std::thread;
 use std::time::Duration;
@@ -88,13 +89,23 @@ pub fn run(mode: &str) -> io::Result<()> {
         _ => (),
     }
     let mut advertisement = Advertisement {
-        runtime_operations: [retromount_protocol::native::RuntimeOp::BrokeredReads].into(),
+        runtime_operations: [
+            retromount_protocol::native::RuntimeOp::BrokeredReads,
+            retromount_protocol::native::RuntimeOp::CompleteSet,
+            retromount_protocol::native::RuntimeOp::RenderFile,
+        ]
+        .into(),
         provider,
         limits: Limits {
             control_bytes: 32768,
             in_flight: 4,
         },
     };
+    if case == "no-sets" {
+        advertisement
+            .runtime_operations
+            .remove(&retromount_protocol::native::RuntimeOp::CompleteSet);
+    }
     if case == "no-reads" || fault == "no-reads" {
         advertisement.runtime_operations.clear();
     }

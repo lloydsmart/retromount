@@ -1,0 +1,33 @@
+version: 2
+name: Synthetic split collection
+rules:
+  - do: for_each
+    select: items
+    rules:
+      - do: exclusive
+        zero: skip
+        branches:
+          - name: byte_item
+            when: {test: kind, is: bytes}
+            rules:
+              - do: directory
+                name: Lists
+                mode: shared
+                create: on_output
+                rules:
+                  - do: emit
+                    shape: file
+                    contract: {id: fixture.primary-list, major: 1}
+                    stem: "{display_name}"
+                    input: {from: primaries, label: discs}
+              - do: directory
+                name: Media
+                mode: shared
+                create: on_output
+                rules:
+                  - do: emit
+                    label: discs
+                    shape: atomic_set
+                    contract: {id: fixture.split-set, major: 1}
+                    stem: "{display_name}"
+                    input: {from: view, view: {kind: bytes}}
