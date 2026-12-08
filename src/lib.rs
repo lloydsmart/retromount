@@ -9,6 +9,7 @@ pub mod engine;
 pub mod error;
 pub mod input;
 pub mod mount;
+pub mod native;
 pub mod output;
 pub mod policy;
 pub mod readers;

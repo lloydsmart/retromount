@@ -1,3 +1,5 @@
+mod native_cli;
+
 use log::{debug, info};
 use std::path::PathBuf;
 
@@ -24,6 +26,7 @@ fn main() -> Result<(), RetromountError> {
 
     match args.as_slice() {
         [] => run_configured_views(),
+        [command, rest @ ..] if command == "providers" => Ok(native_cli::run(rest)?),
 
         [command, path] if command.to_string_lossy() == "phase3-preview" => {
             let path = PathBuf::from(path);
@@ -150,7 +153,7 @@ fn main() -> Result<(), RetromountError> {
         }
 
         _ => Err(RetromountError::LoadError(
-            "usage:\n  retromount\n  retromount phase3-preview <path> [--plugin-dir <dir>]\n  retromount inspect <path> [--json] [--presentation <name|file>] [--plugin-dir <dir>]\n  retromount mount <input> <mountpoint> [--presentation <name|file>] [--plugin-dir <dir>]"
+            "usage:\n  retromount\n  retromount providers <inventory|verify> [options]\n  retromount phase3-preview <path> [--plugin-dir <dir>]\n  retromount inspect <path> [--json] [--presentation <name|file>] [--plugin-dir <dir>]\n  retromount mount <input> <mountpoint> [--presentation <name|file>] [--plugin-dir <dir>]"
                 .to_string(),
         )),
     }

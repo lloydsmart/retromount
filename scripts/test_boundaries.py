@@ -1,7 +1,8 @@
-from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
+import tomllib
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from check_boundaries import FIXTURE, HOST, PROTOCOL, production_tree, violations
 
@@ -20,6 +21,13 @@ class BoundaryTests(unittest.TestCase):
             f"0|{HOST} v1 (/work tree)", f"1|{PROTOCOL} v1 ({self.protocol_dir})",
             "2|serde v1", "1|zip v9", "2|codec v1 (proc-macro)",
         ), [])
+
+    def test_negotiation_dependencies_remain_independent(self):
+        inventory = tomllib.loads((Path(__file__).resolve().parent / "dependency-inventory.toml").read_text())
+        self.policy["protocol"] = set(inventory["protocol"].split())
+        self.assertEqual(self.check(f"0|{PROTOCOL} v1", "1|semver v1", "1|serde_json v1"), [])
+        self.assertTrue(self.check(f"0|{PROTOCOL} v1", "1|windows-sys v1"))
+        self.assertTrue(self.check(f"0|{HOST} v1", "1|zip v9", f"1|{FIXTURE} v1 (/fixture)"))
 
     def test_exception_only_under_own_root(self):
         errors = self.check(f"0|{HOST} v1", "1|zip v9", "2|codec v1", "2|new-codec v1",
@@ -62,8 +70,8 @@ helper = { path = "../helper", features = ["dev-extra"] }
 """),
                 ("builder", f'[build-dependencies]\n{FIXTURE} = {{ path = "../{FIXTURE}" }}'),
                 (FIXTURE, ""),
-                ("helper", '[features]\ndev-extra = ["dep:dev-codec"]\n'
-                           '[dependencies]\ndev-codec = { path = "../dev-codec", optional = true }'),
+                ("helper", ('[features]\ndev-extra = ["dep:dev-codec"]\n'
+                           '[dependencies]\ndev-codec = { path = "../dev-codec", optional = true }')),
                 ("dev-codec", ""),
             ]:
                 crate = root / name

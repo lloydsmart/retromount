@@ -3,11 +3,10 @@ name = "retromount-protocol"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
-description = "Retromount v1 encoder protocol wire types and validation"
+description = "Retromount public wire and native descriptor contracts"
 repository = "https://github.com/lloydsmart/retromount"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
-
-[dev-dependencies]
+semver = "1"
 serde_json = "1.0"

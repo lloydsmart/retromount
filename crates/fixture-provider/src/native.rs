@@ -1,0 +1,152 @@
+//! The compiled-in descriptor supplies this executable's own operations. Test
+//! scenarios are opt-in files in the synthetic bundle, independent of host code.
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::thread;
+use std::time::Duration;
+
+use retromount_protocol::native::{
+    read_frame, write_frame, Advertisement, Control, Descriptor, Limits, PROTOCOL,
+};
+
+fn pause() -> ! {
+    loop {
+        thread::sleep(Duration::from_secs(60));
+    }
+}
+
+pub fn run(mode: &str) -> io::Result<()> {
+    let mut provider =
+        serde_json::from_str::<Descriptor>(include_str!("../provider.json"))?.provider;
+    provider.implementation_version = env!("CARGO_PKG_VERSION").into();
+    let executable = std::env::current_exe()?;
+    let bundle = executable.parent().unwrap();
+    let scenario = fs::read_to_string(bundle.join("fixture-case")).ok();
+    let mut marker = None;
+    if scenario.is_some() {
+        let pid = std::process::id();
+        let file = File::create(bundle.join(format!("{pid}.live")))?;
+        file.lock()?;
+        marker = Some(file);
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(bundle.join("launches"))?
+            .write_all(format!("{mode} {pid}\n").as_bytes())?;
+        if let Ok(id) = fs::read_to_string(bundle.join("fixture-id")) {
+            for op in &mut provider.operations {
+                op.id = format!("{id}/{}", op.id.split_once('/').unwrap().1);
+            }
+            provider.id = id;
+        }
+    }
+    let case = scenario.as_deref().unwrap_or("");
+    let fault = case
+        .strip_prefix(mode.trim_start_matches("--"))
+        .and_then(|s| s.strip_prefix('-'))
+        .unwrap_or("");
+    match fault {
+        "hang" => pause(),
+        "exit" => return Err(io::Error::other("fixture requested exit")),
+        "malformed" => return io::stdout().write_all(&[0, 0, 0, 1, b'{']),
+        "oversized" => return io::stdout().write_all(&65537_u32.to_be_bytes()),
+        "truncated" => return io::stdout().write_all(&[0, 0, 0, 15, b'{']),
+        "stderr" | "stderr-fail" => {
+            for _ in 0..256 {
+                io::stderr().write_all(&[b'x'; 4096])?;
+            }
+            if fault == "stderr-fail" {
+                return Err(io::Error::other("fixture stderr failure"));
+            }
+        }
+        "identity" => {
+            provider.id.push_str(".changed");
+            for op in &mut provider.operations {
+                op.id = format!("{}/{}", provider.id, op.id.split_once('/').unwrap().1);
+            }
+        }
+        "version" => provider.implementation_version = "0.2.0".into(),
+        "operations" => {
+            provider.operations.pop();
+        }
+        "signature" => provider.operations[0].signature.output.major += 1,
+        _ => (),
+    }
+    let mut advertisement = Advertisement {
+        provider,
+        limits: Limits {
+            control_bytes: 32768,
+            in_flight: 4,
+        },
+    };
+    if fault == "limits" {
+        advertisement.limits.in_flight += 1;
+    }
+    if mode == "--probe" {
+        write_frame(
+            &mut io::stdout().lock(),
+            &Control::Advertisement { advertisement },
+        )?;
+        match fault {
+            "linger" => pause(),
+            "trailing" => io::stdout().write_all(b"x")?,
+            "nonzero" => return Err(io::Error::other("exit after advertisement")),
+            _ => (),
+        }
+    } else {
+        let Control::Hello {
+            mut generation,
+            protocol,
+            limits,
+        } = read_frame(&mut io::stdin().lock())?
+        else {
+            return Err(io::Error::other("expected hello"));
+        };
+        if protocol != PROTOCOL || generation == 0 {
+            return Err(io::Error::other("invalid hello"));
+        }
+        advertisement.provider.operations.reverse(); // Same set as the probe, different wire order.
+        let mut limits = limits
+            .negotiate(advertisement.limits)
+            .map_err(io::Error::other)?;
+        if fault == "accepted" {
+            limits.in_flight += 1;
+        }
+        if fault == "generation" {
+            generation += 1;
+        }
+        let protocol = if fault == "protocol" { 9 } else { protocol };
+        write_frame(
+            &mut io::stdout().lock(),
+            &Control::Ready {
+                generation,
+                protocol,
+                limits,
+                advertisement,
+            },
+        )?;
+        if fault == "idle-stderr" {
+            for _ in 0..256 {
+                io::stderr().write_all(&[b'z'; 4096])?;
+            }
+            File::create(bundle.join("drained"))?;
+        }
+        if fault == "die" {
+            while !bundle.join("exit-now").exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            return Ok(());
+        }
+        // D1 has no further operations. Host EOF is the graceful close signal.
+        if io::stdin().lock().read(&mut [0])? != 0 {
+            return Err(io::Error::other("unexpected data"));
+        }
+        if fault == "ignore-close" {
+            pause();
+        }
+        if marker.is_some() {
+            File::create(bundle.join("closed"))?;
+        }
+    }
+    Ok(())
+}

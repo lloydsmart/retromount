@@ -1,6 +1,6 @@
 # Reviewed crates.io names; Cargo.lock pins versions and checksums.
 protocol = """
-proc-macro2 quote serde serde_core serde_derive syn unicode-ident
+itoa memchr proc-macro2 quote semver serde serde_core serde_derive serde_json syn unicode-ident zmij
 """
 fixture = """
 itoa memchr proc-macro2 quote serde serde_core serde_derive serde_json syn
