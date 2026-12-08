@@ -496,3 +496,6 @@ fn dead_serving_binding_stays_retired_and_shutdown_is_bounded() {
         reaped(&b);
     }
 }
+
+#[path = "native_providers/brokered.rs"]
+mod brokered;

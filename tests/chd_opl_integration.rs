@@ -253,12 +253,17 @@ fn cached_chd_hunks_and_future_opens_reject_a_truncated_backing() {
     let root = run_opl(&path).unwrap().output_vfs;
     let mut cached = open_file(&root, "DVD/Mutable.iso").unwrap();
     assert_read(&mut *cached, 3, 16);
+    cached.check_stable().unwrap();
     fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .unwrap()
         .set_len(HEADER_SIZE as u64)
         .unwrap();
+    assert_eq!(
+        cached.check_stable().unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
     assert!(cached.read_at(4, &mut [0; 3]).is_err());
     assert!(open_file(&root, "DVD/Mutable.iso").is_err());
 }

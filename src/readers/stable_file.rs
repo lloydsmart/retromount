@@ -94,7 +94,8 @@ pub(crate) struct CheckedReader {
 
 impl Reader for CheckedReader {
     fn check_stable(&mut self) -> io::Result<()> {
-        self.identity.check()
+        self.identity.check()?;
+        self.reader.check_stable()
     }
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
@@ -104,5 +105,27 @@ impl Reader for CheckedReader {
 
     fn len(&self) -> u64 {
         self.reader.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::source_resolver::filesystem_content;
+
+    #[test]
+    fn stability_check_forwards_after_checking_own_identity() {
+        let outer = tempfile::NamedTempFile::new().unwrap();
+        let inner = tempfile::NamedTempFile::new().unwrap();
+        let mut reader = CheckedReader {
+            identity: Arc::new(FileIdentity::capture(outer.path()).unwrap()),
+            reader: filesystem_content(inner.path()).unwrap().open().unwrap(),
+        };
+        reader.check_stable().unwrap();
+        inner.as_file().set_len(1).unwrap();
+        assert_eq!(
+            reader.check_stable().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 }

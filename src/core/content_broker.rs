@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex, Weak};
 use super::input_content::InputContent;
 use super::reader::Reader;
 use super::reader_handle::ReaderHandle;
+use crate::native::RemoteExport;
 use crate::readers::inline_reader::InlineReader;
 use crate::readers::range_reader::{check_range, RangeReader};
 
@@ -114,6 +115,7 @@ type Transform = dyn Fn(Box<dyn Reader>) -> io::Result<Box<dyn Reader>> + Send +
 
 enum Factory {
     Local(ReaderHandle),
+    Remote(Arc<RemoteExport>),
     Transform {
         input: Arc<Content>,
         build: Arc<Transform>,
@@ -121,10 +123,26 @@ enum Factory {
 }
 
 impl Factory {
-    fn open(&self) -> io::Result<Box<dyn Reader>> {
+    fn open(&self, access: Access) -> io::Result<Box<dyn Reader>> {
         match self {
+            Self::Remote(export) => export.open(access),
             Self::Local(handle) => handle.open(),
             Self::Transform { input, build } => build(Box::new(input.open()?)),
+        }
+    }
+
+    fn remote(&self) -> (Option<&Arc<RemoteExport>>, usize) {
+        let mut factory = self;
+        let mut depth = 0;
+        loop {
+            match factory {
+                Self::Local(_) => return (None, depth),
+                Self::Remote(export) => return (Some(export), depth),
+                Self::Transform { input, .. } => {
+                    factory = &input.backing.factory;
+                    depth += 1;
+                }
+            }
         }
     }
 }
@@ -145,12 +163,30 @@ struct Content {
 }
 
 impl Content {
-    fn open(&self) -> io::Result<RangeReader> {
-        let mut root = RangeReader::new(self.backing.factory.open()?, 0, self.backing.length)?;
+    fn open(self: &Arc<Self>) -> io::Result<RangeReader> {
+        self.open_with(self.backing.access)
+    }
+
+    fn open_with(self: &Arc<Self>, access: Access) -> io::Result<RangeReader> {
+        if let Some(export) = self.backing.factory.remote().0 {
+            let content = self.clone();
+            // Positioning a sequential slice and constructing a trusted
+            // transform share one deadline and the initial open reservation.
+            return export.open_view(move || content.open_range(access));
+        }
+        self.open_range(access)
+    }
+
+    fn open_range(&self, access: Access) -> io::Result<RangeReader> {
+        let mut root =
+            RangeReader::new(self.backing.factory.open(access)?, 0, self.backing.length)?;
         if self.offset == 0 && self.length == root.len() {
             return Ok(root);
         }
-        if self.backing.access == Access::Sequential && self.length != 0 && self.offset != 0 {
+        let sequential_backing = self.backing.access == Access::Sequential
+            || (matches!(&self.backing.factory, Factory::Remote(_))
+                && access == Access::Sequential);
+        if sequential_backing && self.length != 0 && self.offset != 0 {
             // A sequential factory may only accept contiguous reads. Position
             // this independent reader at the slice start with bounded storage.
             let mut scratch = [0; 8192];
@@ -180,6 +216,37 @@ impl Content {
     }
 }
 
+/// Immutable snapshot of one grant offered by the host. It owns content,
+/// not a broker account. New graph edges can only point to older content.
+#[derive(Clone)]
+pub(crate) struct Dependency {
+    content: Arc<Content>,
+    pub access: Access,
+}
+
+impl Dependency {
+    pub fn length(&self) -> u64 {
+        self.content.length
+    }
+    pub fn remote(&self) -> io::Result<Option<&Arc<RemoteExport>>> {
+        let (remote, depth) = self.content.backing.factory.remote();
+        if depth >= retromount_protocol::native::serving::MAX_DEPTH {
+            return Err(io::Error::other(
+                "native dependency exceeds maximum transform depth",
+            ));
+        }
+        Ok(remote)
+    }
+    pub fn open(&self) -> io::Result<Box<dyn Reader>> {
+        Ok(Box::new(OpenReader {
+            reader: self.content.open_with(self.access)?,
+            next_sequential_offset: (self.access == Access::Sequential).then_some(0),
+            _content: self.content.clone(),
+        }))
+    }
+}
+
+#[derive(Clone)]
 struct Grant {
     content: Arc<Content>,
     policy: GrantPolicy,
@@ -191,7 +258,13 @@ struct OpenReader {
     _content: Arc<Content>,
 }
 
-impl OpenReader {
+impl Reader for OpenReader {
+    fn len(&self) -> u64 {
+        self.reader.len()
+    }
+    fn check_stable(&mut self) -> io::Result<()> {
+        self.reader.check_stable()
+    }
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         if let Some(next) = self.next_sequential_offset {
             if !buf.is_empty() && offset < self.reader.len() && offset != next {
@@ -290,13 +363,21 @@ impl ContentBroker {
         access: Access,
         policy: GrantPolicy,
     ) -> io::Result<GrantId> {
-        if policy.access > access || factory.grant().is_some() {
+        if policy.access > access
+            || factory.grant().is_some()
+            || factory
+                .remote()
+                .is_some_and(|r| length != r.length || access > r.access)
+        {
             return Err(denied());
         }
         let content = Arc::new(Content {
             id: ContentId(next_id()?),
             backing: Arc::new(Backing {
-                factory: Factory::Local(factory),
+                factory: match factory.remote() {
+                    Some(export) => Factory::Remote(export.clone()),
+                    None => Factory::Local(factory),
+                },
                 length,
                 access,
             }),
@@ -388,6 +469,20 @@ impl Recipient {
             .with(|accounts| f(accounts.get_mut(&self.id).ok_or_else(denied)?))
     }
 
+    pub(crate) fn dependency(&self, id: GrantId, access: Access) -> io::Result<Dependency> {
+        self.with_account(|account| {
+            let g = account.grant(id)?;
+            g.policy.check_open(access)?;
+            if !g.policy.derive || !g.policy.delegate {
+                return Err(denied());
+            }
+            Ok(Dependency {
+                content: g.content.clone(),
+                access,
+            })
+        })
+    }
+
     pub fn describe(&self, id: GrantId) -> io::Result<GrantInfo> {
         self.with_account(|account| {
             let grant = account.grant(id)?;
@@ -469,7 +564,7 @@ impl Recipient {
             Ok(grant.content.clone())
         })?;
         let reader = Arc::new(Mutex::new(OpenReader {
-            reader: content.open()?,
+            reader: content.open_with(access)?,
             next_sequential_offset: (access == Access::Sequential).then_some(0),
             _content: content,
         }));
@@ -591,18 +686,54 @@ impl OwnedAccount {
         self.broker.input_content(self.recipient.id, grant)
     }
 
-    fn authorized(&self, handle: &ReaderHandle) -> io::Result<(GrantId, GrantInfo)> {
-        let binding = handle.grant().ok_or_else(denied)?;
-        if binding.caller.id != self.recipient.id {
-            return Err(denied());
+    pub(crate) fn publication(&self) -> Publication<'_> {
+        Publication {
+            account: self,
+            required: Vec::new(),
         }
-        Ok((binding.grant, self.recipient.describe(binding.grant)?))
+    }
+}
+
+/// Selected source inputs (including inline materializations) and adopted
+/// readers share one final transitive provider check on the private tree.
+pub(crate) struct Publication<'a> {
+    account: &'a OwnedAccount,
+    required: Vec<Arc<RemoteExport>>,
+}
+
+impl Publication<'_> {
+    pub(crate) fn check_providers(self) -> io::Result<()> {
+        for export in self.required {
+            export.check()?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn check_input(&self, input: &InputContent, length: Option<u64>) -> io::Result<()> {
-        let (_, info) = self.authorized(&input.handle)?;
-        info.policy.check_open(input.mode())?;
-        if info.length != input.size || length.is_some_and(|size| size > info.length) {
+    fn require_grant(&mut self, handle: &ReaderHandle) -> io::Result<(GrantId, Grant)> {
+        let binding = handle.grant().ok_or_else(denied)?;
+        let recipient = &self.account.recipient;
+        if binding.caller.id != recipient.id {
+            return Err(denied());
+        }
+        let grant = recipient.with_account(|a| a.grant(binding.grant).cloned())?;
+        if let Some(export) = grant.content.backing.factory.remote().0 {
+            if !self.required.iter().any(|r| Arc::ptr_eq(r, export)) {
+                self.required.push(export.clone());
+            }
+        }
+        Ok((binding.grant, grant))
+    }
+
+    pub(crate) fn check_input(
+        &mut self,
+        input: &InputContent,
+        length: Option<u64>,
+    ) -> io::Result<()> {
+        let (_, grant) = self.require_grant(&input.handle)?;
+        grant.policy.check_open(input.mode())?;
+        if grant.content.length != input.size
+            || length.is_some_and(|size| size > grant.content.length)
+        {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "input exceeds or disagrees with its admitted extent",
@@ -611,21 +742,22 @@ impl OwnedAccount {
         Ok(())
     }
 
-    pub(crate) fn adopt(&self, handle: &ReaderHandle, length: u64) -> io::Result<ReaderHandle> {
-        let (grant, info) = self.authorized(handle)?;
-        info.policy.check_open(info.policy.access)?;
-        let grant = if info.length == length {
-            grant
+    pub(crate) fn adopt(&mut self, handle: &ReaderHandle, length: u64) -> io::Result<ReaderHandle> {
+        let (id, grant) = self.require_grant(handle)?;
+        grant.policy.check_open(grant.policy.access)?;
+        let recipient = &self.account.recipient;
+        let grant_id = if grant.content.length == length {
+            id
         } else {
-            self.recipient.slice(grant, 0, length, info.policy)?
+            recipient.slice(id, 0, length, grant.policy)?
         };
-        let owner = Arc::new(Self::new(self.broker.clone())?);
+        let owner = Arc::new(OwnedAccount::new(self.account.broker.clone())?);
         let policy = GrantPolicy {
             derive: false,
             delegate: false,
-            ..info.policy
+            ..grant.policy
         };
-        let grant = self.recipient.delegate(grant, owner.recipient.id, policy)?;
+        let grant = recipient.delegate(grant_id, owner.recipient.id, policy)?;
         Ok(ReaderHandle::from_grant(
             handle.id(),
             GrantBinding {

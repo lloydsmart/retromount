@@ -343,13 +343,14 @@ impl Preparation {
                 }
                 input.clone()
             }
-            Entry::Vacant(entry) => entry
-                .insert(self.account.register(
+            Entry::Vacant(entry) => {
+                let input = self.account.register(
                     object.content.handle.clone(),
                     object.content.size,
                     object.content.mode(),
-                )?)
-                .clone(),
+                )?;
+                entry.insert(input).clone()
+            }
         };
         object.content = content;
         object.namespace.admission = Some(Arc::downgrade(self));

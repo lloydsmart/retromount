@@ -11,6 +11,7 @@ use retromount_protocol::{
 fn main() -> io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         None => Ok(legacy()?),
+        Some("--hold-pipes") => native::hold_pipes(),
         Some(mode @ ("--probe" | "--serve")) => native::run(mode),
         _ => Err(io::Error::other("unknown fixture mode")),
     }

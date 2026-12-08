@@ -51,6 +51,10 @@ impl InterleavedSectorReader {
 }
 
 impl Reader for InterleavedSectorReader {
+    fn check_stable(&mut self) -> io::Result<()> {
+        self.source.check_stable()
+    }
+
     fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
         let length = self.len();
         if buffer.is_empty() || offset >= length {
@@ -89,6 +93,22 @@ impl Reader for InterleavedSectorReader {
 mod tests {
     use super::*;
     use crate::readers::inline_reader::InlineReader;
+
+    #[test]
+    fn stability_check_forwards_to_the_sector_source() {
+        use crate::core::source_resolver::filesystem_content;
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(12).unwrap();
+        let source = filesystem_content(file.path()).unwrap().open().unwrap();
+        let mut reader = InterleavedSectorReader::new(source, 0, 2, 6, 0, 4).unwrap();
+        reader.check_stable().unwrap();
+        file.as_file().set_len(6).unwrap();
+        assert_eq!(
+            reader.check_stable().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn projects_unaligned_reads_across_interleaved_sectors() {

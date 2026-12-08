@@ -128,6 +128,10 @@ pub fn validate_raw_cd_track(
 }
 
 impl Reader for RawCdSectorReader {
+    fn check_stable(&mut self) -> io::Result<()> {
+        self.source.check_stable()
+    }
+
     fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
         if buffer.is_empty() || offset >= self.len() {
             return Ok(0);
@@ -232,6 +236,22 @@ mod tests {
         }
 
         sector
+    }
+
+    #[test]
+    fn stability_check_forwards_without_decoding_a_sector() {
+        use crate::core::source_resolver::filesystem_content;
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(RAW_SECTOR_SIZE).unwrap();
+        let source = filesystem_content(file.path()).unwrap().open().unwrap();
+        let mut reader = RawCdSectorReader::new(source, 0, 1, RawCdDataMode::Mode1).unwrap();
+        reader.check_stable().unwrap();
+        file.as_file().set_len(0).unwrap();
+        assert_eq!(
+            reader.check_stable().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
