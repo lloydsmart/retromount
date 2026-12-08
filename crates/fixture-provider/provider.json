@@ -1,31 +1,88 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "executable": "retromount-fixture-provider",
   "test_only": true,
-  "target": { "os": "linux", "arch": "x86_64", "abi": "gnu" },
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
   "provider": {
     "id": "fixture.retromount.inline-bytes",
     "implementation_version": "0.1.0",
-    "protocol": { "min": 2, "max": 2 },
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
     "operations": [
       {
         "id": "fixture.retromount.inline-bytes/source",
         "role": "source",
         "signature": {
-          "contract": { "id": "fixture.enumerate", "major": 1 },
-          "input": { "id": "fixture.collection", "major": 1 },
-          "output": { "id": "fixture.object", "major": 1 }
+          "semantic_major": 1,
+          "input": {
+            "kind": "collection"
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "source_object"
+            }
+          },
+          "access": "sequential",
+          "requires": [
+            "brokered_reads"
+          ]
         }
       },
       {
         "id": "fixture.retromount.inline-bytes/decode",
         "role": "decoder",
         "signature": {
-          "contract": { "id": "fixture.decode", "major": 1 },
-          "input": { "id": "fixture.object", "major": 1 },
-          "output": { "id": "fixture.bytes", "major": 1 }
-        },
-        "definitions": [{ "id": "fixture.synthetic-format", "major": 1 }]
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "fixture.synthetic-format",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "bytes"
+            }
+          },
+          "access": "sequential",
+          "requires": [
+            "brokered_reads"
+          ]
+        }
+      },
+      {
+        "id": "fixture.retromount.inline-bytes/wrap",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "bytes"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "fixture.wrapped-bytes",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "sequential",
+          "requires": [
+            "brokered_reads"
+          ],
+          "guarantees": [
+            "lossless"
+          ]
+        }
       }
     ]
   }

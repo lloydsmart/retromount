@@ -35,6 +35,10 @@ def stage(prefix):
     descriptor = json.loads((ROOT / "crates/fixture-provider/provider.json").read_text())
     descriptor["target"] = target
     files = [
+        (ROOT / "crates/fixture-provider/catalog/inputs/synthetic-format.json",
+         catalog.parent / "inputs/synthetic-format.json", 0o644),
+        (ROOT / "crates/fixture-provider/catalog/representations/wrapped-bytes.json",
+         catalog.parent / "representations/wrapped-bytes.json", 0o644),
         (host, Path("bin/retromount"), 0o755),
         (build_binary("retromount-fixture-provider"), bundle / "retromount-fixture-provider", 0o755),
         (ROOT / "presentations/duckstation.yaml", catalog / "duckstation.yaml", 0o644),

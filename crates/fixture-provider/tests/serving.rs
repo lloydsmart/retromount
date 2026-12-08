@@ -44,7 +44,22 @@ fn exercise(mut input: impl Write, mut out: impl Read) {
     let mut ready = vec![0; size as usize];
     out.read_exact(&mut ready).unwrap();
     let ready: serde_json::Value = serde_json::from_slice(&ready).unwrap();
-    assert_eq!(ready["advertisement"]["brokered_reads"], true);
+    let ad = &ready["advertisement"];
+    assert_eq!(
+        ad["runtime_operations"],
+        serde_json::json!(["brokered_reads"])
+    );
+    let wrap = ad["provider"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["role"] == "encoder")
+        .unwrap();
+    assert_eq!(wrap["signature"]["input"]["kind"], "bytes");
+    assert_eq!(
+        wrap["signature"]["output"],
+        serde_json::json!({"kind":"representation","contract":{"id":"fixture.wrapped-bytes","major":1},"shape":"file"})
+    );
     let export = br#"{"op":"export","operation":"fixture.retromount.inline-bytes/source",
         "maximum":4294967808,"mode":"random_access","offers":[]}"#;
     let requests: &[(&[u8], u8)] = &[

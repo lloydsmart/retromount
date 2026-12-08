@@ -20,6 +20,8 @@ def verify(prefix, work):
         Path("bin/retromount"): 0o755,
         bundle / executable: 0o755,
         bundle / "provider.json": 0o644,
+        catalog.parent / "inputs/synthetic-format.json": 0o644,
+        catalog.parent / "representations/wrapped-bytes.json": 0o644,
         catalog / "opl.yaml": 0o644,
         catalog / "duckstation.yaml": 0o644,
     }
@@ -61,13 +63,13 @@ def verify(prefix, work):
     ))["verified"]
     provider, = verified
     bindings = provider["bindings"]
-    if (provider["id"] != provider_id or len(bindings) != 2
-            or {b["operation"]["role"] for b in bindings} != {"source", "decoder"}
+    if (provider["id"] != provider_id or len(bindings) != 3
+            or {b["operation"]["role"] for b in bindings} != {"source", "decoder", "encoder"}
             or len({(b["pid"], b["generation"]) for b in bindings}) != 1
             or any(b["protocol"] != 2 for b in bindings)):
         raise ValueError(f"Incorrect native session: {verified}")
     first = bindings[0]
-    print(f"Verified native source and decoder on PID {first['pid']}, generation {first['generation']}")
+    print(f"Verified native source, decoder and encoder on PID {first['pid']}, generation {first['generation']}")
 
     shutil.copyfile(ROOT / "LICENSE", work / "LICENSE")
     inspect = [prefix / "bin/retromount", "inspect", "LICENSE"]

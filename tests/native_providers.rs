@@ -86,6 +86,9 @@ fn install(root: &Path, name: &str, id: &str, case: &str) -> PathBuf {
 fn discovery(root: &Path) -> Discovery {
     Discovery {
         extra_roots: vec![root.to_owned()],
+        catalogue_roots: vec![
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/fixture-provider/catalog")
+        ],
         explicit_only: true,
         include_test: true,
         ..Default::default()
@@ -277,13 +280,20 @@ fn descriptor_and_executable_rejections() {
     };
     for (pointer, value) in [
         ("/schema_version", json!(42)),
+        ("/schema_version", json!(1)),
         ("/provider/id", json!("unqualified")),
         ("/provider/implementation_version", json!("latest")),
         ("/provider/protocol/min", json!(4)),
         ("/provider/operations/0/id", json!("foreign.name/example")),
         ("/provider/operations/0/role", json!("other")),
-        ("/provider/operations/0/signature/input/major", json!(0)),
-        ("/provider/operations/1/definitions/0/id", json!("?")),
+        (
+            "/provider/operations/2/signature/output/contract/major",
+            json!(0),
+        ),
+        (
+            "/provider/operations/2/signature/output/contract/id",
+            json!("?"),
+        ),
         ("/executable", json!("../outside")),
         ("/executable", json!("/absolute")),
         ("/executable", json!("C:\\other.exe")),
@@ -408,7 +418,7 @@ fn cached_probe_and_prelaunch_revalidation() {
         .provider
         .operations[0];
     let mut mismatch = op.signature.clone();
-    mismatch.output.major += 1;
+    mismatch.access = retromount_protocol::native::serving::Mode::RandomAccess;
     assert!(session.bind(ID, &op.id, &mismatch).is_err());
     assert!(launches(&b).is_empty());
     session.probe(ID).unwrap();
@@ -444,6 +454,7 @@ fn failed_probes_and_partial_handshakes_reap_direct_children() {
         "serve-accepted",
         "serve-generation",
         "serve-protocol",
+        "serve-no-reads",
         "serve-exit",
         "serve-malformed",
         "serve-oversized",
@@ -520,3 +531,6 @@ fn dead_serving_binding_stays_retired_and_shutdown_is_bounded() {
 
 #[path = "native_providers/brokered.rs"]
 mod brokered;
+
+#[path = "native_providers/typed.rs"]
+mod typed;

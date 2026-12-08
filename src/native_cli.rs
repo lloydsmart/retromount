@@ -6,7 +6,7 @@ use retromount::native::{Discovery, Session, Status};
 use serde_json::json;
 
 pub fn run(args: &[OsString]) -> io::Result<()> {
-    let usage = "usage: retromount providers <inventory|verify> [--provider-root DIR] [--explicit-roots-only] [--system-prefix DIR] [--include-test] [--disable-provider ID]";
+    let usage = "usage: retromount providers <inventory|verify> [--provider-root DIR] [--catalogue-root DIR] [--explicit-roots-only] [--system-prefix DIR] [--include-test] [--disable-provider ID]";
     let mut args = args.iter();
     let verify = match args.next().and_then(|a| a.to_str()) {
         Some("inventory") => false,
@@ -18,6 +18,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         match flag.to_str() {
             Some("--explicit-roots-only") => discovery.explicit_only = true,
             Some("--include-test") => discovery.include_test = true,
+            Some("--catalogue-root") => discovery.catalogue_roots.push(PathBuf::from(
+                args.next().ok_or_else(|| io::Error::other(usage))?,
+            )),
             Some("--provider-root") => discovery.extra_roots.push(PathBuf::from(
                 args.next().ok_or_else(|| io::Error::other(usage))?,
             )),

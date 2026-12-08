@@ -29,7 +29,7 @@ host. All members use the root `Cargo.lock` and release profile.
 | --- | --- |
 | `retromount` (root) | CLI, process management, host/wire conversions, presentation, readers and VFS |
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
-| `crates/fixture-provider` | Non-publishable test executable. The v1 byte marker exercises materialization. Native probe and serve modes advertise synthetic source and decoder roles. |
+| `crates/fixture-provider` | Non-publishable test executable. The v1 byte marker exercises materialization. Native probe and serve modes advertise synthetic source, decoder and encoder roles. |
 
 Build either executable independently:
 
@@ -87,16 +87,18 @@ just stage-dev "$work/prefix"
 python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
-The staging task refuses existing prefixes. The smoke test checks the five
+The staging task refuses existing prefixes. The smoke test checks the seven
 files and their modes, copies the README example's LICENSE into a separate
 temporary working directory, and runs the staged host there. It then repeats
 inspect with `--json --presentation flat --plugin-dir <prefix>/lib/retromount/providers/inline-fixture`
-and checks the exact synthetic inline bytes. It inventories the staged native bundle, explicitly enables the fixture and verifies both roles on one serving PID and generation.
+and checks the exact synthetic inline bytes. It inventories the staged native bundle, explicitly enables the fixture and verifies all three roles on one serving PID and generation.
 
 ```text
 bin/retromount                                            0755
 lib/retromount/providers/inline-fixture/provider.json     0644
 lib/retromount/providers/inline-fixture/retromount-fixture-provider  0755
+share/retromount/catalog/inputs/synthetic-format.json     0644
+share/retromount/catalog/representations/wrapped-bytes.json  0644
 share/retromount/catalog/presentations/duckstation.yaml   0644
 share/retromount/catalog/presentations/opl.yaml           0644
 ```

@@ -1,9 +1,12 @@
-//! Native descriptor schema 1 and protocol 2 negotiation.
+//! Native descriptor schema 2 and protocol 2 negotiation.
 use std::io::{self, Read, Write};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const SCHEMA: u16 = 1;
+pub mod contracts;
+pub use contracts::{Contract, RuntimeOp, Signature};
+
+pub const SCHEMA: u16 = 2;
 pub const PROTOCOL: u16 = 2;
 pub const MAX_CONTROL_BYTES: usize = 65536;
 
@@ -42,29 +45,12 @@ pub enum Role {
     Encoder,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Contract {
-    pub id: String,
-    pub major: u16,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Signature {
-    pub contract: Contract,
-    pub input: Contract,
-    pub output: Contract,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Operation {
     pub id: String,
     pub role: Role,
     pub signature: Signature,
-    #[serde(default)]
-    pub definitions: Vec<Contract>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,22 +99,9 @@ impl Provider {
             {
                 return Err(format!("invalid qualified operation {}", op.id));
             }
-            for c in [
-                &op.signature.contract,
-                &op.signature.input,
-                &op.signature.output,
-            ]
-            .into_iter()
-            .chain(&op.definitions)
-            {
-                if !namespaced(&c.id) || c.major == 0 {
-                    return Err(format!("invalid contract reference in {}", op.id));
-                }
-            }
-            op.definitions.sort();
-            if op.definitions.windows(2).any(|w| w[0] == w[1]) {
-                return Err(format!("duplicate definition in {}", op.id));
-            }
+            op.signature
+                .validate(op.role)
+                .map_err(|e| format!("{}: {e}", op.id))?;
         }
         Ok(())
     }
@@ -212,8 +185,7 @@ impl Limits {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Advertisement {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub brokered_reads: bool,
+    pub runtime_operations: std::collections::BTreeSet<RuntimeOp>,
     pub provider: Provider,
     pub limits: Limits,
 }

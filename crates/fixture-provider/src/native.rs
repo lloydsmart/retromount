@@ -34,6 +34,17 @@ pub fn run(mode: &str) -> io::Result<()> {
             .append(true)
             .open(bundle.join("launches"))?
             .write_all(format!("{mode} {pid}\n").as_bytes())?;
+        // Independent test installations can provide a synthetic encoder contract.
+        // The descriptor remains a separate input checked by both handshakes.
+        let signature = bundle.join("fixture-wrap-signature");
+        if signature.exists() {
+            let op = provider
+                .operations
+                .iter_mut()
+                .find(|op| op.role == retromount_protocol::native::Role::Encoder)
+                .unwrap();
+            op.signature = serde_json::from_slice(&fs::read(signature)?)?;
+        }
         if let Ok(id) = fs::read_to_string(bundle.join("fixture-id")) {
             for op in &mut provider.operations {
                 op.id = format!("{id}/{}", op.id.split_once('/').unwrap().1);
@@ -70,17 +81,23 @@ pub fn run(mode: &str) -> io::Result<()> {
         "operations" => {
             provider.operations.pop();
         }
-        "signature" => provider.operations[0].signature.output.major += 1,
+        "signature" => {
+            provider.operations[0].signature.access =
+                retromount_protocol::native::serving::Mode::RandomAccess
+        }
         _ => (),
     }
     let mut advertisement = Advertisement {
-        brokered_reads: true,
+        runtime_operations: [retromount_protocol::native::RuntimeOp::BrokeredReads].into(),
         provider,
         limits: Limits {
             control_bytes: 32768,
             in_flight: 4,
         },
     };
+    if case == "no-reads" || fault == "no-reads" {
+        advertisement.runtime_operations.clear();
+    }
     if fault == "limits" {
         advertisement.limits.in_flight += 1;
     }

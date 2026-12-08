@@ -10,7 +10,7 @@ bundles, and execution or negotiation failures. Disabled bundles remain visible.
 ```sh
 retromount providers inventory
 retromount providers verify --system-prefix /opt/retromount
-retromount providers verify --explicit-roots-only --provider-root /opt/dev/providers --include-test
+retromount providers verify --explicit-roots-only --provider-root /opt/dev/providers --catalogue-root /opt/dev/catalog --include-test
 ```
 
 ## Roots and trust
@@ -37,16 +37,61 @@ Canonical containment, file identity and protocol checks assume a trusted
 installation directory. They provide no OS sandbox or protection against a
 writer racing pathname resolution and process creation.
 
-## Descriptor schema 1
+## Local definitions
+
+Catalogue discovery uses `<prefix>/share/retromount/catalog`, the user data
+home's `retromount/catalog`, and each explicit `--catalogue-root DIR`.
+`--explicit-roots-only` applies to both kinds of root. Within a catalogue the
+host reads immediate `*.json` files under `containers`, `inputs`, `platforms`
+and `representations`. Each directory admits up to 1,024 definition files of
+up to 65,536 bytes each. The domain directories and files must resolve in
+place. Definitions confer no authority to discover or execute programs.
+
+Each directory defines its own typed identity domain. A key comprises a
+namespaced ID and a positive 16-bit contract major. An identity definition
+contains `schema_version: 1`, `contract` and a nonempty display `name`.
+Representation definitions use the following schema instead.
+
+```json
+{
+  "schema_version": 1,
+  "semantic_major": 1,
+  "contract": {"id": "fixture.wrapped-bytes", "major": 1},
+  "inputs": [{"kind": "bytes"}],
+  "shapes": ["file"],
+  "primary_role": "payload",
+  "suffixes": ["bin"],
+  "guarantees": ["lossless"]
+}
+```
+
+`inputs` and `shapes` are nonempty sets of permitted canonical views and
+structures. A provider advertises one concrete pairing per operation.
+`guarantees` lists the minimum promises every implementation must make
+and defaults to the empty set. The primary role is a nonempty ASCII name
+using letters, digits, underscores or hyphens. Suffixes are distinct nonempty
+ASCII alphanumeric components in preference order, with the default first.
+Inventory groups equal validated definitions by domain, ID and exact major
+and lists every origin. It compares sets by membership and suffixes in order.
+Different validated meanings appear together with status `conflict`. A
+request for that key fails even when an installed provider references it.
+Missing or invalid files, unsupported schema versions and root errors carry
+path diagnostics. The fixture stages one input and one representation definition.
+
+## Descriptor schema 2
 
 The descriptor is a UTF-8 JSON object of at most 65,536 bytes. Unknown fields
 and missing required fields are errors. The
 [synthetic bundle](../../crates/fixture-provider/provider.json) is a complete
-example with two distinct roles.
+example with source, decoder and encoder operations. Schema 2 replaces the D1
+descriptor's untyped reference triples. Schema 1 native bundles require an
+updated descriptor and executable and receive an unsupported-schema diagnostic.
+Representation contract major, canonical semantic major, definition schema,
+provider release and IPC protocol each have a separate compatibility check.
 
 | Field | Type and meaning |
 | --- | --- |
-| `schema_version` | Integer `1`. |
+| `schema_version` | Integer `2`. |
 | `provider.id` | Namespaced, case-sensitive provider ID. |
 | `provider.implementation_version` | Semantic Versioning 2.0 release string. Compared exactly, including build metadata. |
 | `executable` | Slash-separated path relative to the bundle. Each component uses ASCII letters, digits, dot, underscore or hyphen. Empty components and dot or parent steps are invalid. |
@@ -64,8 +109,29 @@ also use tokens. Each operation contains the following fields.
 | --- | --- |
 | `id` | `<provider.id>/<local-token>`. The prefix must match the enclosing provider. |
 | `role` | One of `source`, `container`, `identification`, `decoder` or `encoder`. |
-| `signature` | One object with `contract`, `input` and `output`. Each is a versioned reference of the form `{"id":"fixture.bytes","major":1}`. IDs are namespaced and majors are positive unsigned 16-bit integers. Selection matches the entire signature, including exact contract majors. |
-| `definitions` | Optional unordered array of unique versioned references used by that operation. Defaults to empty. Catalogue resolution is a later phase. |
+| `signature` | One input, one output and the eligibility requirements below. |
+
+A signature requires the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `semantic_major` | Host canonical semantics version, currently 1. |
+| `input` | A tagged view object. Source and decoder fixtures use `collection` and `identified`. An identified view includes a typed input-format `format` key. Other kinds are `source_object`, `bytes`, `native_chd`, `cd_tracks` and `logical_sectors`. The latter requires a positive 32-bit `sector_size` in bytes. |
+| `output` | Either `{"kind":"semantic","view":VIEW}` or an encoder product `{"kind":"representation","contract":KEY,"shape":"file"}`. The other shape is `atomic_set`. |
+| `access` | Minimum access to the required input extents, ordered `sequential`, `replay`, `random_access`. |
+| `requires` | Source, decoder and file encoder operations must declare `brokered_reads`. Atomic-set encoders must declare `complete_set`. Providers can declare additional requirements, such as `check_input` for a dynamic precondition. |
+| `min_length` | Optional minimum input length in bytes, default zero. A track view counts its encoded track extents. |
+| `sbi` | Optional SBI acceptance on track or native views. Values are `absent` (default), `optional` and `required`. |
+| `guarantees` | Optional set of promises from `lossless`, `preserve_sbi` and `preserve_subchannel`. Defaults to empty. |
+
+Discovery rejects a descriptor that omits a mandatory runtime operation.
+Before ranking, the host checks every declared requirement against both the
+host runtime and the provider's probe advertisement. A strict pin must pass
+the same checks.
+
+Typed references in the input and product identify the necessary local
+definitions. Inventory records per-operation reference and contract errors.
+A different eligible operation in the same bundle can still bind.
 
 Different providers can implement the same signature. Duplicate eligible
 provider IDs reject every conflicting origin. Test-only and locally disabled
@@ -91,10 +157,10 @@ before allocating the payload. Field names and enum strings are case-sensitive.
 | `--serve` | Read one host `hello` frame, write one `ready` frame and remain alive with the same stdin/stdout pair. EOF on stdin requests graceful shutdown. |
 
 The probe frame has the following shape. Here `PROVIDER` denotes the complete
-`provider` object from schema 1, including all its operations.
+`provider` object from schema 2, including all its operations.
 
 ```text
-{"type":"advertisement","advertisement":{"provider":PROVIDER,"limits":{"control_bytes":32768,"in_flight":4}}}
+{"type":"advertisement","advertisement":{"runtime_operations":["brokered_reads"],"provider":PROVIDER,"limits":{"control_bytes":32768,"in_flight":4}}}
 ```
 
 The host chooses the protocol and a fresh, nonzero unsigned 64-bit generation.
@@ -109,17 +175,51 @@ The serving process echoes generation and protocol, returns its full
 advertisement, and accepts the componentwise minimum of the two offers.
 
 ```text
-{"type":"ready","generation":42,"protocol":2,"limits":{"control_bytes":32768,"in_flight":4},"advertisement":{"provider":PROVIDER,"limits":{"control_bytes":32768,"in_flight":4}}}
+{"type":"ready","generation":42,"protocol":2,"limits":{"control_bytes":32768,"in_flight":4},"advertisement":{"runtime_operations":["brokered_reads"],"provider":PROVIDER,"limits":{"control_bytes":32768,"in_flight":4}}}
 ```
 
 `control_bytes` is a positive unsigned 32-bit payload ceiling and `in_flight`
 is a positive unsigned 16-bit request ceiling for subsequent operations. The
 fixed bootstrap limit applies while these values are being negotiated.
 The live identity, release, protocol range, qualified operations, roles,
-signatures and definitions must agree with both descriptor and probe. The
+signatures and typed references must agree with both descriptor and probe. The
 serving limits must agree with the probe and the accepted minima. JSON object
-order, operation order, definition order and whitespace carry no meaning.
+order, operation order, set order and whitespace carry no meaning.
 A session freezes this validated set of operations.
+
+## Typed selection
+
+Host callers use `Session::resolve` with a representation and shape or an
+established input identity and desired decoder product. They supply a bound
+canonical view and local policy. The host consults live broker grants for
+length, access and authority to delegate dependencies. For logical sectors it
+checks the exact sector size and checked extent. For track views it checks
+the encoded extents, indexes, pregaps and subchannel bindings. For native
+CHD it takes the decoder's verified original. A present SBI must be accepted
+and its granted extent checked. Lossless track conversion with subchannel
+data requires an explicit preservation guarantee, as does a lossless operation
+with a supplied SBI. File names and serialized reader labels have no role in
+these checks.
+
+The response records the request, bound facts, policy and candidate
+signatures with rejections. A required definition can be absent or conflicted,
+a shape unsupported, or a bound view invalid. A request with a definition
+can lack an implementation, or its implementations can all fail eligibility.
+An exact operation pin restricts the candidates and fails if unsatisfied.
+Among eligible operations the locally preferred provider sorts first, then
+higher local provider priority (default zero), then ascending provider and
+qualified operation IDs. Only the winner serves. Its handshake or process
+failure identifies the broken operation and terminates selection. The binding
+records the serving generation. Low-level exact binding remains available for
+installation verification and persistent runtime tests.
+
+Input recognition ranks observations by structural evidence, filename or
+contextual hints, then generic recognition. An explicit disambiguation must
+agree with a strongest identity. Ties report identities and observations.
+The established identity constrains decoder selection and accompanies a
+selected decoder's execution error. The production identifier, decoders and
+v1 presentation capability matcher retain their current entry points during
+migration. V2 compiler callers will use the typed resolver directly.
 
 ## Ownership, deadlines and cleanup
 
@@ -160,12 +260,14 @@ format implementations still run through their existing paths.
 
 ## Operational framing
 
-A provider supporting this profile adds `"brokered_reads":true` to its probe
-and ready **advertisement** objects. Both advertisements must agree. An absent
-field defaults to false and permits D1 verification. The bootstrap length and
-hello remain unchanged. A D1 implementation with strict advertisement parsing
-can reject the new field. A D2 host starts operational traffic only after
-validating ready and selecting a qualified operation with its exact signature.
+Schema 2 providers declare `runtime_operations` in their probe and ready
+advertisements. The host checks each requirement against its own implemented
+operations and the bounded probe before ranking. The entire advertisement
+must agree in the serving handshake. The D2 host and fixture implement
+`brokered_reads`. Operations requiring `complete_set` or `check_input`
+remain ineligible until a bounded corresponding host operation exists.
+Protocol 2 retains the bootstrap framing, hello, ready limits, generation and
+operational messages. The schema selects the advertisement vocabulary.
 
 Each subsequent frame starts with this 25-byte header. Unsigned integers use
 big-endian byte order with no padding. Preserve all 64 bits of identities,
