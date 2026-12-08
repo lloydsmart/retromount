@@ -53,6 +53,7 @@ pub struct Contract<I> {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum View {
     // Empty struct variants make serde reject stray fields on parameterless views.
+    OrderedPrimaries {},
     Collection {},
     SourceObject {},
     Identified { format: Contract<InputFormatId> },
@@ -92,6 +93,7 @@ pub enum RuntimeOp {
     BrokeredReads,
     CompleteSet,
     CheckInput,
+    RenderFile,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -137,6 +139,12 @@ impl Signature {
         match (&self.output, role) {
             (Product::Representation { shape, .. }, Role::Encoder) => {
                 let required = match shape {
+                    Shape::File
+                        if self.requires.contains(&RuntimeOp::RenderFile)
+                            || matches!(self.input, View::OrderedPrimaries {}) =>
+                    {
+                        RuntimeOp::RenderFile
+                    }
                     Shape::File => RuntimeOp::BrokeredReads,
                     Shape::AtomicSet => RuntimeOp::CompleteSet,
                 };

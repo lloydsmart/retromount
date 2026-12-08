@@ -4,7 +4,7 @@ use std::io;
 use crate::output::encode::MaterializationContext;
 use crate::output::plan::{ArtifactId, GeneratedArtifact, PlanEntry, PlannedArtifactKind};
 
-pub(super) fn valid_component(name: &str) -> bool {
+pub(crate) fn valid_component(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0'])
 }
 
@@ -118,21 +118,29 @@ impl Namespace {
         let artifact_names = self
             .paths
             .iter()
-            .map(|(id, target)| {
-                let common = parent
-                    .iter()
-                    .zip(target)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                // Only these host-generated steps can ascend, at most to the virtual root.
-                let relative = format!(
-                    "{}{}",
-                    "../".repeat(parent.len() - common),
-                    target[common..].join("/")
-                );
-                (id.clone(), relative)
-            })
+            .map(|(id, target)| (id.clone(), relative_primary(parent, target)))
             .collect();
         MaterializationContext { artifact_names }
     }
+}
+
+/// Both paths are made exclusively of allocated single components.
+pub(crate) fn relative_primary(parent: &[String], target: &[String]) -> String {
+    let common = parent
+        .iter()
+        .zip(target)
+        .take_while(|(a, b)| a == b)
+        .count();
+    format!(
+        "{}{}",
+        "../".repeat(parent.len() - common),
+        target[common..].join("/")
+    )
+}
+
+pub(crate) fn portable_component(name: &str) -> bool {
+    valid_component(name)
+        && name.len() <= 255
+        && !name.contains(':')
+        && !name.chars().any(char::is_control)
 }

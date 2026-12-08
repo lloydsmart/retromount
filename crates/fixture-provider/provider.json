@@ -83,6 +83,53 @@
             "lossless"
           ]
         }
+      },
+      {
+        "id": "fixture.retromount.inline-bytes/wrap-set",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "bytes"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "fixture.split-set",
+              "major": 1
+            },
+            "shape": "atomic_set"
+          },
+          "access": "replay",
+          "requires": [
+            "complete_set"
+          ],
+          "guarantees": [
+            "lossless"
+          ]
+        }
+      },
+      {
+        "id": "fixture.retromount.inline-bytes/write-list",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "ordered_primaries"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "fixture.primary-list",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "sequential",
+          "requires": [
+            "render_file"
+          ]
+        }
       }
     ]
   }

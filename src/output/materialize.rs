@@ -1,4 +1,4 @@
-mod namespace;
+pub(crate) mod namespace;
 
 use std::collections::HashSet;
 use std::io;
@@ -113,7 +113,7 @@ fn materialize_artifact_set(
             &selected.capability_id,
             &namespace.context(&set.artifact.id),
         )
-        .and_then(|members| validate_set(set, members))
+        .and_then(|members| validate_set(&set.directory_name, &set.primary_file_name(), members))
         .map_err(|err| {
             io::Error::new(
                 err.kind(),
@@ -128,11 +128,11 @@ fn materialize_artifact_set(
         })
 }
 
-fn validate_set(
-    set: &PlanArtifactSet,
+pub(crate) fn validate_set(
+    directory_name: &str,
+    primary: &str,
     members: Vec<MaterializedNamedArtifact>,
 ) -> io::Result<VfsDirectory> {
-    let primary = set.primary_file_name();
     let mut names = HashSet::new();
     for member in &members {
         if !valid_component(&member.name) {
@@ -148,7 +148,7 @@ fn validate_set(
             ));
         }
     }
-    if !names.contains(primary.as_str()) {
+    if !names.contains(primary) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("missing reserved primary {primary:?}"),
@@ -164,7 +164,7 @@ fn validate_set(
         .into_iter()
         .map(|member| VfsNode::File(member.artifact.to_vfs_file(&member.name)))
         .collect();
-    Ok(VfsDirectory::with_children(&set.directory_name, children))
+    Ok(VfsDirectory::with_children(directory_name, children))
 }
 
 /// Inline output derives its extent from the bytes. Other members may publish

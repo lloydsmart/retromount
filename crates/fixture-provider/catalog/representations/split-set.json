@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "semantic_major": 1,
+  "contract": {
+    "id": "fixture.split-set",
+    "major": 1
+  },
+  "shapes": [
+    "atomic_set"
+  ],
+  "primary_role": "index",
+  "suffixes": [
+    "m3u"
+  ],
+  "inputs": [
+    {
+      "kind": "bytes"
+    }
+  ],
+  "member_roles": {
+    "slice": {
+      "min": 2,
+      "max": 2,
+      "referenced_by_primary": true,
+      "partitions_input": true
+    }
+  },
+  "guarantees": [
+    "lossless"
+  ]
+}

@@ -1,0 +1,304 @@
+//! Execution authority is constructed by the resolver and never deserialized.
+use super::{
+    admission, bound_view::Authority, catalogue::Representation, BoundOperation, ExportSpec,
+};
+use crate::core::{
+    content_broker::{Access, OwnedAccount, Publication},
+    reader_handle::ReaderHandle,
+    vfs::VfsNode,
+};
+use crate::output::{
+    encode::{MaterializedArtifact, MaterializedNamedArtifact},
+    materialize::{namespace::portable_component, validate_set},
+};
+use retromount_protocol::native::{
+    artifact::*,
+    contracts::{Guarantee, Product, RuntimeOp, Shape},
+    serving::{Offer, Reply, Request},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+pub(crate) struct Execution {
+    pub(super) operation: BoundOperation,
+    pub(super) authority: std::sync::Arc<Authority>,
+}
+
+/// Inspect the actual provisional grant before exposing its backing as a VFS file.
+fn live_backing(name: &str, handle: ReaderHandle) -> io::Result<MaterializedArtifact> {
+    let grant = handle
+        .grant()
+        .ok_or_else(|| io::Error::other("live output lacks a broker grant"))?
+        .describe_dependency()?;
+    if grant.length != 0 && grant.policy.access < Access::Replay {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("live file {name:?} requires offset reads, but its backing is sequential"),
+        ));
+    }
+    Ok(MaterializedArtifact::ReaderBacked {
+        handle,
+        size: grant.length,
+    })
+}
+
+impl Execution {
+    pub fn check_provider(&self) -> io::Result<()> {
+        self.operation.instance.process.check()
+    }
+
+    pub fn materialize(
+        &self,
+        account: &OwnedAccount,
+        publication: &mut Publication<'_>,
+        reservation: &Reservation,
+        definition: &Representation,
+        set_directory: &str,
+    ) -> io::Result<VfsNode> {
+        let op = &self.operation.operation;
+        if op.signature.output
+            != (Product::Representation {
+                contract: reservation.contract.clone(),
+                shape: reservation.shape,
+            })
+            || reservation.primary_role != definition.primary_role
+        {
+            return Err(io::Error::other(
+                "reservation differs from selected contract",
+            ));
+        }
+        for (_, input) in &self.authority.extents {
+            publication.check_input(input, Some(input.size))?;
+        }
+        if reservation.shape == Shape::File
+            && !op.signature.requires.contains(&RuntimeOp::RenderFile)
+        {
+            let [(_, input)] = self.authority.extents.as_slice() else {
+                return Err(io::Error::other(
+                    "reader export requires one content extent",
+                ));
+            };
+            let (caller, grant) = input
+                .handle
+                .grant()
+                .ok_or_else(|| io::Error::other("missing input grant"))?
+                .credentials();
+            let result = self.operation.export(
+                caller,
+                ExportSpec {
+                    maximum: input.size,
+                    access: input.mode(),
+                    dependencies: vec![(grant, input.mode())],
+                },
+            )?;
+            let mode = result.mode();
+            let bound = account.register(result.handle, result.size, mode)?;
+            let backing = live_backing(&reservation.primary, bound.handle)?;
+            return Ok(VfsNode::File(backing.to_vfs_file(&reservation.primary)));
+        }
+        let instance = self.operation.instance.clone();
+        let authority = self.authority.clone();
+        let reserved = reservation.clone();
+        let operation = op.id.clone();
+        let members = admission::run(
+            &instance.runtime.clone(),
+            &[(instance.generation, instance.limits.in_flight)],
+            false,
+            move |ctx| {
+                let render = Render {
+                    operation,
+                    reservation: reserved,
+                    view: authority.facts.view.clone(),
+                    references: authority.references.clone(),
+                    extents: authority
+                        .extents
+                        .iter()
+                        .map(|(role, input)| Extent {
+                            role: role.clone(),
+                            offer: Offer {
+                                length: input.size,
+                                mode: input.mode().into(),
+                            },
+                        })
+                        .collect(),
+                };
+                let (_, frame) = instance.process.call(
+                    ctx,
+                    Request::Render {
+                        artifact: Box::new(render),
+                    },
+                    |_| Err(io::Error::other("unexpected render callback")),
+                )?;
+                match serde_json::from_slice(&frame.body)? {
+                    Reply::Rendered { members } => Ok(members),
+                    _ => Err(io::Error::other("expected rendered members")),
+                }
+            },
+        )?;
+        self.validate_structure(reservation, definition, &members)?;
+        let files = members
+            .into_iter()
+            .map(|member| {
+                let artifact =
+                    match member.backing {
+                        Backing::Inline { bytes } => MaterializedArtifact::Inline(bytes),
+                        Backing::Slice {
+                            offer,
+                            offset,
+                            length,
+                        } => {
+                            let (_, input) =
+                                self.authority.extents.get(usize::from(offer)).ok_or_else(
+                                    || io::Error::other("member refers to unoffered dependency"),
+                                )?;
+                            live_backing(&member.name, input.handle.slice(offset, length)?)?
+                        }
+                    };
+                Ok(MaterializedNamedArtifact::new(member.name, artifact))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut set = validate_set(set_directory, &reservation.primary, files)?;
+        Ok(match reservation.shape {
+            Shape::AtomicSet => VfsNode::Directory(set),
+            Shape::File => set.children.pop().expect("one validated primary"),
+        })
+    }
+
+    fn validate_structure(
+        &self,
+        res: &Reservation,
+        def: &Representation,
+        members: &[Member],
+    ) -> io::Result<()> {
+        if members.is_empty()
+            || members.len() > MAX_MEMBERS
+            || (res.shape == Shape::File && members.len() != 1)
+        {
+            return Err(io::Error::other("invalid rendered member count"));
+        }
+        let mut by_key = BTreeSet::new();
+        let mut primary = None;
+        let mut counts = BTreeMap::new();
+        let mut required_refs = BTreeSet::new();
+        let mut inline = 0;
+        let mut preserved = BTreeSet::new();
+        for m in members {
+            if !portable_component(&m.key) || !by_key.insert(&m.key) || !portable_component(&m.name)
+            {
+                return Err(io::Error::other(
+                    "invalid member name or duplicate member key",
+                ));
+            }
+            if m.role == res.primary_role {
+                if m.name != res.primary || primary.replace(m).is_some() {
+                    return Err(io::Error::other("unexpected or duplicate primary"));
+                }
+            } else {
+                let rule = def.member_roles.get(&m.role).ok_or_else(|| {
+                    io::Error::other(format!("undeclared member role {:?}", m.role))
+                })?;
+                if !m.references.is_empty() {
+                    return Err(io::Error::other("only the primary may reference siblings"));
+                }
+                if rule.referenced_by_primary {
+                    required_refs.insert(&m.key);
+                }
+                *counts.entry(&m.role).or_insert(0usize) += 1;
+            }
+            match &m.backing {
+                Backing::Inline { bytes } => inline += bytes.len(),
+                Backing::Slice {
+                    offer,
+                    offset,
+                    length,
+                } => {
+                    let (_, input) = self
+                        .authority
+                        .extents
+                        .get(usize::from(*offer))
+                        .ok_or_else(|| io::Error::other("unoffered dependency"))?;
+                    if offset
+                        .checked_add(*length)
+                        .is_none_or(|end| end > input.size)
+                    {
+                        return Err(io::Error::other("member slice outside offered extent"));
+                    }
+                    if *offset == 0 && *length == input.size {
+                        preserved.insert(usize::from(*offer));
+                    }
+                }
+            }
+        }
+        let primary = primary.ok_or_else(|| io::Error::other("missing reserved primary"))?;
+        if inline > MAX_INLINE
+            || primary.references.len() != required_refs.len()
+            || primary.references.iter().collect::<BTreeSet<_>>() != required_refs
+        {
+            return Err(io::Error::other(
+                "invalid primary relationships or inline byte budget",
+            ));
+        }
+        for (role, rule) in &def.member_roles {
+            let count = counts.get(role).copied().unwrap_or(0);
+            if res.shape == Shape::AtomicSet
+                && !(usize::from(rule.min)..=usize::from(rule.max)).contains(&count)
+            {
+                return Err(io::Error::other(format!(
+                    "invalid cardinality {count} for role {role}"
+                )));
+            }
+        }
+        // For a partition contract the primary's structural reference order must
+        // concatenate the complete offered stream exactly once, including the tail.
+        if def.member_roles.values().any(|r| r.partitions_input) && res.shape == Shape::AtomicSet {
+            let mut cursor = 0;
+            let by_key: BTreeMap<_, _> = members.iter().map(|m| (&m.key, m)).collect();
+            for key in &primary.references {
+                let m = by_key[key];
+                if def.member_roles[&m.role].partitions_input {
+                    let Backing::Slice {
+                        offer: 0,
+                        offset,
+                        length,
+                    } = m.backing
+                    else {
+                        return Err(io::Error::other(
+                            "input partition must be a slice of offer zero",
+                        ));
+                    };
+                    if offset != cursor {
+                        return Err(io::Error::other(
+                            "input partition gap, overlap or ordering error",
+                        ));
+                    }
+                    cursor = offset + length; // Checked against the grant above.
+                }
+            }
+            if cursor != self.authority.facts.length {
+                return Err(io::Error::other("input partition omits tail"));
+            }
+        }
+        for (i, (role, _)) in self.authority.extents.iter().enumerate() {
+            let guarantee = match role {
+                ExtentRole::Sbi {} => Guarantee::PreserveSbi,
+                ExtentRole::Subchannel { .. } => Guarantee::PreserveSubchannel,
+                _ => continue,
+            };
+            if self
+                .operation
+                .operation
+                .signature
+                .guarantees
+                .contains(&guarantee)
+                && !preserved.contains(&i)
+            {
+                return Err(io::Error::other(format!(
+                    "missing retained {guarantee:?} extent"
+                )));
+            }
+        }
+        Ok(())
+    }
+}

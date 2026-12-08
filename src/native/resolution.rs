@@ -1,9 +1,10 @@
-//! E1 selection for typed native operations. v1 presentations still use
-//! output::resolution until the v2 compiler supplies typed requests.
+//! Typed operation selection for native presentation and decoder requests.
+use super::bound_view::Authority;
 pub use super::bound_view::{BoundInput, BoundView};
 use super::catalogue::{Catalogue, DefinitionError};
 use super::{Binding, Session, Status};
-use retromount_protocol::native::{contracts::*, Operation, Role};
+use crate::core::content_broker::Access;
+use retromount_protocol::native::{artifact::ExtentRole, contracts::*, Operation, Role};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,6 +146,19 @@ fn ineligible(req: &Request, input: &BoundView, sig: &Signature) -> Option<Rejec
     if sig.input != input.view {
         return Some(Rejection::View);
     }
+    if matches!(
+        sig.output,
+        Product::Representation {
+            shape: Shape::File,
+            ..
+        }
+    ) && (input.sbi || matches!(input.view, View::CdTracks {}))
+        && !sig.requires.contains(&RuntimeOp::RenderFile)
+    {
+        return Some(Rejection::Runtime(
+            "structured input requires RenderFile".into(),
+        ));
+    }
     if input.length < sig.min_length {
         return Some(Rejection::Length);
     }
@@ -170,17 +184,71 @@ fn ineligible(req: &Request, input: &BoundView, sig: &Signature) -> Option<Rejec
     None
 }
 
+/// Some contracts require live files even before their members are known.
+/// A structured renderer can otherwise consume sequential input into inline bytes.
+fn publication_access(
+    input: &Authority,
+    sig: &Signature,
+    catalogue: &Catalogue,
+) -> Option<Rejection> {
+    let Product::Representation { contract, shape } = &sig.output else {
+        return None;
+    };
+    let reader_export = *shape == Shape::File && !sig.requires.contains(&RuntimeOp::RenderFile);
+    let partitions_input = *shape == Shape::AtomicSet
+        && catalogue
+            .representations
+            .get(contract)
+            .is_ok_and(|def| def.member_roles.values().any(|role| role.partitions_input));
+    for (role, binding) in &input.extents {
+        let required_live = match role {
+            // The reader export request caps the result mode by this offered input.
+            ExtentRole::Content {} => reader_export || partitions_input,
+            ExtentRole::Sbi {} => sig.guarantees.contains(&Guarantee::PreserveSbi),
+            ExtentRole::Subchannel { .. } => {
+                sig.guarantees.contains(&Guarantee::PreserveSubchannel)
+            }
+            ExtentRole::Track { .. } => false,
+        };
+        if required_live && binding.size != 0 && binding.mode() < Access::Replay {
+            return Some(Rejection::Access);
+        }
+    }
+    None
+}
+
 impl Session<'_> {
     pub fn resolve(&self, request: Request, input: BoundInput<'_>, policy: Policy) -> Resolution {
+        self.resolve_execution(request, input, policy).0
+    }
+
+    pub(crate) fn resolve_execution(
+        &self,
+        request: Request,
+        input: BoundInput<'_>,
+        policy: Policy,
+    ) -> (Resolution, Option<super::render::Execution>) {
+        let validated = input.validate();
         let mut evidence = Resolution {
             request,
-            input: input.describe(),
+            input: validated
+                .as_ref()
+                .map(|a| a.facts.clone())
+                .map_err(Clone::clone),
             policy,
             candidates: vec![],
             outcome: Outcome::MissingImplementation,
         };
-        evidence.outcome = self.select(&mut evidence);
-        evidence
+        let mut operation = None;
+        evidence.outcome = self.select(&mut evidence, validated.as_ref(), &mut operation);
+        let execution =
+            operation
+                .zip(validated.ok())
+                .map(|(operation, authority)| super::render::Execution {
+                    operation,
+                    authority: std::sync::Arc::new(authority),
+                });
+        (evidence, execution)
     }
 
     fn reject_candidate(
@@ -188,7 +256,7 @@ impl Session<'_> {
         entry: &super::Entry,
         op: &Operation,
         report: &Resolution,
-        input: &BoundView,
+        input: &Authority,
     ) -> Option<Rejection> {
         if entry.status != Status::Eligible {
             return Some(Rejection::Unavailable(
@@ -198,7 +266,9 @@ impl Session<'_> {
         if let Some(reason) = entry.operation_errors.get(&op.id) {
             return Some(Rejection::Definition(reason.clone()));
         }
-        if let Some(reason) = ineligible(&report.request, input, &op.signature) {
+        if let Some(reason) = ineligible(&report.request, &input.facts, &op.signature)
+            .or_else(|| publication_access(input, &op.signature, self.catalogue()))
+        {
             return Some(reason);
         }
         if report.policy.pin.as_ref().is_some_and(|pin| pin != &op.id) {
@@ -214,13 +284,18 @@ impl Session<'_> {
         })
     }
 
-    fn select(&self, report: &mut Resolution) -> Outcome {
+    fn select(
+        &self,
+        report: &mut Resolution,
+        input: Result<&Authority, &String>,
+        live: &mut Option<super::BoundOperation>,
+    ) -> Outcome {
         let req = &report.request;
         let policy = &report.policy;
         if let Some(outcome) = req.target.unsupported(self.inventory.catalogue()) {
             return outcome;
         }
-        let input = match &report.input {
+        let input = match input {
             Ok(input) => input,
             Err(e) => return Outcome::InvalidBinding(e.clone()),
         };
@@ -276,7 +351,13 @@ impl Session<'_> {
                 )
             });
         match best {
-            Some(c) => match self.bind(&c.provider, &c.operation.id, &c.operation.signature) {
+            Some(c) => match self
+                .selected(&c.provider, &c.operation.id, &c.operation.signature)
+                .and_then(|(instance, op)| {
+                    let binding = self.binding(&c.provider, instance, op)?;
+                    *live = Some(super::BoundOperation::new(instance.clone(), op.clone()));
+                    Ok(binding)
+                }) {
                 Ok(binding) => Outcome::Bound(binding),
                 Err(e) => Outcome::BrokenProvider {
                     operation: c.operation.id.clone(),

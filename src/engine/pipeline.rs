@@ -6,7 +6,7 @@ use crate::core::content_broker::Publication;
 use crate::core::normalizer::{normalize_decoded_content, NormalizationOptions};
 use crate::core::source::SourceObject;
 use crate::core::source_resolver::namespace::Preparation;
-use crate::core::vfs::{FileBacking, VfsDirectory, VfsNode};
+use crate::core::vfs::VfsDirectory;
 use crate::input::decode::InputDecoder;
 use crate::input::identify::{InputIdentifier, InputIdentity};
 use crate::input::source::InputSource;
@@ -106,40 +106,19 @@ where
     F: FnOnce(&[NormalizedContent], &PolicySet) -> PresentationPlan,
 {
     let preparation = Preparation::new()?;
-    let mut objects = source.enumerate()?;
-    for object in &mut objects {
-        preparation.admit(object)?;
-    }
-    let mut traced_objects = Vec::new();
-    let mut all_decoded_content = Vec::new();
-
-    for object in objects {
-        let identity = identifier.identify(&object)?;
-        let supported = decoder.supports(&identity);
-
-        let decoded = if supported {
-            decoder.decode(&object, &identity)?
-        } else {
-            Vec::new()
-        };
-
-        all_decoded_content.extend(decoded.iter().cloned());
-
-        traced_objects.push(TracedObject {
-            object,
-            identity,
-            supported,
-            decoded,
-        });
-    }
-
-    let normalized = normalize_decoded_content(all_decoded_content, &options.normalization);
+    let (traced_objects, normalized) = intake(
+        source,
+        identifier,
+        decoder,
+        &options.normalization,
+        &preparation,
+    )?;
     let normalized_presentable_content = suppress_consumed_content(&normalized);
     let presentation_plan = build_plan(&normalized_presentable_content, policy);
     let mut publication = preparation.account.publication();
     check_source_inputs(&presentation_plan.entries, &mut publication)?;
     let mut output_vfs = materialize_presentation_plan(&presentation_plan, options)?;
-    adopt_files(&mut output_vfs, &mut publication)?;
+    publication.adopt_tree(&mut output_vfs)?;
     publication.check_providers()?;
 
     Ok(PipelineTrace {
@@ -176,28 +155,6 @@ fn check_source_inputs(entries: &[PlanEntry], publication: &mut Publication<'_>)
     Ok(())
 }
 
-/// The candidate tree is private until every member has passed B4 and every
-/// live backing has acquired its independent published grant. An error drops
-/// even grants acquired earlier in this walk.
-fn adopt_files(directory: &mut VfsDirectory, publication: &mut Publication<'_>) -> io::Result<()> {
-    for node in &mut directory.children {
-        match node {
-            VfsNode::Directory(child) => adopt_files(child, publication)?,
-            VfsNode::File(file) => match &mut file.backing {
-                FileBacking::Inline(_) => (),
-                FileBacking::Reader(handle) => *handle = publication.adopt(handle, file.size)?,
-                FileBacking::Source(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "published source has no admitted content binding",
-                    ))
-                }
-            },
-        }
-    }
-    Ok(())
-}
-
 fn materialize_presentation_plan(
     plan: &PresentationPlan,
     options: &PipelineOptions<'_>,
@@ -219,4 +176,84 @@ fn suppress_consumed_content(all_content: &[NormalizedContent]) -> Vec<Normalize
         .filter(|content| !consumed_sources.contains(content.source()))
         .cloned()
         .collect()
+}
+
+fn intake(
+    source: &dyn InputSource,
+    identifier: &dyn InputIdentifier,
+    decoder: &dyn InputDecoder,
+    normalization: &NormalizationOptions,
+    preparation: &std::sync::Arc<Preparation>,
+) -> io::Result<(Vec<TracedObject>, Vec<NormalizedContent>)> {
+    let mut objects = source.enumerate()?;
+    for object in &mut objects {
+        preparation.admit(object)?;
+    }
+    let mut traced_objects = Vec::new();
+    let mut all_decoded_content = Vec::new();
+
+    for object in objects {
+        let identity = identifier.identify(&object)?;
+        let supported = decoder.supports(&identity);
+
+        let decoded = if supported {
+            decoder.decode(&object, &identity)?
+        } else {
+            Vec::new()
+        };
+
+        all_decoded_content.extend(decoded.iter().cloned());
+
+        traced_objects.push(TracedObject {
+            object,
+            identity,
+            supported,
+            decoded,
+        });
+    }
+
+    let normalized = normalize_decoded_content(all_decoded_content, normalization);
+    Ok((traced_objects, normalized))
+}
+
+/// Caller supplies discovery and local preferences independently of the portable document.
+/// Resolution evidence remains available to the caller on preparation failure.
+pub struct NativePresentation<'a, 'inventory> {
+    pub spec: &'a crate::output::v2::PresentationSpec,
+    pub session: &'a crate::native::Session<'inventory>,
+    pub policy: &'a dyn Fn(&crate::output::v2::Occurrence) -> crate::native::resolution::Policy,
+}
+
+pub fn run_pipeline_v2(
+    source: &dyn InputSource,
+    identifier: &dyn InputIdentifier,
+    decoder: &dyn InputDecoder,
+    normalization: &NormalizationOptions,
+    policy: &PolicySet,
+    presentation: NativePresentation<'_, '_>,
+    reports: &mut Vec<crate::native::resolution::Resolution>,
+) -> io::Result<PipelineTrace> {
+    let preparation = Preparation::new()?;
+    let (objects, normalized) = intake(source, identifier, decoder, normalization, &preparation)?;
+    let plan = crate::output::v2::PresentationPlan::compile(
+        presentation.spec,
+        &suppress_consumed_content(&normalized),
+        presentation.session.catalogue(),
+        policy,
+    )?;
+    let mut publication = preparation.account.publication();
+    let output_vfs = plan.materialize(
+        presentation.session,
+        &presentation.policy,
+        &preparation.account,
+        &mut publication,
+        reports,
+    )?;
+    publication.check_providers()?;
+    crate::native::Cancellation::check_current()?;
+    Ok(PipelineTrace {
+        objects,
+        normalized,
+        output_vfs,
+    })
 }

@@ -100,6 +100,13 @@ impl Peer {
     }
     fn work(&self, id: u64, request: Request, cancel: &AtomicBool) -> io::Result<(Kind, Vec<u8>)> {
         let reply = match request {
+            Request::Render { artifact } => {
+                self.wait("render", id, cancel)?;
+                if self.case == "exit-render" {
+                    std::process::exit(17);
+                }
+                super::artifact::render(&artifact, &self.operations, &self.case)?
+            }
             Request::Export {
                 operation,
                 maximum,
@@ -110,19 +117,30 @@ impl Peer {
                 if offers.len() > MAX_DEPENDENCIES {
                     return Err(invalid());
                 }
-                let role = self
+                let op = self
                     .operations
                     .iter()
                     .find(|op| op.id == operation)
-                    .ok_or_else(invalid)?
-                    .role;
-                let (length, mode, upstream) = match role {
+                    .ok_or_else(invalid)?;
+                if !op
+                    .signature
+                    .requires
+                    .contains(&retromount_protocol::native::RuntimeOp::BrokeredReads)
+                {
+                    return Err(invalid());
+                }
+                let (length, mode, upstream) = match op.role {
                     Role::Source => (maximum, mode, None),
                     Role::Decoder | Role::Encoder => {
                         let d = offers.first().ok_or_else(invalid)?;
                         (maximum.min(d.length), mode.min(d.mode), Some(0))
                     }
                     _ => return Err(invalid()),
+                };
+                let mode = if self.case == "sequential-export" && op.role == Role::Encoder {
+                    Mode::Sequential
+                } else {
+                    mode
                 };
                 let mut state = self.state.lock().unwrap();
                 if state.exports.len() >= 128
@@ -350,7 +368,13 @@ impl Peer {
                                 .unwrap_or((Kind::Failed, Vec::new()));
                             let mut s = peer.state.lock().unwrap();
                             s.active.remove(&id);
-                            let mut reply = Frame::new(kind, peer.generation, id, 0, body);
+                            let mut reply = if kind == Kind::Reply
+                                && body.len() > limits.control_bytes as usize
+                            {
+                                Frame::new(Kind::Failed, peer.generation, id, 0, vec![])
+                            } else {
+                                Frame::new(kind, peer.generation, id, 0, body)
+                            };
                             if kind == Kind::Bytes {
                                 match peer.case.as_str() {
                                     "wrong-generation" => reply.header.generation += 1,

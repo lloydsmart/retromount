@@ -263,6 +263,16 @@ thread_local! {
 }
 
 impl Cancellation {
+    pub(crate) fn check_current() -> io::Result<()> {
+        if TOKEN.with_borrow(|token| token.0.load(Ordering::Acquire)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "presentation cancelled",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }

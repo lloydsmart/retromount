@@ -28,6 +28,9 @@ pub struct Offer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Render {
+        artifact: Box<super::artifact::Render>,
+    },
     Export {
         operation: String,
         maximum: u64,
@@ -54,6 +57,12 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    Rendered {
+        #[serde(
+            deserialize_with = "super::artifact::bounded::<_, _, {super::artifact::MAX_MEMBERS}>"
+        )]
+        members: Vec<super::artifact::Member>,
+    },
     Exported {
         length: u64,
         mode: Mode,
