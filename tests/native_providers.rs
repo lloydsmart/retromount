@@ -11,7 +11,24 @@ use retromount_protocol::native::{Descriptor, Target};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+// Serialize serving sessions when tests inspect the process-wide native resource counts.
+static PROCESS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 const ID: &str = "fixture.retromount.inline-bytes";
+
+fn assert_clear(usage: retromount::native::Usage) {
+    assert_eq!(
+        (
+            usage.slots,
+            usage.bytes,
+            usage.management_slots,
+            usage.exports,
+            usage.leases
+        ),
+        (0, 0, 0, 0, 0),
+        "{usage:?}"
+    );
+}
 
 fn binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
@@ -332,6 +349,7 @@ fn permissions_symlink_escape_and_unreadable_roots() {
 
 #[test]
 fn two_roles_and_concurrent_selection_share_only_within_one_session() {
+    let _serial = PROCESS_TEST.lock().unwrap();
     let temp = TempDir::new().unwrap();
     let bundle = install(temp.path(), "one", ID, "");
     let other = install(temp.path(), "two", "fixture.other", "");
@@ -440,6 +458,7 @@ fn failed_probes_and_partial_handshakes_reap_direct_children() {
         let inv = discovery(temp.path()).scan().unwrap();
         let session = Session::new(&inv);
         let start = Instant::now();
+        assert_clear(session.accounting().total);
         let error = bind(&session, &inv, ID, 0).expect_err(case).to_string();
         assert!(start.elapsed() < Duration::from_secs(6), "{case}: {error}");
         if case.ends_with("hang") || case.ends_with("linger") {
@@ -454,12 +473,14 @@ fn failed_probes_and_partial_handshakes_reap_direct_children() {
             if case.starts_with("probe") { 1 } else { 2 },
             "{case}: {error}"
         );
+        assert_clear(session.accounting().total);
         reaped(&bundle);
     }
 }
 
 #[test]
 fn dead_serving_binding_stays_retired_and_shutdown_is_bounded() {
+    let _serial = PROCESS_TEST.lock().unwrap();
     for case in [
         "serve-die",
         "serve-ignore-close",

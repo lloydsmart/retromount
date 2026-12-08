@@ -98,6 +98,16 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --locked --workspace --all-features --verbose
 
+      - name: Mount and read synthetic native content through Linux FUSE
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        env:
+          RUSTC_WRAPPER: sccache
+        run: >-
+          cargo test --locked --test native_providers
+          brokered::persistent_gate::live_fuse_persistent_readers
+          -- --ignored --exact --nocapture
+
       - name: Check dependency boundaries and staged installation
         if: runner.os == 'Linux'
         run: |

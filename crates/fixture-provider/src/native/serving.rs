@@ -83,6 +83,16 @@ impl Peer {
         }
         Ok(())
     }
+    // The gate controller releases roots before, and source replies after,
+    // nested dispatch. No provider registry lock is held at either barrier.
+    fn barrier(&self, event: &str, value: u64, release: &str) -> io::Result<()> {
+        self.mark(event, value)?;
+        let path = self.bundle.join(release);
+        while !path.exists() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
     fn send(&self, kind: Kind, id: u64, child: u32, body: Vec<u8>) -> io::Result<()> {
         self.output
             .try_send(Frame::new(kind, self.generation, id, child, body))
@@ -207,6 +217,9 @@ impl Peer {
                     upstream = None; // This fixture can generate the same bytes locally.
                 }
                 let mut data = if let Some(mut dependency) = upstream {
+                    if self.case == "gate-chain" {
+                        self.barrier("decoder-ready", id, "callbacks")?;
+                    }
                     if self.case == "foreign-callback" {
                         dependency = 247;
                     }
@@ -242,14 +255,23 @@ impl Peer {
                         _ => return Err(invalid()),
                     }
                 } else {
-                    let n = if self.case == "short" {
+                    let n = if matches!(self.case.as_str(), "short" | "short-state") {
                         count.min(7)
                     } else {
                         count
                     };
-                    (0..u64::from(n)).map(|j| (offset + j) as u8).collect()
+                    (offset..offset + u64::from(n))
+                        .map(|pos| match self.case.as_str() {
+                            // Include the high word so truncating the wire offset changes bytes.
+                            "offset-bytes" | "short-state" => (pos ^ (pos >> 32)) as u8,
+                            _ => pos as u8,
+                        })
+                        .collect()
                 };
-                if self.case == "stateful" {
+                if self.case == "gate-chain" && export.upstream.is_none() {
+                    self.barrier("reply-bytes", data.len() as u64, &format!("reply-{offset}"))?;
+                }
+                if self.case == "stateful" || (self.case == "short-state" && upstream.is_none()) {
                     for b in &mut data {
                         *b = b.wrapping_add(reads as u8);
                     }
