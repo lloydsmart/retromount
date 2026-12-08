@@ -2,6 +2,11 @@ use super::*;
 use retromount::core::{
     content_broker::{Access, ContentBroker, GrantId, GrantPolicy, Recipient},
     input_content::InputContent,
+    source::SourceObject,
+};
+use retromount::input::{
+    directory_source::DirectoryInputSource,
+    source::{InputSource, InputSourceKind},
 };
 use retromount::native::{Budget, Cancellation, ExportSpec, LANE_BYTES, MANAGEMENT_BYTES};
 use std::io;
@@ -789,49 +794,47 @@ fn inherited_pipes_do_not_extend_direct_child_shutdown() {
     wait_until(|| b.join("descendant-done").exists());
 }
 
+struct PublicationCollection {
+    path: PathBuf,
+    content: InputContent,
+}
+impl InputSource for PublicationCollection {
+    fn kind(&self) -> InputSourceKind {
+        InputSourceKind::Directory
+    }
+    fn enumerate(&self) -> io::Result<Vec<SourceObject>> {
+        let mut objects = DirectoryInputSource::new(&self.path).enumerate()?;
+        objects
+            .iter_mut()
+            .find(|o| o.name == "remote.dat")
+            .unwrap()
+            .content = self.content.clone();
+        Ok(objects)
+    }
+}
+
 #[test]
 fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
-    use retromount::core::{source::SourceObject, vfs_reader::open_vfs_file};
+    use retromount::core::content::{DiscMedia, LogicalDisc};
+    use retromount::core::vfs_reader::open_vfs_file;
     use retromount::engine::{
         components::pipeline_components,
         pipeline::{run_pipeline_with_plan_builder, PipelineOptions},
-    };
-    use retromount::input::{
-        directory_source::DirectoryInputSource,
-        source::{InputSource, InputSourceKind},
     };
     use retromount::output::presentation_compile::compile_presentation_spec;
     use retromount::output::{
         capabilities::{CapabilityRequirements, ContentType, Format},
         plan::{
-            ArtifactId, ArtifactReference, ArtifactRequest, GeneratedArtifact, PlanEntry, PlanFile,
-            PlannedArtifactKind, PlaylistArtifact,
+            ArtifactId, ArtifactReference, ArtifactRequest, ContentArtifact, GeneratedArtifact,
+            PlanEntry, PlanFile, PlannedArtifactKind, PlaylistArtifact,
         },
     };
-    struct Collection {
-        path: PathBuf,
-        content: InputContent,
-    }
-    impl InputSource for Collection {
-        fn kind(&self) -> InputSourceKind {
-            InputSourceKind::Directory
-        }
-        fn enumerate(&self) -> io::Result<Vec<SourceObject>> {
-            let mut objects = DirectoryInputSource::new(&self.path).enumerate()?;
-            objects
-                .iter_mut()
-                .find(|o| o.name == "remote.dat")
-                .unwrap()
-                .content = self.content.clone();
-            Ok(objects)
-        }
-    }
     let _serial = PROCESS_TEST.lock().unwrap();
-    for failure in ["prepare", "published", "none"] {
+    for failure in ["excluded", "prepare", "published", "none"] {
         let temp = TempDir::new().unwrap();
         let bundles = temp.path().join("providers");
         let src = install(&bundles, "source", ID, "serve-die");
-        let decoder = install(&bundles, "decoder", "fixture.decoder", "serve-log");
+        let decoder = install(&bundles, "decoder", "fixture.decoder", "serve-die");
         let unused = install(&bundles, "unused", "fixture.unused", "serve-log");
         let inv = discovery(&bundles).scan().unwrap();
         let s = Session::new(&inv);
@@ -856,7 +859,7 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
         fs::create_dir(&path).unwrap();
         fs::write(path.join("remote.dat"), []).unwrap();
         fs::write(path.join("local.dat"), b"independent").unwrap();
-        let source = Collection { path, content };
+        let source = PublicationCollection { path, content };
         let c = pipeline_components("flat").unwrap();
         let result = run_pipeline_with_plan_builder(
             &source,
@@ -865,21 +868,47 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
             &c.policy,
             &PipelineOptions::default(),
             |items, policy| {
-                if failure == "prepare" {
-                    fs::write(src.join("exit-now"), []).unwrap();
-                    wait_until(|| bind(&s, &inv, ID, 0).is_err());
+                if matches!(failure, "prepare" | "excluded") {
+                    let (bundle, id) = if failure == "excluded" {
+                        (&decoder, "fixture.decoder")
+                    } else {
+                        (&src, ID)
+                    };
+                    fs::write(bundle.join("exit-now"), []).unwrap();
+                    wait_until(|| bind(&s, &inv, id, 0).is_err());
                 }
                 let mut plan = compile_presentation_spec(&c.presentation, items, policy);
+                if failure == "excluded" {
+                    plan.entries
+                        .retain(|e| matches!(e, PlanEntry::File(f) if f.name == "local.dat"));
+                    return plan;
+                }
                 let remote = plan
                     .entries
-                    .iter()
+                    .iter_mut()
                     .find_map(|entry| match entry {
-                        PlanEntry::File(f) if f.name == "remote.dat" => {
-                            Some(ArtifactReference::new(f.artifact.id.clone()))
-                        }
+                        PlanEntry::File(f) if f.name == "remote.dat" => Some(f),
                         _ => None,
                     })
                     .unwrap();
+                if failure == "prepare" {
+                    // Only the adopted live member carries this dependency.
+                    let PlannedArtifactKind::SourceBacked(source) = &remote.artifact.kind else {
+                        unreachable!()
+                    };
+                    let input = source.inputs[0].original.as_ref().unwrap();
+                    remote.artifact.kind = PlannedArtifactKind::ContentBacked(
+                        ContentArtifact::LogicalDisc(LogicalDisc {
+                            media: DiscMedia::Dvd,
+                            sector_size: 2048,
+                            sector_count: 1,
+                            content: input.handle.clone(),
+                        }),
+                    );
+                    remote.artifact.requirements =
+                        CapabilityRequirements::new(ContentType::Disc).with_format(Format::Iso);
+                }
+                let remote = ArtifactReference::new(remote.artifact.id.clone());
                 plan.entries.push(PlanEntry::File(PlanFile::new(
                     "saved.m3u",
                     ArtifactRequest::new(
@@ -894,9 +923,31 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
             },
         );
         drop(source);
-        if failure == "prepare" {
-            assert!(result.is_err());
+        if failure == "excluded" {
+            let trace = result.unwrap();
+            assert_eq!(trace.output_vfs.files().count(), 1);
+            let local = trace.output_vfs.find_file("local.dat").unwrap();
+            assert_eq!(s.accounting().total.exports, 0);
             drop(s);
+            reaped(&src);
+            reaped(&decoder);
+            reaped(&unused);
+            let mut bytes = [0; 11];
+            assert_eq!(
+                open_vfs_file(local)
+                    .unwrap()
+                    .read_at(0, &mut bytes)
+                    .unwrap(),
+                bytes.len()
+            );
+            assert_eq!(&bytes, b"independent");
+            continue;
+        }
+        if failure == "prepare" {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotConnected);
+            assert_eq!(s.accounting().total.exports, 0);
+            drop(s);
+            reaped(&unused);
             reaped(&src);
             reaped(&decoder);
             continue;
@@ -949,6 +1000,137 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
         }
         reaped(&src);
         reaped(&decoder);
+    }
+}
+
+#[test]
+fn inline_publication_checks_its_input_after_materialization_then_releases_it() {
+    use retromount::core::vfs_reader::open_vfs_file;
+    use retromount::engine::{
+        components::pipeline_components,
+        pipeline::{run_pipeline_with_plan_builder, PipelineOptions},
+    };
+    use retromount::output::{
+        capabilities::{CapabilityRequirements, ContentType, Format},
+        plan::{PlanEntry, PlannedArtifactKind},
+        plugin_client::EncoderPluginClient,
+        plugin_registry::PluginRegistry,
+        presentation_compile::compile_presentation_spec,
+    };
+    use retromount_protocol::{
+        MaterializationRequest, MaterializationResponse, PluginManifest, ProtocolContentType,
+        ProtocolEncoderCapability, ProtocolError, ProtocolFormat, ProtocolInlineFile,
+        ENCODER_PLUGIN_PROTOCOL_V1,
+    };
+    use std::sync::Arc;
+
+    struct InlineEncoder {
+        selected: Mutex<Option<InputContent>>,
+        exit_signal: Option<PathBuf>,
+    }
+    impl EncoderPluginClient for InlineEncoder {
+        fn manifest(&self) -> Result<PluginManifest, ProtocolError> {
+            Ok(PluginManifest {
+                plugin_id: "fixture.inline".into(),
+                plugin_version: "1.0.0".into(),
+                protocol_version: ENCODER_PLUGIN_PROTOCOL_V1,
+                display_name: None,
+                description: None,
+                capabilities: vec![ProtocolEncoderCapability::new(
+                    "bytes.bin",
+                    ProtocolContentType::Bytes,
+                )
+                .supports_format(ProtocolFormat::Bin)
+                .with_priority(1000)],
+            })
+        }
+        fn materialize(
+            &self,
+            _: &MaterializationRequest,
+        ) -> Result<MaterializationResponse, ProtocolError> {
+            let input = self.selected.lock().unwrap().take().unwrap();
+            let mut reader = input.open().unwrap();
+            let mut bytes = vec![0; 3];
+            assert_eq!(reader.read_at(17, &mut bytes).unwrap(), 3);
+            if let Some(signal) = &self.exit_signal {
+                fs::write(signal, []).unwrap();
+                wait_until(|| reader.check_stable().is_err());
+            }
+            Ok(MaterializationResponse::Inline(ProtocolInlineFile {
+                bytes,
+            }))
+        }
+    }
+
+    let _serial = PROCESS_TEST.lock().unwrap();
+    for exit_during_materialization in [true, false] {
+        let temp = TempDir::new().unwrap();
+        let bundle = install(temp.path(), "source", ID, "serve-die");
+        let inv = discovery(temp.path()).scan().unwrap();
+        let s = Session::new(&inv);
+        let broker = ContentBroker::default();
+        let r = broker.recipient().unwrap();
+        let path = temp.path().join("media");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("remote.dat"), []).unwrap();
+        let source = PublicationCollection {
+            path,
+            content: operation(&s, &inv, ID, "source")
+                .export(&r, spec(&[]))
+                .unwrap(),
+        };
+        let encoder = Arc::new(InlineEncoder {
+            selected: Mutex::default(),
+            exit_signal: exit_during_materialization.then(|| bundle.join("exit-now")),
+        });
+        let mut plugins = PluginRegistry::new();
+        plugins.register(encoder.clone()).unwrap();
+        let options = PipelineOptions {
+            plugin_registry: Some(&plugins),
+            ..Default::default()
+        };
+        let c = pipeline_components("flat").unwrap();
+        let result = run_pipeline_with_plan_builder(
+            &source,
+            c.identifier.as_ref(),
+            c.decoder.as_ref(),
+            &c.policy,
+            &options,
+            |items, policy| {
+                let mut plan = compile_presentation_spec(&c.presentation, items, policy);
+                let [PlanEntry::File(file)] = plan.entries.as_mut_slice() else {
+                    panic!("expected one file")
+                };
+                let PlannedArtifactKind::SourceBacked(source) = &file.artifact.kind else {
+                    panic!("expected source input")
+                };
+                // Supply this in-process test encoder with the same authorized
+                // bytes as its selected request, independently of wire locators.
+                *encoder.selected.lock().unwrap() = source.inputs[0].original.clone();
+                file.artifact.requirements =
+                    CapabilityRequirements::new(ContentType::Bytes).with_format(Format::Bin);
+                plan
+            },
+        );
+        drop(source);
+        assert_eq!(events(&bundle, "source-read"), 1);
+        assert_eq!(s.accounting().total.exports, 0);
+        if exit_during_materialization {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotConnected);
+        } else {
+            let trace = result.unwrap();
+            fs::write(bundle.join("exit-now"), []).unwrap();
+            wait_until(|| bind(&s, &inv, ID, 0).is_err());
+            let file = trace.output_vfs.find_file("remote.dat").unwrap();
+            let mut bytes = [0; 3];
+            assert_eq!(
+                open_vfs_file(file).unwrap().read_at(0, &mut bytes).unwrap(),
+                3
+            );
+            assert_eq!(bytes, [17, 18, 19]);
+        }
+        drop(s);
+        reaped(&bundle);
     }
 }
 

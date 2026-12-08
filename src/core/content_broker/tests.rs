@@ -594,8 +594,10 @@ fn published_transform_owns_its_bounded_input_after_origin_retires() {
             .unwrap();
         assert!(handle.open().is_err());
     }
-    let first = preparation.adopt(&transformed, 2).unwrap();
-    let second = preparation.adopt(&transformed, 1).unwrap();
+    let mut publication = preparation.publication();
+    let first = publication.adopt(&transformed, 2).unwrap();
+    let second = publication.adopt(&transformed, 1).unwrap();
+    publication.check_providers().unwrap();
     drop(preparation);
     assert!(transformed.open().is_err());
     drop(first);
@@ -629,9 +631,9 @@ fn adoption_and_transform_require_live_scoped_authority() {
         .unwrap()
         .handle;
     let impostor = ReaderHandle::new(handle.id(), || unreachable!());
-    assert!(prep.adopt(&impostor, 3).is_err());
-    assert!(other.adopt(&handle, 3).is_err());
-    assert!(prep.adopt(&handle, 4).is_err());
+    assert!(prep.publication().adopt(&impostor, 3).is_err());
+    assert!(other.publication().adopt(&handle, 3).is_err());
+    assert!(prep.publication().adopt(&handle, 4).is_err());
     // Root factories accept local sources only. Derived nodes have one
     // immutable, already-existing parent and there is no edge mutation API.
     assert!(prep.register(handle.clone(), 3, FULL.access).is_err());
@@ -660,8 +662,8 @@ fn adoption_and_transform_require_live_scoped_authority() {
         )
         .unwrap();
     let input = broker.input_content(prep.recipient.id(), alias).unwrap();
-    assert!(prep.adopt(&input.handle, 3).is_err());
+    assert!(prep.publication().adopt(&input.handle, 3).is_err());
     prep.recipient.revoke(id).unwrap();
     assert!(handle.transform("stale".into(), 3, Ok).is_err());
-    assert!(prep.adopt(&handle, 3).is_err());
+    assert!(prep.publication().adopt(&handle, 3).is_err());
 }

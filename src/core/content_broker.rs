@@ -246,6 +246,7 @@ impl Dependency {
     }
 }
 
+#[derive(Clone)]
 struct Grant {
     content: Arc<Content>,
     policy: GrantPolicy,
@@ -685,18 +686,54 @@ impl OwnedAccount {
         self.broker.input_content(self.recipient.id, grant)
     }
 
-    fn authorized(&self, handle: &ReaderHandle) -> io::Result<(GrantId, GrantInfo)> {
-        let binding = handle.grant().ok_or_else(denied)?;
-        if binding.caller.id != self.recipient.id {
-            return Err(denied());
+    pub(crate) fn publication(&self) -> Publication<'_> {
+        Publication {
+            account: self,
+            required: Vec::new(),
         }
-        Ok((binding.grant, self.recipient.describe(binding.grant)?))
+    }
+}
+
+/// Selected source inputs (including inline materializations) and adopted
+/// readers share one final transitive provider check on the private tree.
+pub(crate) struct Publication<'a> {
+    account: &'a OwnedAccount,
+    required: Vec<Arc<RemoteExport>>,
+}
+
+impl Publication<'_> {
+    pub(crate) fn check_providers(self) -> io::Result<()> {
+        for export in self.required {
+            export.check()?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn check_input(&self, input: &InputContent, length: Option<u64>) -> io::Result<()> {
-        let (_, info) = self.authorized(&input.handle)?;
-        info.policy.check_open(input.mode())?;
-        if info.length != input.size || length.is_some_and(|size| size > info.length) {
+    fn require_grant(&mut self, handle: &ReaderHandle) -> io::Result<(GrantId, Grant)> {
+        let binding = handle.grant().ok_or_else(denied)?;
+        let recipient = &self.account.recipient;
+        if binding.caller.id != recipient.id {
+            return Err(denied());
+        }
+        let grant = recipient.with_account(|a| a.grant(binding.grant).cloned())?;
+        if let Some(export) = grant.content.backing.factory.remote().0 {
+            if !self.required.iter().any(|r| Arc::ptr_eq(r, export)) {
+                self.required.push(export.clone());
+            }
+        }
+        Ok((binding.grant, grant))
+    }
+
+    pub(crate) fn check_input(
+        &mut self,
+        input: &InputContent,
+        length: Option<u64>,
+    ) -> io::Result<()> {
+        let (_, grant) = self.require_grant(&input.handle)?;
+        grant.policy.check_open(input.mode())?;
+        if grant.content.length != input.size
+            || length.is_some_and(|size| size > grant.content.length)
+        {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "input exceeds or disagrees with its admitted extent",
@@ -705,27 +742,22 @@ impl OwnedAccount {
         Ok(())
     }
 
-    pub(crate) fn adopt(&self, handle: &ReaderHandle, length: u64) -> io::Result<ReaderHandle> {
-        let (grant, info) = self.authorized(handle)?;
-        info.policy.check_open(info.policy.access)?;
-        let content = self
-            .recipient
-            .with_account(|a| Ok(a.grant(grant)?.content.clone()))?;
-        if let Some(export) = content.backing.factory.remote().0 {
-            export.check()?;
-        }
-        let grant = if info.length == length {
-            grant
+    pub(crate) fn adopt(&mut self, handle: &ReaderHandle, length: u64) -> io::Result<ReaderHandle> {
+        let (id, grant) = self.require_grant(handle)?;
+        grant.policy.check_open(grant.policy.access)?;
+        let recipient = &self.account.recipient;
+        let grant_id = if grant.content.length == length {
+            id
         } else {
-            self.recipient.slice(grant, 0, length, info.policy)?
+            recipient.slice(id, 0, length, grant.policy)?
         };
-        let owner = Arc::new(Self::new(self.broker.clone())?);
+        let owner = Arc::new(OwnedAccount::new(self.account.broker.clone())?);
         let policy = GrantPolicy {
             derive: false,
             delegate: false,
-            ..info.policy
+            ..grant.policy
         };
-        let grant = self.recipient.delegate(grant, owner.recipient.id, policy)?;
+        let grant = recipient.delegate(grant_id, owner.recipient.id, policy)?;
         Ok(ReaderHandle::from_grant(
             handle.id(),
             GrantBinding {

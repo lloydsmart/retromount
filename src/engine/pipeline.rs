@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::io;
 
 use crate::core::content::{ContentMeta, DecodedContent, NormalizedContent};
+use crate::core::content_broker::Publication;
 use crate::core::normalizer::{normalize_decoded_content, NormalizationOptions};
 use crate::core::source::SourceObject;
 use crate::core::source_resolver::namespace::Preparation;
@@ -135,10 +136,11 @@ where
     let normalized = normalize_decoded_content(all_decoded_content, &options.normalization);
     let normalized_presentable_content = suppress_consumed_content(&normalized);
     let presentation_plan = build_plan(&normalized_presentable_content, policy);
-    check_source_inputs(&presentation_plan.entries, &preparation)?;
+    let mut publication = preparation.account.publication();
+    check_source_inputs(&presentation_plan.entries, &mut publication)?;
     let mut output_vfs = materialize_presentation_plan(&presentation_plan, options)?;
-    adopt_files(&mut output_vfs, &preparation)?;
-    preparation.check_providers()?;
+    adopt_files(&mut output_vfs, &mut publication)?;
+    publication.check_providers()?;
 
     Ok(PipelineTrace {
         objects: traced_objects,
@@ -149,11 +151,11 @@ where
 
 /// Standalone v1 plans allow locators. Within preparation every source request
 /// must already have authority, including a request answered with inline bytes.
-fn check_source_inputs(entries: &[PlanEntry], preparation: &Preparation) -> io::Result<()> {
+fn check_source_inputs(entries: &[PlanEntry], publication: &mut Publication<'_>) -> io::Result<()> {
     for entry in entries {
         let artifact = match entry {
             PlanEntry::Directory(dir) => {
-                check_source_inputs(&dir.entries, preparation)?;
+                check_source_inputs(&dir.entries, publication)?;
                 continue;
             }
             PlanEntry::File(file) => &file.artifact,
@@ -167,7 +169,7 @@ fn check_source_inputs(entries: &[PlanEntry], preparation: &Preparation) -> io::
                         "source request has no admitted content binding",
                     )
                 })?;
-                preparation.account.check_input(original, input.size)?;
+                publication.check_input(original, input.size)?;
             }
         }
     }
@@ -177,15 +179,13 @@ fn check_source_inputs(entries: &[PlanEntry], preparation: &Preparation) -> io::
 /// The candidate tree is private until every member has passed B4 and every
 /// live backing has acquired its independent published grant. An error drops
 /// even grants acquired earlier in this walk.
-fn adopt_files(directory: &mut VfsDirectory, preparation: &Preparation) -> io::Result<()> {
+fn adopt_files(directory: &mut VfsDirectory, publication: &mut Publication<'_>) -> io::Result<()> {
     for node in &mut directory.children {
         match node {
-            VfsNode::Directory(child) => adopt_files(child, preparation)?,
+            VfsNode::Directory(child) => adopt_files(child, publication)?,
             VfsNode::File(file) => match &mut file.backing {
                 FileBacking::Inline(_) => (),
-                FileBacking::Reader(handle) => {
-                    *handle = preparation.account.adopt(handle, file.size)?
-                }
+                FileBacking::Reader(handle) => *handle = publication.adopt(handle, file.size)?,
                 FileBacking::Source(_) => {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
