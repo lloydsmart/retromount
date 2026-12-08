@@ -72,6 +72,7 @@ built fixture executable.
 | Requirement | Executable evidence | Observation |
 | --- | --- | --- |
 | Bounded schema, typed templates and portability | `schema_rejects_unportable_fields_versions_and_templates` | Unknown instructions, provider/search fields, invalid template syntax, unsafe components, bad scope and unsupported versions failed. |
+| Formatting before name allocation (PR #248) | `formatted_names_share_by_expansion_and_references_follow_allocations`, `long_expansions_can_be_shortened_within_the_intermediate_byte_limit`, `unsafe_formatted_proposals_and_invalid_allocated_primaries_fail` | Titles and display names containing slashes or colons produced safe file and directory names. Two shared-directory keys both formatted to `A_B`. Numbering allocated `A_B-2` for the second key and primary references followed it. A formatter shortened a 4 KiB expansion. Larger expansions, unsafe formatted components, unresolved collisions and overlong suffixed primaries failed. |
 | Generic shapes, occurrence identity and ordering | `ordered_scoped_primaries_follow_allocated_ancestors_and_unique_occurrences`, `equal_disc_numbers_preserve_normalized_part_order` | Two identically named games produced ten distinct occurrence IDs. Disc 2 preceded disc 10 and the two disc-2 inputs retained their original order. Independent rules accumulated file and set outputs. |
 | Predicates, repetition and optional inputs | `required_optional_malformed_and_out_of_domain_are_distinct`, `auxiliary_iteration_and_all_parts_guards_preserve_absence_and_malformed_inputs` | An all-disc predicate excluded a mixed game. Repeating over SBI selected only the part with a companion. Missing required views and present inconsistent grants failed. Absent optional views and out-of-domain items emitted nothing. |
 | Exclusive rules, naming and directory creation | `alternatives_and_namespace_conflicts_fail_before_resolution`, `explicit_empty_directories_and_missing_implementation_run_without_a_provider` | Zero-match policies, a single winner and a two-name ambiguity were exercised. Unresolved file/file, file/directory and file/set collisions failed. Root and per-item directories appeared when explicitly requested. Suppressed directories stayed absent. A valid definition without an operation failed resolution. |
@@ -99,8 +100,14 @@ built fixture executable.
 
 ## Validation
 
-The amended locked Linux workspace passed **389 tests**. The native subprocess
-suite passed **46**. Its one ignored test passed in two live mount rounds
+At PR #248 HEAD `d227e905` with the local naming correction, all **10**
+focused presentation tests and **392** locked Linux workspace tests passed.
+The workspace run skipped the separately invoked live FUSE gate. Formatting,
+strict workspace Clippy, Markdown lint and `git diff --check` passed.
+
+Before the PR #248 naming correction, the locked Linux workspace passed
+**389 tests**. The native subprocess suite passed **46**. Its one ignored
+test passed in two live mount rounds
 on the host. The focused runs passed seven planning, four catalogue, eight typed
 resolution, ten atomic preparation and one literal serving interoperability
 test. The four new offset-read regressions also passed three consecutive

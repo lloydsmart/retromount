@@ -228,24 +228,22 @@ impl Template {
         }
         Ok(())
     }
-    pub fn render(
+    pub fn expand(
         &self,
         mut value: impl FnMut(&Token) -> io::Result<String>,
     ) -> io::Result<String> {
+        // Canonical fields may need shortening by the formatting policy.
+        const MAX_EXPANDED_BYTES: usize = 4096;
         let mut out = String::new();
         for token in &self.0 {
-            match token {
-                Token::Literal(s) => out.push_str(s),
-                other => out.push_str(&value(other)?),
+            let segment = match token {
+                Token::Literal(s) => s,
+                other => &value(other)?,
+            };
+            if segment.len() > MAX_EXPANDED_BYTES - out.len() {
+                return Err(io::Error::other("template expansion exceeds 4 KiB"));
             }
-            if out.len() > 255 {
-                return Err(io::Error::other("expanded component exceeds 255 bytes"));
-            }
-        }
-        if !component(&out) {
-            return Err(io::Error::other(format!(
-                "invalid expanded component {out:?}"
-            )));
+            out.push_str(segment);
         }
         Ok(out)
     }

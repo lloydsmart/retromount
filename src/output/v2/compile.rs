@@ -120,7 +120,7 @@ impl Compiler<'_> {
                     self.expand(rules, s, &mut children)?;
                     if !children.is_empty() || *create == Create::Always {
                         into.push(Draft::Dir(
-                            name.render(|f| s.field(f, self.policy))?,
+                            name.expand(|f| s.field(f, self.policy))?,
                             *mode,
                             children,
                         ));
@@ -172,7 +172,7 @@ impl Compiler<'_> {
                     }
                     let stem = self
                         .policy
-                        .format_name(&stem.render(|f| s.field(f, self.policy))?);
+                        .format_name(&stem.expand(|f| s.field(f, self.policy))?);
                     if !component(&stem) {
                         return Err(io::Error::other(format!("invalid stem {stem:?}")));
                     }
@@ -182,7 +182,7 @@ impl Compiler<'_> {
                         .as_ref()
                         .map(|template| {
                             template
-                                .render(|f| s.field(f, self.policy))
+                                .expand(|f| s.field(f, self.policy))
                                 .map(|v| self.policy.format_name(&v))
                         })
                         .transpose()?;
@@ -234,6 +234,11 @@ enum Node {
 }
 impl Directory {
     fn reserve(&mut self, proposed: &str, policy: &PolicySet) -> io::Result<String> {
+        if !component(proposed) {
+            return Err(io::Error::other(format!(
+                "invalid proposed name {proposed:?}"
+            )));
+        }
         let name = policy.resolve_name_conflict(proposed, &self.names);
         if !component(&name) || self.names.contains(&name) {
             return Err(io::Error::other(format!(

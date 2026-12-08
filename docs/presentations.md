@@ -275,10 +275,14 @@ predicate nesting.
 
 Templates combine literal text with `{title}`, `{platform}`, `{disc_number}`
 or `{display_name}`. Each field must be available in the selected context.
-Templates allow at most 32 tokens and produce a single component of up to
-255 UTF-8 bytes. The host applies naming, formatting and conflict policy
-before rendering. Unresolved sibling collisions fail across file, ordinary
-directory and reserved set names.
+Templates allow at most 32 tokens. After expanding the semantic fields
+(up to 4 KiB of UTF-8 per template), the host applies the formatting policy.
+It checks that the formatted name is a safe single component, then checks
+the allocated name, including any suffix or conflict adjustment, against
+the same 255-byte component limit. Shared directories use the expanded
+name as their grouping key. Distinct keys that format to the same name go
+through conflict resolution. Unresolved sibling collisions fail across file,
+ordinary directory and reserved set names.
 
 Occurrence IDs follow declaration and iteration order, starting at zero.
 The plan indexes each full allocated primary path. It computes the common

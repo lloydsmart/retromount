@@ -386,3 +386,136 @@ fn equal_disc_numbers_preserve_normalized_part_order() {
         .collect();
     assert_eq!(paths, ["1.bin", "2.bin", "0.bin"]);
 }
+
+struct Sanitize;
+impl retromount::policy::FormattingPolicy for Sanitize {
+    fn format_name(&self, raw: &str) -> String {
+        raw.replace(['/', ':'], "_").chars().take(80).collect()
+    }
+}
+
+fn titled_game(input: &InputContent, title: &str) -> NormalizedContent {
+    let NormalizedContent::Game(mut game) = game(input) else {
+        unreachable!()
+    };
+    game.title = title.into();
+    game.source = SourceRef::new("file:/media/Disc:One");
+    NormalizedContent::Game(game)
+}
+
+#[test]
+fn formatted_names_share_by_expansion_and_references_follow_allocations() {
+    use retromount::policy::default::DefaultConflictPolicy;
+    let (_broker, input) = input();
+    let items = [titled_game(&input, "A/B"), titled_game(&input, "A:B")];
+    let mut set = emit("atomic_set", "{title}");
+    set["set_directory"] = json!("Set-{display_name}");
+    let mut index = refs();
+    index["input"]["scope"] = json!("collection");
+    let rules = json!([
+        index,
+        each(
+            "items",
+            json!([
+                dir("{title}", "shared", json!([emit("file", "{display_name}")])),
+                dir("{title}", "shared", json!([set]))
+            ])
+        )
+    ]);
+    let policy = |conflict: Box<dyn ConflictPolicy>| {
+        PolicySet::new(Box::new(DefaultNamingPolicy), Box::new(Sanitize), conflict)
+    };
+    let plan = compile(rules.clone(), &items, &policy(Box::new(Number))).unwrap();
+    let paths = [
+        "A_B/Disc_One.bin",
+        "A_B/Set-Disc_One/A_B.m3u",
+        "A_B-2/Disc_One.bin",
+        "A_B-2/Set-Disc_One/A_B.m3u",
+    ];
+    assert_eq!(plan.occurrences()[0].references(), paths);
+    assert_eq!(
+        plan.occurrences()[1..]
+            .iter()
+            .map(|o| o.primary_path())
+            .collect::<Vec<_>>(),
+        paths
+    );
+    assert!(
+        compile(rules, &items, &policy(Box::new(DefaultConflictPolicy)))
+            .unwrap_err()
+            .to_string()
+            .contains("conflicting")
+    );
+}
+
+#[test]
+fn long_expansions_can_be_shortened_within_the_intermediate_byte_limit() {
+    let (_broker, input) = input();
+    let policy = PolicySet::new(
+        Box::new(DefaultNamingPolicy),
+        Box::new(Sanitize),
+        Box::new(Number),
+    );
+    let rules = json!([each("items", json!([emit("file", "{title}{title}")]))]);
+    let run = |length| {
+        compile(
+            rules.clone(),
+            &[titled_game(&input, &"é".repeat(length))],
+            &policy,
+        )
+    };
+    assert_eq!(
+        run(1024).unwrap().occurrences()[0].primary_path(),
+        format!("{}.bin", "é".repeat(80))
+    );
+    assert!(run(1025)
+        .unwrap_err()
+        .to_string()
+        .contains("expansion exceeds"));
+}
+
+#[test]
+fn unsafe_formatted_proposals_and_invalid_allocated_primaries_fail() {
+    // A conflict policy cannot repair an invalid formatted component.
+    struct Rename;
+    impl ConflictPolicy for Rename {
+        fn resolve_name_conflict(&self, _: &str, _: &[String]) -> String {
+            "safe".into()
+        }
+    }
+    let (_broker, input) = input();
+    let policy = PolicySet::new(
+        Box::new(DefaultNamingPolicy),
+        Box::new(DefaultFormattingPolicy),
+        Box::new(Rename),
+    );
+    let mut set = emit("atomic_set", "primary");
+    set["set_directory"] = json!("{title}");
+    for rule in [
+        emit("file", "{title}"),
+        dir("{title}", "shared", json!([emit("file", "child")])),
+        set,
+    ] {
+        assert!(compile(
+            json!([each("items", json!([rule]))]),
+            &[titled_game(&input, "../escape")],
+            &policy
+        )
+        .is_err());
+    }
+    for shape in ["file", "atomic_set"] {
+        let rule = emit(shape, "{title}");
+        let run = |length, rules| {
+            compile(
+                json!([each("items", rules)]),
+                &[titled_game(&input, &"x".repeat(length))],
+                &numbering(),
+            )
+        };
+        assert!(run(251, json!([rule])).is_ok());
+        // Appending the suffix to a valid stem exceeds 255 bytes.
+        assert!(run(252, json!([rule])).is_err());
+        // The conflict suffix overflows the file name or the set's derived primary.
+        assert!(run(251, json!([rule, rule])).is_err());
+    }
+}
