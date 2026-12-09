@@ -224,3 +224,34 @@ fn complete_input_files_require_one_byte_or_logical_view() {
         assert_eq!(!isolated(&[tmp.path()]).scan().unwrap().has_errors(), valid);
     }
 }
+
+#[test]
+fn complete_extent_definitions_require_unambiguous_role_sources() {
+    let tmp = tempdir().unwrap();
+    let base: Value =
+        serde_json::from_str(include_str!("../catalog/representations/cue-bin.json")).unwrap();
+    for (pointer, value) in [
+        ("/member_roles/sbi/complete_extent", json!("track")),
+        ("/member_roles/sbi/complete_extent", Value::Null),
+        ("/member_roles/sbi/suffix", Value::Null),
+        ("/member_roles/track/suffix", json!("../bin")),
+        ("/member_roles/track/partitions_input", json!(true)),
+        ("/member_roles/sbi/max_track_time_sectors", json!(99)),
+        ("/inputs", json!([{"kind":"bytes"}])),
+        ("/shapes", json!(["atomic_set", "file"])),
+    ] {
+        let mut def = base.clone();
+        match def.pointer_mut(pointer) {
+            Some(field) => *field = value,
+            None => {
+                let (parent, field) = pointer.rsplit_once('/').unwrap();
+                def.pointer_mut(parent).unwrap()[field] = value;
+            }
+        }
+        put(tmp.path(), "representations/disc.json", def);
+        assert!(
+            isolated(&[tmp.path()]).scan().unwrap().has_errors(),
+            "{pointer}"
+        );
+    }
+}

@@ -62,7 +62,7 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
         thread::sleep(Duration::from_millis(1));
     }
 }
-fn events(bundle: &Path, event: &str) -> usize {
+pub(super) fn events(bundle: &Path, event: &str) -> usize {
     fs::read_to_string(bundle.join("events"))
         .unwrap_or_default()
         .lines()
@@ -1029,15 +1029,6 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
                     unreachable!()
                 };
                 let id = file.artifact.id.clone();
-                if failure == "prepare" {
-                    // Only the adopted live member carries this dependency.
-                    let PlannedArtifactKind::SourceBacked(source) = &file.artifact.kind else {
-                        unreachable!()
-                    };
-                    let input = source.inputs[0].original.as_ref().unwrap();
-                    *remote =
-                        crate::publication_track::live_track(id.clone(), input.handle.clone());
-                }
                 let remote = ArtifactReference::new(id);
                 plan.entries.push(PlanEntry::File(PlanFile::new(
                     "saved.m3u",
@@ -1476,3 +1467,78 @@ mod persistent_gate;
 
 #[path = "atomic.rs"]
 mod atomic;
+
+#[test]
+fn published_track_keeps_its_remote_source_after_cue_encoder_exit() {
+    use retromount::core::vfs_reader::open_vfs_file;
+    use retromount::engine::components::Composer;
+    use retromount::input::file_source::FileInputSource;
+
+    struct RemoteIso(FileInputSource, InputContent);
+    impl InputSource for RemoteIso {
+        fn kind(&self) -> InputSourceKind {
+            self.0.kind()
+        }
+        fn enumerate(&self) -> io::Result<Vec<SourceObject>> {
+            let mut objects = self.0.enumerate()?;
+            objects[0].content = self.1.clone();
+            Ok(objects)
+        }
+    }
+
+    let _serial = PROCESS_TEST.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("providers");
+    let upstream = install(&root, "source", ID, "serve-log");
+    let inv = discovery(&root).scan().unwrap();
+    let session = Session::new(&inv);
+    let input = operation(&session, &inv, ID, "source")
+        .export(
+            &ContentBroker::default().recipient().unwrap(),
+            ExportSpec {
+                maximum: 4096,
+                access: RW,
+                dependencies: vec![],
+            },
+        )
+        .unwrap();
+    let path = tmp.path().join("Game.iso");
+    fs::write(&path, b"locator decoy").unwrap();
+    let trace = Composer::default()
+        .prepare(
+            &RemoteIso(FileInputSource::new(&path), input),
+            "duckstation",
+            None,
+        )
+        .unwrap();
+    let primary = "PS1/Game/Game (Disc 1).cue";
+    assert_eq!(
+        trace.native_bindings[primary].operation.id,
+        "retromount.cue-bin/set"
+    );
+    let cue = trace.output_vfs.find_file(primary).unwrap().clone();
+    let bin = trace
+        .output_vfs
+        .find_file("PS1/Game/Game (Disc 1) (Track 01).bin")
+        .unwrap()
+        .clone();
+    drop(trace);
+    drop(session);
+    assert_eq!(retromount::native::host_usage().management_slots, 1);
+    let mut a = open_vfs_file(&bin).unwrap();
+    let mut b = open_vfs_file(&bin).unwrap();
+    drop(bin);
+    for (i, offset) in [2043, 1, 2043].into_iter().enumerate() {
+        let reader = if i == 1 { &mut b } else { &mut a };
+        let mut bytes = [0; 17];
+        assert_eq!(reader.read_at(offset, &mut bytes).unwrap(), 17);
+        assert_eq!(bytes, std::array::from_fn(|i| (offset as usize + i) as u8));
+    }
+    drop((a, b));
+    reaped(&upstream);
+    assert_clear(retromount::native::host_usage());
+    assert!(matches!(
+        cue.backing,
+        retromount::core::vfs::FileBacking::Inline(_)
+    ));
+}

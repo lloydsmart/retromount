@@ -125,6 +125,11 @@ jobs:
         timeout-minutes: 10
         run: python3 -B scripts/logical_iso_gate.py
 
+      - name: Check native CUE/BIN cutover and mixed-mode mounts
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: python3 -B scripts/cue_bin_gate.py
+
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'
         shell: bash

@@ -106,6 +106,23 @@ pub fn run(mode: &str) -> io::Result<()> {
             in_flight: 4,
         },
     };
+    if matches!(case, "small-track-window" | "missing-track-feature") {
+        use retromount_protocol::native::{artifact::MAX_TRACK_SET_CONTROL, RuntimeOp};
+        if case == "small-track-window" {
+            advertisement
+                .runtime_operations
+                .insert(RuntimeOp::TrackSetUtf8);
+        } else {
+            advertisement.limits.control_bytes = MAX_TRACK_SET_CONTROL as u32;
+        }
+    }
+    if case == "serve-oversized-track-text" {
+        advertisement
+            .runtime_operations
+            .insert(retromount_protocol::native::RuntimeOp::TrackSetUtf8);
+        advertisement.limits.control_bytes =
+            retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL as u32;
+    }
     if case == "no-sets" {
         advertisement
             .runtime_operations

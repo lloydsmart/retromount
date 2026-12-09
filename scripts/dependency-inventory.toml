@@ -3,7 +3,7 @@ protocol = """
 itoa memchr proc-macro2 quote semver serde serde_core serde_derive serde_json syn unicode-ident zmij
 """
 # Independently audited standalone provider packages.
-providers = ["retromount-basic-provider", "retromount-logical-iso-provider", "retromount-fixture-provider"]
+providers = ["retromount-basic-provider", "retromount-logical-iso-provider", "retromount-cue-bin-provider", "retromount-fixture-provider"]
 
 # Shared JSON wire dependencies for the standalone providers.
 provider = """

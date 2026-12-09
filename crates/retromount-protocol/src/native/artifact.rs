@@ -4,10 +4,21 @@ use super::{
     contracts::{Contract, RepresentationId, Shape, View},
     serving::Offer,
 };
+use super::{
+    read_frame,
+    serving::{invalid, Frame, Header, Kind, Reply, Request, HEADER},
+    write_frame, Advertisement, Control, Operation, RuntimeOp, PROTOCOL,
+};
 use serde::{Deserialize, Serialize};
+use std::io::{self, BufRead, Write};
 
 // This ceiling also bounds JSON parser scratch space within a D2 visit.
 pub const MAX_RENDER_CONTROL: usize = 32 * 1024;
+/// Negotiated only for a CD track set with a UTF-8 primary. Includes the
+/// member table, ordered references and JSON escaping in addition to text.
+pub const MAX_TRACK_SET_CONTROL: usize = 320 * 1024;
+/// 99 tracks with 255-byte BIN names, longest mode, PREGAP and 100 INDEX lines.
+pub const MAX_TRACK_SET_TEXT: usize = 99 * (270 + 22 + 20 + 100 * 22);
 pub const MAX_MEMBERS: usize = 201;
 pub const MAX_OFFERS: usize = 199; // 99 tracks, 99 subchannels, one SBI.
 pub const MAX_REFERENCES: usize = 256;
@@ -68,6 +79,8 @@ pub struct Render {
     pub operation: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inline_utf8: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub track_set_utf8: bool,
     pub reservation: Reservation,
     pub view: View,
     #[serde(deserialize_with = "bounded::<_, _, MAX_OFFERS>")]
@@ -78,7 +91,9 @@ pub struct Render {
 
 impl Render {
     pub fn control_ceiling(&self) -> usize {
-        if self.inline_utf8 {
+        if self.track_set_utf8 {
+            MAX_TRACK_SET_CONTROL
+        } else if self.inline_utf8 {
             super::MAX_CONTROL_BYTES
         } else {
             MAX_RENDER_CONTROL
@@ -100,7 +115,7 @@ pub struct Member {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Backing {
-    /// UTF-8 file contents in a negotiated ordered-primary render.
+    /// UTF-8 file contents in a negotiated file or track-set primary.
     InlineUtf8 {
         text: String,
     },
@@ -141,6 +156,92 @@ where
         }
     }
     deserializer.deserialize_seq(List::<T, N>(std::marker::PhantomData))
+}
+
+/// Serve stateless structured renders after a generation-bound handshake.
+pub fn serve_renders(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    advertisement: Advertisement,
+    render: impl Fn(Render, &[Operation]) -> io::Result<Reply>,
+) -> io::Result<()> {
+    let Control::Hello {
+        generation,
+        protocol: PROTOCOL,
+        limits,
+    } = read_frame(input)?
+    else {
+        return Err(invalid());
+    };
+    if generation == 0 {
+        return Err(invalid());
+    }
+    let limits = limits
+        .negotiate(advertisement.limits)
+        .map_err(io::Error::other)?;
+    let features = advertisement.runtime_operations.clone();
+    let operations = advertisement.provider.operations.clone();
+    write_frame(
+        output,
+        &Control::Ready {
+            generation,
+            protocol: PROTOCOL,
+            limits,
+            advertisement,
+        },
+    )?;
+    let mut previous = 0;
+    let mut header = [0; HEADER];
+    while !input.fill_buf()?.is_empty() {
+        input.read_exact(&mut header)?;
+        let h = Header::decode(&header, generation, limits.control_bytes, true)?;
+        if h.kind == Kind::Cancel && h.request <= previous {
+            continue; // Stateless render has already settled.
+        }
+        if h.kind != Kind::Request || h.request <= previous {
+            return Err(invalid());
+        }
+        previous = h.request;
+        let mut body = vec![0; h.length as usize];
+        input.read_exact(&mut body)?;
+        let response = match serde_json::from_slice(&body)? {
+            Request::Render { artifact }
+                if body.len() <= artifact.control_ceiling()
+                    && operations.iter().any(|op| {
+                        op.id == artifact.operation
+                            && op.signature.requires.is_subset(&features)
+                            && op.signature.requires.contains(&RuntimeOp::TrackSetUtf8)
+                                == artifact.track_set_utf8
+                            && op.signature.requires.contains(&RuntimeOp::InlineUtf8)
+                                == artifact.inline_utf8
+                    })
+                    && (!artifact.track_set_utf8
+                        || limits.control_bytes as usize >= MAX_TRACK_SET_CONTROL) =>
+            {
+                let ceiling = artifact
+                    .control_ceiling()
+                    .min(limits.control_bytes as usize);
+                render(*artifact, &operations).map(|reply| (reply, ceiling))
+            }
+            _ => Err(invalid()),
+        };
+        let (kind, payload) = match response {
+            Ok((reply, ceiling)) => {
+                let mut bytes = vec![0; ceiling];
+                let mut writer = io::Cursor::new(bytes.as_mut_slice());
+                if serde_json::to_writer(&mut writer, &reply).is_ok() {
+                    let used = writer.position() as usize;
+                    bytes.truncate(used);
+                    (Kind::Reply, bytes)
+                } else {
+                    (Kind::Failed, vec![])
+                }
+            }
+            Err(_) => (Kind::Failed, vec![]),
+        };
+        Frame::new(kind, generation, h.request, 0, payload).write(output)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

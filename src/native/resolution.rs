@@ -201,6 +201,39 @@ fn publication_access(
     };
     let reader_export = *shape == Shape::File && !sig.requires.contains(&RuntimeOp::RenderFile);
     let definition = catalogue.representations.get(contract).ok()?;
+    let extent_set = definition.complete_extent_set();
+    if extent_set {
+        for rule in definition.member_roles.values() {
+            let source = rule
+                .complete_extent
+                .expect("validated complete extent role");
+            if let Some(max) = rule.max_track_time_sectors {
+                if input.extents.iter().any(|(role, _)| {
+                    matches!(role,
+                    ExtentRole::Track {indexes, declared_pregap, ..}
+                    if *declared_pregap > max || indexes.iter().any(|(_, sector)| *sector > max))
+                }) {
+                    return Some(Rejection::Length);
+                }
+            }
+            let count = input
+                .extents
+                .iter()
+                .filter(|(role, _)| source.matches(role))
+                .count();
+            if !(usize::from(rule.min)..=usize::from(rule.max)).contains(&count) {
+                return Some(Rejection::Length);
+            }
+        }
+        if input.extents.iter().any(|(role, _)| {
+            !definition
+                .member_roles
+                .values()
+                .any(|r| r.complete_extent.is_some_and(|source| source.matches(role)))
+        }) {
+            return Some(Rejection::Auxiliary);
+        }
+    }
     let partitions_input = *shape == Shape::AtomicSet
         && definition
             .member_roles
@@ -218,7 +251,7 @@ fn publication_access(
             }
             ExtentRole::Track { .. } => false,
         };
-        if required_live
+        if (extent_set || required_live)
             && binding.size != 0
             && binding.mode() < definition.minimum_backing_access()
         {
@@ -419,7 +452,20 @@ impl Session<'_> {
                     ) {
                         features.insert(CapabilityFeature::MultiFile);
                     }
-                    if sig.access == retromount_protocol::native::serving::Mode::RandomAccess {
+                    // Complete track slices retain their actual media access; the
+                    // aggregate signature also admits an independently replayable SBI.
+                    let random_tracks = matches!(&sig.output, Product::Representation {contract, ..}
+                        if self.catalogue().representations.get(contract).is_ok_and(|d| d.complete_extent_set()))
+                        && input
+                            .extents
+                            .iter()
+                            .filter(|(r, _)| matches!(r, ExtentRole::Track { .. }))
+                            .all(|(_, i)| {
+                                i.mode() == crate::core::content_broker::Access::RandomAccess
+                            });
+                    if sig.access == retromount_protocol::native::serving::Mode::RandomAccess
+                        || random_tracks
+                    {
                         features.insert(CapabilityFeature::RandomAccess);
                     }
                     features

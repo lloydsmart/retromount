@@ -148,7 +148,10 @@ impl Header {
         );
         let callback = matches!(kind, Kind::Upstream | UpstreamBytes | UpstreamFailed);
         let valid_length = match kind {
-            Kind::Request | Kind::Reply | Kind::Upstream => {
+            Kind::Request | Kind::Reply => {
+                (1..=control.min(super::artifact::MAX_TRACK_SET_CONTROL as u32)).contains(&h.length)
+            }
+            Kind::Upstream => {
                 (1..=control.min(super::MAX_CONTROL_BYTES as u32)).contains(&h.length)
             }
             Bytes | UpstreamBytes => h.length as usize <= MAX_READ,

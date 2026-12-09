@@ -19,6 +19,7 @@ pub const LANE_BYTES: usize = 12 * (MAX_READ + MAX_CONTROL_BYTES + 25);
 /// diagnostics per serving generation.
 pub const MANAGEMENT_BYTES: usize = 4 * (MAX_CONTROL_BYTES + 25);
 const HOST_LANES: usize = 64;
+const HOST_BYTES: usize = HOST_LANES * LANE_BYTES + super::process::MAX_CHILDREN * MANAGEMENT_BYTES;
 static HOST_USED: LazyLock<Mutex<Usage>> = LazyLock::new(Mutex::default);
 
 pub fn host_usage() -> Usage {
@@ -53,6 +54,9 @@ pub struct Usage {
     pub peak_slots: usize,
     pub bytes: usize,
     pub peak_bytes: usize,
+    /// Scoped extended-render buffers, included in bytes and peak_bytes.
+    pub render_bytes: usize,
+    peak_reply_capacity: usize,
     pub exports: usize,
     pub leases: usize,
     pub peak_exports: usize,
@@ -70,9 +74,11 @@ impl Usage {
     /// Simultaneously reserved terminal/callback body capacity.
     pub fn reply_bytes(&self) -> usize {
         self.slots * 2 * MAX_READ
+            + self.render_bytes / TRACK_RENDER_BYTES
+                * retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL
     }
     pub fn peak_reply_bytes(&self) -> usize {
-        self.peak_slots * 2 * MAX_READ
+        self.peak_reply_capacity
     }
     /// Application queue entries. Each management slot separately covers four
     /// entries, including the writer's one possible residual cancellation.
@@ -100,6 +106,7 @@ impl Usage {
         self.slots += n;
         self.bytes += n * LANE_BYTES;
         self.peak_slots = self.peak_slots.max(self.slots);
+        self.peak_reply_capacity = self.peak_reply_capacity.max(self.reply_bytes());
         self.peak_bytes = self.peak_bytes.max(self.bytes);
     }
     fn free(&mut self, n: usize) {
@@ -134,7 +141,8 @@ impl Runtime {
     pub fn activate(self: &Arc<Self>, generation: u64) -> io::Result<GenerationBudget> {
         let mut a = self.usage.lock().unwrap();
         let mut global = HOST_USED.lock().unwrap();
-        if global.management_slots >= super::process::MAX_CHILDREN
+        if global.bytes + MANAGEMENT_BYTES > HOST_BYTES
+            || global.management_slots >= super::process::MAX_CHILDREN
             || a.total.bytes + MANAGEMENT_BYTES > self.budget.bytes
         {
             return Err(full());
@@ -171,16 +179,27 @@ impl Runtime {
                 .unwrap(),
         );
     }
-    fn reserve(self: &Arc<Self>, plan: &[(u64, u16)], open: bool) -> io::Result<Reservation> {
+    fn reserve(
+        self: &Arc<Self>,
+        plan: &[(u64, u16)],
+        open: bool,
+        track_set: bool,
+    ) -> io::Result<Reservation> {
         let mut used = self.usage.lock().unwrap();
         let mut global = HOST_USED.lock().unwrap();
         let mut counts = BTreeMap::new();
         let n = plan.len();
+        // Extended renders make one metadata-only endpoint visit.
+        if track_set && n != 1 {
+            return Err(full());
+        }
+        let extra = if track_set { TRACK_RENDER_BYTES } else { 0 };
         if self.closed.load(Ordering::Acquire)
             || n == 0
             || n > HOST_LANES - global.slots
+            || global.bytes + n * LANE_BYTES + extra > HOST_BYTES
             || used.total.slots + n > self.budget.slots
-            || used.total.bytes + n * LANE_BYTES > self.budget.bytes
+            || used.total.bytes + n * LANE_BYTES + extra > self.budget.bytes
         {
             return Err(full());
         }
@@ -221,7 +240,18 @@ impl Runtime {
         }
         used.total.lanes(n);
         global.lanes(n);
+        let buffers = track_set.then(|| {
+            let generation = plan[0].0;
+            used.endpoints.get_mut(&generation).unwrap().charge_render();
+            used.total.charge_render();
+            global.charge_render();
+            RenderBuffers {
+                runtime: self.clone(),
+                generation,
+            }
+        });
         Ok(Reservation {
+            buffers,
             runtime: self.clone(),
             counts,
             leases,
@@ -229,6 +259,39 @@ impl Runtime {
         })
     }
 }
+// Wire, serialization and decoded string copies plus serde's buffered enum
+// nodes. The dispatcher limits structural delimiters to 8192 before parsing.
+const TRACK_RENDER_BYTES: usize =
+    8 * retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL + 8192 * 512;
+
+impl Usage {
+    fn charge_render(&mut self) {
+        self.bytes += TRACK_RENDER_BYTES;
+        self.render_bytes += TRACK_RENDER_BYTES;
+        self.peak_reply_capacity = self.peak_reply_capacity.max(self.reply_bytes());
+        self.peak_bytes = self.peak_bytes.max(self.bytes);
+    }
+    fn release_render(&mut self) {
+        self.bytes -= TRACK_RENDER_BYTES;
+        self.render_bytes -= TRACK_RENDER_BYTES;
+    }
+}
+pub(super) struct RenderBuffers {
+    runtime: Arc<Runtime>,
+    generation: u64,
+}
+impl Drop for RenderBuffers {
+    fn drop(&mut self) {
+        let mut used = self.runtime.usage.lock().unwrap();
+        used.endpoints
+            .get_mut(&self.generation)
+            .unwrap()
+            .release_render();
+        used.total.release_render();
+        HOST_USED.lock().unwrap().release_render();
+    }
+}
+
 pub(super) struct GenerationBudget {
     runtime: Arc<Runtime>,
     generation: u64,
@@ -239,6 +302,7 @@ impl Drop for GenerationBudget {
     }
 }
 struct Reservation {
+    buffers: Option<RenderBuffers>,
     runtime: Arc<Runtime>,
     counts: BTreeMap<u64, usize>,
     leases: Vec<Resource>,
@@ -391,14 +455,31 @@ pub(super) fn run<T: Send + 'static>(
     open: bool,
     work: impl FnOnce(&Context) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    run_with_render_buffers(runtime, plan, open, false, work).map(|(result, _)| result)
+}
+
+/// Atomically charge the lane and its optional extended control buffers.
+/// On success the caller owns the latter through validation and VFS construction.
+pub(super) fn run_with_render_buffers<T: Send + 'static>(
+    runtime: &Arc<Runtime>,
+    plan: &[(u64, u16)],
+    open: bool,
+    track_set: bool,
+    work: impl FnOnce(&Context) -> io::Result<T> + Send + 'static,
+) -> io::Result<(T, Option<RenderBuffers>)> {
     if let Some(ctx) = ACTIVE.with_borrow(Clone::clone) {
         if !Arc::ptr_eq(runtime, &ctx.runtime) {
             return Err(io::Error::other("foreign dependency session"));
         }
         ctx.check()?;
-        return work(&ctx);
+        if track_set {
+            return Err(io::Error::other(
+                "track set render requires its own admission",
+            ));
+        }
+        return work(&ctx).map(|result| (result, None));
     }
-    let mut reservation = runtime.reserve(plan, open)?;
+    let mut reservation = runtime.reserve(plan, open, track_set)?;
     let ctx = Context {
         token: TOKEN.with_borrow(Clone::clone),
         failure: Default::default(),
@@ -434,7 +515,9 @@ pub(super) fn run<T: Send + 'static>(
     let mut state = outcome.0.lock().unwrap();
     loop {
         match std::mem::replace(&mut *state, Outcome::Waiting) {
-            Outcome::Finished(result, _reservation) => return result,
+            Outcome::Finished(result, mut reservation) => {
+                return result.map(|value| (value, reservation.buffers.take()))
+            }
             Outcome::Cancelled => return Err(ctx.check().unwrap_err()),
             Outcome::Waiting => (),
         }
@@ -512,18 +595,38 @@ mod tests {
             .map(|(runtime, generation)| runtime.activate(generation).unwrap())
             .collect();
         let pair = |x, y| [vec![(x, 16); 16], vec![(y, 16); 16]].concat();
-        let first = a.reserve(&pair(1, 2), false).unwrap();
+        let first = a.reserve(&pair(1, 2), false, false).unwrap();
         // Endpoint 5 has room, but the last visit would exceed endpoint 3.
-        let second = b.reserve(&[(3, 1)], false).unwrap();
-        assert!(b.reserve(&[(5, 1), (3, 1)], true).is_err());
+        let second = b.reserve(&[(3, 1)], false, false).unwrap();
+        assert!(b.reserve(&[(5, 1), (3, 1)], true, false).is_err());
         assert_eq!(b.usage.lock().unwrap().endpoints[&5].peak_leases, 0);
         drop(second);
-        let second = b.reserve(&pair(3, 4), false).unwrap();
+        let second = b.reserve(&pair(3, 4), false, false).unwrap();
         assert_eq!(host_usage().slots, 64);
-        assert!(b.reserve(&[(5, 1)], false).is_err());
+        assert!(b.reserve(&[(5, 1)], false, false).is_err());
         assert_eq!(b.usage.lock().unwrap().endpoints[&5].peak_slots, 0);
         drop((first, second));
         assert_eq!(host_usage().slots, 0);
-        assert!(b.reserve(&[(5, 1)], false).is_ok());
+        assert!(b.reserve(&[(5, 1)], false, false).is_ok());
+        let small = Runtime::new(Budget {
+            bytes: MANAGEMENT_BYTES + LANE_BYTES,
+            ..Budget::default()
+        });
+        let _small = small.activate(6).unwrap();
+        assert!(small.reserve(&[(6, 1)], false, true).is_err());
+        assert_eq!(small.usage.lock().unwrap().total.peak_slots, 0);
+        assert_eq!(small.usage.lock().unwrap().total.bytes, MANAGEMENT_BYTES);
+        let mut reserved = b.reserve(&[(5, 1)], false, true).unwrap();
+        let buffers = reserved.buffers.take();
+        drop(reserved);
+        assert_eq!(
+            b.usage.lock().unwrap().endpoints[&5].render_bytes,
+            TRACK_RENDER_BYTES
+        );
+        drop(buffers);
+        assert_eq!(
+            b.usage.lock().unwrap().endpoints[&5].bytes,
+            MANAGEMENT_BYTES
+        );
     }
 }

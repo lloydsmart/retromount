@@ -267,8 +267,8 @@ termination and reaping still depend on the operating system and a responsive
 installation filesystem.
 
 The explicit `--plugin-dir` encoder workflow continues to use v1. Production
-basic files, M3U and logical ISO use native rendering. CUE/BIN and native
-CHD use their migration adapters.
+basic files, M3U, logical ISO and CUE/BIN use native rendering. Native CHD
+uses its migration adapter.
 
 ## Operational framing
 
@@ -487,11 +487,12 @@ beginning of each offered extent.
 
 | Limit | Bound |
 | --- | --- |
-| Structured control request or reply | Smaller of the negotiated control size and 32 KiB, including JSON syntax. A negotiated `inline_utf8` render can use up to 64 KiB. |
+| Structured control request or reply | Smaller of the negotiated control size and 32 KiB, including JSON syntax. Negotiated `inline_utf8` file renders admit 64 KiB. Negotiated `track_set_utf8` track sets admit 320 KiB. |
 | Extents | 199 positional offers, enough for 99 tracks, 99 subchannels and one SBI |
 | Members | 201 per reply |
 | References | 256 per list, with a 16 KiB total UTF-8 path budget for ordered primaries |
-| Inline payload | 16 KiB of byte arrays across the result. A single negotiated UTF-8 primary admits up to 16,640 bytes. Both encodings must fit the control frame. |
+| Inline payload | 16 KiB of byte arrays across the result. The negotiated UTF-8 primary admits 16,640 bytes for ordered primaries or 248,688 bytes for track sets. All backings must fit the operation frame. |
+| Generated names and keys | Single virtual components up to 255 UTF-8 bytes |
 
 The optional `inline_utf8` runtime operation accompanies `render_file` on
 an `ordered_primaries` file signature. The host requires probe and ready
@@ -504,7 +505,47 @@ also accommodates escaped quotes in paths. Dispatch checks the ceiling for
 the outstanding request before allocating a reply. Its existing admission
 lane already charges for 64 KiB controls. Older operations keep the 32 KiB
 ceiling and byte-array encoding.
-| Generated names and keys | Single virtual components up to 255 UTF-8 bytes |
+
+A `cd_tracks` encoder can require `complete_set` and `track_set_utf8`
+together on an atomic-set signature. Both probe and ready must advertise
+the feature and a control window of at least 327,680 bytes. The host sets
+`track_set_utf8: true` only on that operation. Its reserved primary can
+return `{"kind":"inline_utf8","text":"..."}`. Each of 99 tracks can have
+100 canonical indexes, numbered 00 through 99. A 255-byte sibling name,
+the longest mode line, PREGAP and all index lines give a maximum primary
+size of 248,688 UTF-8 bytes. The window covers the repeated sibling names,
+JSON-escaped line endings and quotes, ordered keys and extent descriptors.
+The limit includes the serialized JSON body and excludes the 25-byte header.
+
+The receiver checks the outstanding operation, generation, kind and body
+length before allocating the reply. Extended replies permit at most 8,192
+opening brackets/braces, commas and colons outside JSON strings combined.
+This bounds tagged-enum parser storage independently of text length. The
+host charges 6,815,744 additional bytes per extended render, covering eight
+320 KiB buffers and 512 bytes per permitted structural delimiter. This
+charge covers worker settlement and the returned descriptors during VFS
+construction. A published inline primary owns its bytes. The regular
+application lane, session byte budget and process-wide ceiling also apply.
+Bootstrap, export, read callbacks, other complete sets and M3U keep their
+existing frame limits.
+
+A representation can declare a complete extent mapping through its secondary
+roles. In the current schema this requires the single `cd_tracks` input and
+`atomic_set` shape. Each secondary role declares a distinct `complete_extent`
+of `track` or `sbi`. The nonempty generated primary and these secondary roles exhaust
+the set. Every offered extent must have exactly one member of its designated
+role with offset zero and the full offered length. A supplied subchannel has
+no matching role in the CUE/BIN definition and fails eligibility. The host
+checks cardinalities and offset-read support on the actual offers before
+selection. A track role can specify `max_track_time_sectors`. It bounds each
+track-relative index and declared pregap. The CUE/BIN definition uses 449,999
+sectors (99:59:74). Longer payloads remain legal when their reported indexes
+fit. For roles with `referenced_by_primary`, the primary lists the
+member keys in canonical offer order. Member-array position carries no such
+meaning. A role can require an alphanumeric `suffix` and `same_stem: true`
+beside that suffix to match the reserved primary's stem. The provider owns
+the serialized references inside its generated primary.
+[Measured CUE/BIN frames and fixtures](../roadmap/phase7f3-cue-bin-encoder.md)
 
 Rendering occupies one admitted application visit, one request/reply lane
 and its existing execution, byte and dispatch reservations. The host checks

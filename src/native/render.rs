@@ -115,14 +115,17 @@ impl Execution {
         let reserved = reservation.clone();
         let operation = op.id.clone();
         let inline_utf8 = op.signature.requires.contains(&RuntimeOp::InlineUtf8);
-        let members = admission::run(
+        let track_set_utf8 = op.signature.requires.contains(&RuntimeOp::TrackSetUtf8);
+        let (members, _buffers) = admission::run_with_render_buffers(
             &instance.runtime.clone(),
             &[(instance.generation, instance.limits.in_flight)],
             false,
+            track_set_utf8,
             move |ctx| {
                 let render = Render {
                     operation,
                     inline_utf8,
+                    track_set_utf8,
                     reservation: reserved,
                     view: authority.facts.view.clone(),
                     references: authority.references.clone(),
@@ -154,7 +157,11 @@ impl Execution {
         // The aggregate inline budget applies to a native render reply.
         for member in &members {
             if let Backing::InlineUtf8 { text } = &member.backing {
-                if !inline_utf8 || members.len() != 1 || text.len() > MAX_INLINE_TEXT {
+                let allowed = (inline_utf8 && members.len() == 1 && text.len() <= MAX_INLINE_TEXT)
+                    || (track_set_utf8
+                        && member.role == reservation.primary_role
+                        && text.len() <= MAX_TRACK_SET_TEXT);
+                if !allowed {
                     return Err(io::Error::other("invalid or oversized inline UTF-8 file"));
                 }
             }
@@ -245,6 +252,15 @@ pub(crate) fn validate_structure(
                 .member_roles
                 .get(&m.role)
                 .ok_or_else(|| io::Error::other(format!("undeclared member role {:?}", m.role)))?;
+            if let Some(suffix) = &rule.suffix {
+                if !m.name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                    ext == suffix
+                        && (!rule.same_stem
+                            || Some(stem) == res.primary.rsplit_once('.').map(|(base, _)| base))
+                }) {
+                    return Err(io::Error::other("invalid secondary member suffix or stem"));
+                }
+            }
             if !m.references.is_empty() {
                 return Err(io::Error::other("only the primary may reference siblings"));
             }
@@ -277,6 +293,52 @@ pub(crate) fn validate_structure(
         }
     }
     let primary = primary.ok_or_else(|| io::Error::other("missing reserved primary"))?;
+    if def.complete_extent_set() {
+        let generated = match &primary.backing {
+            Backing::Inline { bytes } => !bytes.is_empty(),
+            Backing::InlineUtf8 { text } => !text.is_empty(),
+            Backing::Slice { .. } => false,
+        };
+        if !generated {
+            return Err(io::Error::other("expected generated set primary"));
+        }
+        let mut published = vec![None; authority.extents.len()];
+        for member in members.iter().filter(|m| m.role != res.primary_role) {
+            let rule = &def.member_roles[&member.role];
+            let Backing::Slice {
+                offer,
+                offset,
+                length,
+            } = member.backing
+            else {
+                return Err(io::Error::other("expected a complete extent slice"));
+            };
+            let index = usize::from(offer); // Offer bounds checked above.
+            let (role, input) = &authority.extents[index];
+            if offset != 0
+                || length != input.size
+                || !rule
+                    .complete_extent
+                    .is_some_and(|source| source.matches(role))
+                || published[index].replace(member).is_some()
+            {
+                return Err(io::Error::other(
+                    "incorrect or duplicate complete extent binding",
+                ));
+            }
+        }
+        if published.iter().any(Option::is_none) {
+            return Err(io::Error::other("missing complete extent member"));
+        }
+        let references = published
+            .iter()
+            .flatten()
+            .filter(|m| def.member_roles[&m.role].referenced_by_primary)
+            .map(|m| &m.key);
+        if !references.eq(primary.references.iter()) {
+            return Err(io::Error::other("invalid ordered extent relationships"));
+        }
+    }
     if def.primary_is_input
         && !matches!((&authority.extents[..], &primary.backing),
             ([(ExtentRole::Content {}, input)], Backing::Slice {offer: 0, offset: 0, length})

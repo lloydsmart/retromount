@@ -19,6 +19,8 @@ def verify(prefix, work):
     expected = {
         Path("bin/retromount"): 0o755,
         PROVIDERS / "logical-iso/retromount-logical-iso-provider": 0o755,
+        PROVIDERS / "cue-bin/provider.json": 0o644,
+        PROVIDERS / "cue-bin/retromount-cue-bin-provider": 0o755,
         PROVIDERS / "logical-iso/provider.json": 0o644,
         PROVIDERS / "basic-files/retromount-basic-provider": 0o755,
         PROVIDERS / "basic-files/provider.json": 0o644,
@@ -64,7 +66,8 @@ def verify(prefix, work):
     command = [prefix / "bin/retromount", "providers"]
     inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
     bundles = {"retromount.basic": ("basic-files", ["source-bytes", "source-rom", "source-text", "source-disc", "m3u"]),
-               "retromount.logical-iso": ("logical-iso", ["iso"])}
+               "retromount.logical-iso": ("logical-iso", ["iso"]),
+               "retromount.cue-bin": ("cue-bin", ["set"])}
     entries = {e["descriptor"]["provider"]["id"]: e for e in inventory["entries"]}
     if set(entries) != {*bundles, provider_id} or len(inventory["entries"]) != len(entries):
         raise ValueError(f"Incorrect staged provider inventory: {entries}")

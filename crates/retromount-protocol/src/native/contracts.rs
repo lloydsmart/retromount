@@ -97,6 +97,7 @@ pub enum RuntimeOp {
     CheckInput,
     RenderFile,
     InlineUtf8,
+    TrackSetUtf8,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -139,6 +140,20 @@ pub struct Signature {
 impl Signature {
     pub(super) fn validate(&self, role: super::Role) -> Result<(), &'static str> {
         use super::Role;
+        if self.requires.contains(&RuntimeOp::TrackSetUtf8)
+            && !(role == Role::Encoder
+                && matches!(self.input, View::CdTracks {})
+                && matches!(
+                    self.output,
+                    Product::Representation {
+                        shape: Shape::AtomicSet,
+                        ..
+                    }
+                )
+                && self.requires.contains(&RuntimeOp::CompleteSet))
+        {
+            return Err("track_set_utf8 requires a complete CD track set render");
+        }
         if self.requires.contains(&RuntimeOp::InlineUtf8)
             && !(role == Role::Encoder
                 && matches!(self.input, View::OrderedPrimaries {})
@@ -218,7 +233,17 @@ mod tests {
         }
         let mut sig: Signature = serde_json::from_value(json!({"semantic_major":1,"input":{"kind":"bytes"},"output":{"kind":"representation","contract":{"id":"example.bytes","major":2},"shape":"atomic_set"},"access":"replay","requires":["brokered_reads"]})).unwrap();
         assert!(sig.validate(crate::native::Role::Encoder).is_err());
+        sig.requires.insert(RuntimeOp::TrackSetUtf8);
+        assert!(sig.validate(crate::native::Role::Encoder).is_err());
+        sig.input = View::CdTracks {};
+        assert!(sig.validate(crate::native::Role::Encoder).is_err());
         sig.requires.insert(RuntimeOp::CompleteSet);
+        assert!(sig.validate(crate::native::Role::Encoder).is_ok());
+        sig.requires.insert(RuntimeOp::InlineUtf8);
+        assert!(sig.validate(crate::native::Role::Encoder).is_err());
+        sig.requires.remove(&RuntimeOp::TrackSetUtf8);
+        sig.requires.remove(&RuntimeOp::InlineUtf8);
+        sig.input = View::Bytes {};
         assert!(sig.validate(crate::native::Role::Encoder).is_ok());
         assert!(sig.validate(crate::native::Role::Decoder).is_err());
         sig.sbi = Sbi::Required;

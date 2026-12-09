@@ -2,6 +2,8 @@
 mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
+#[path = "support/reference_cue.rs"]
+mod reference_cue;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
@@ -473,7 +475,8 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
         }
     }
     let mut saved_plan = None;
-    let root = run_pipeline_with_plan_builder(
+    let mut reference_tree = None;
+    run_pipeline_with_plan_builder(
         &DirectoryInputSource::new(input),
         components.identifier.as_ref(),
         components.decoder.as_ref(),
@@ -499,12 +502,19 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
                 NormalizedContent::Game(shared_id),
             ];
             let plan = compile_presentation_spec(&spec, &content, policy);
-            saved_plan = Some(plan.clone());
-            plan
+            let mut encoders = basic_v1::registry().build_encoders().unwrap();
+            encoders.extend(retromount::output::encoder_registry::default_encoder_registry().all());
+            encoders.push(Box::new(reference_cue::CueBinEncoder::new()));
+            reference_tree = Some(
+                retromount::output::materialize::materialize_plan_with_encoders(&plan, &encoders)
+                    .unwrap(),
+            );
+            saved_plan = Some(plan);
+            retromount::output::plan::PresentationPlan::new(vec![])
         },
     )
-    .unwrap()
-    .output_vfs;
+    .unwrap();
+    let root = reference_tree.unwrap();
     let plan = saved_plan.unwrap();
 
     let mut ids = HashSet::new();
@@ -988,4 +998,76 @@ fn duckstation_publishes_local_cue_larger_than_native_inline_budget() {
         .lookup_child(game.inode, &format!("{stem}.cue"))
         .unwrap();
     assert_eq!(read_file(&session, primary.inode), expected.as_bytes());
+}
+
+#[test]
+fn dense_99_track_cue_retains_every_index_long_sibling_and_replay_sbi() {
+    use std::fmt::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dense.zip");
+    let title = "x".repeat(231); // The allocated BIN component is exactly 255 bytes.
+    let stem = format!("{title} (Disc 1)");
+    let mut cue = String::new();
+    let mut expected = String::new();
+    for n in 1..=99 {
+        writeln!(
+            cue,
+            "FILE \"s.bin\" BINARY\n TRACK {n:02} MODE2/2352\n PREGAP 99:59:74"
+        )
+        .unwrap();
+        writeln!(expected, "FILE \"{stem} (Track {n:02}).bin\" BINARY\n  TRACK {n:02} MODE2/2352\n    PREGAP 99:59:74").unwrap();
+        for i in 0..100 {
+            writeln!(cue, " INDEX {i:02} 00:00:00").unwrap();
+            writeln!(expected, "    INDEX {i:02} 00:00:00").unwrap();
+        }
+    }
+    let mut sector = mode1_sector(0x66);
+    sector[15] = 2;
+    sector[16..24].fill(0);
+    let sbi = sbi_fixture(0x39);
+    write_zip(
+        &path,
+        &[
+            (&format!("{title}.cue"), cue.as_bytes(), Stored),
+            ("s.bin", &sector, Stored),
+            (&format!("{title}.sbi"), &sbi, Deflated),
+        ],
+    );
+    let session = prepare_mount_session(&path, "duckstation").unwrap();
+    let ps1 = session.lookup_child(session.root_inode(), "PS1").unwrap();
+    let directory = session.lookup_child(ps1.inode, &title).unwrap();
+    assert_eq!(session.children(directory.inode).unwrap().len(), 101);
+    let read = |name: String| {
+        read_file(
+            &session,
+            session.lookup_child(directory.inode, &name).unwrap().inode,
+        )
+    };
+    assert_eq!(expected.len(), 248688);
+    assert_eq!(read(format!("{stem}.cue")), expected.as_bytes());
+    for n in 1..=99 {
+        assert_eq!(read(format!("{stem} (Track {n:02}).bin")), sector);
+    }
+    assert_eq!(read(format!("{stem}.sbi")), sbi);
+}
+
+#[test]
+fn invalid_cue_names_and_out_of_range_pregaps_fail_preparation() {
+    let dir = tempfile::tempdir().unwrap();
+    for (stem, pregap) in [("Game", "100:00:00"), ("Bad\"Name", "00:00:00")] {
+        let path = dir.path().join("test.zip");
+        write_zip(&path, &[
+            (&format!("{stem}.cue"), format!("FILE \"s.bin\" BINARY\n TRACK 01 AUDIO\n PREGAP {pregap}\n INDEX 01 00:00:00\n").as_bytes(), Stored),
+            ("s.bin", &[0; 2352], Stored),
+        ]);
+        let err = prepare_mount_session(&path, "duckstation")
+            .unwrap_err()
+            .to_string();
+        let stage = if pregap == "100:00:00" {
+            "NoEligibleImplementation"
+        } else {
+            "materialize"
+        };
+        assert!(err.contains(stage), "{stem}: {err}");
+    }
 }
