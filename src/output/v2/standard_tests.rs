@@ -160,13 +160,17 @@ fn standard_flat_grouped_compare_every_file_extent_name_and_playlist_byte() {
     }
 }
 
+#[path = "../../../tests/support/cd_chd.rs"]
+mod cd_chd;
+
 #[test]
-fn published_bins_and_sidecars_retain_each_admitted_grants_access() {
+fn published_optical_members_retain_each_admitted_grants_access() {
     use crate::{core::vfs::FileBacking, input::zip_source::ZipInputSource};
     use std::{fs::File, io::Write};
     use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("disc.zip");
+    let native = cd_chd::cd_chd_fixture(true);
     for (compression, access) in [
         (CompressionMethod::Stored, Access::RandomAccess),
         (CompressionMethod::Deflated, Access::Replay),
@@ -180,6 +184,12 @@ fn published_bins_and_sidecars_retain_each_admitted_grants_access() {
             ),
             ("d.bin", &[0x51; 2352], CompressionMethod::Stored),
             ("Demo.sbi", b"SBI\0\x00\x02\x00\x01abcdefghij", compression),
+            ("Native.chd", native.as_slice(), CompressionMethod::Stored),
+            (
+                "Native.sbi",
+                b"SBI\0\x00\x02\x00\x01ABCDEFGHIJ",
+                compression,
+            ),
         ] {
             zip.start_file(
                 name,
@@ -192,13 +202,15 @@ fn published_bins_and_sidecars_retain_each_admitted_grants_access() {
         let trace = Composer::default()
             .prepare(&ZipInputSource::new(&path), "duckstation", None)
             .unwrap();
-        for (suffix, size, mode) in [
-            (" (Track 01).bin", 2352, Access::RandomAccess),
-            (".sbi", 18, access),
+        for (title, suffix, size, mode) in [
+            ("Demo", " (Track 01).bin", 2352, Access::RandomAccess),
+            ("Demo", ".sbi", 18, access),
+            ("Native", ".chd", native.len() as u64, Access::RandomAccess),
+            ("Native", ".sbi", 18, access),
         ] {
             let file = trace
                 .output_vfs
-                .find_file(&format!("PS1/Demo/Demo (Disc 1){suffix}"))
+                .find_file(&format!("PS1/{title}/{title} (Disc 1){suffix}"))
                 .unwrap();
             let FileBacking::Reader(handle) = &file.backing else {
                 panic!("expected a live member")

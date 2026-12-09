@@ -130,6 +130,11 @@ jobs:
         timeout-minutes: 10
         run: python3 -B scripts/cue_bin_gate.py
 
+      - name: Check native CHD cutover and mounted CHD/SBI sets
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: python3 -B scripts/native_chd_gate.py
+
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'
         shell: bash

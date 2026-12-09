@@ -1,6 +1,8 @@
 //! Exercise the host against an independently built native executable on Unix and Windows.
 #[path = "support/basic_v1.rs"]
 mod basic_v1;
+#[path = "support/cd_chd.rs"]
+mod cd_chd;
 #[path = "support/logical_iso.rs"]
 mod iso_reads;
 #[path = "support/legacy_compile.rs"]

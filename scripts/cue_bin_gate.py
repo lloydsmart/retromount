@@ -124,7 +124,9 @@ def run(work):
         root, = chd_trace["output_vfs"]["children"]
         game, = root["Directory"]["children"]
         member, = game["Directory"]["children"]
-        require(not chd_trace.get("native_bindings") and member["File"]["name"] == "Original (Disc 1).chd"
+        binding, = chd_trace["native_bindings"].values()
+        require(binding["operation"]["id"] == "retromount.native-chd/set"
+                and member["File"]["name"] == "Original (Disc 1).chd"
                 and member["File"]["size"] == chd.stat().st_size, "native CHD selection changed")
         for source in sources:
             trace = inspect(source, "duckstation", options)

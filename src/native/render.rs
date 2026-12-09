@@ -219,7 +219,7 @@ impl Execution {
     }
 }
 
-pub(crate) fn validate_structure(
+fn validate_structure(
     authority: &Authority,
     guarantees: &BTreeSet<Guarantee>,
     res: &Reservation,
@@ -293,38 +293,45 @@ pub(crate) fn validate_structure(
         }
     }
     let primary = primary.ok_or_else(|| io::Error::other("missing reserved primary"))?;
-    if def.complete_extent_set() {
-        let generated = match &primary.backing {
-            Backing::Inline { bytes } => !bytes.is_empty(),
-            Backing::InlineUtf8 { text } => !text.is_empty(),
-            Backing::Slice { .. } => false,
-        };
-        if !generated {
-            return Err(io::Error::other("expected generated set primary"));
-        }
+    if def.primary_is_input || def.complete_extent_set() {
         let mut published = vec![None; authority.extents.len()];
-        for member in members.iter().filter(|m| m.role != res.primary_role) {
-            let rule = &def.member_roles[&member.role];
+        for member in members {
+            let is_primary = member.role == res.primary_role;
+            if is_primary && !def.primary_is_input {
+                match &member.backing {
+                    Backing::Inline { bytes } if !bytes.is_empty() => continue,
+                    Backing::InlineUtf8 { text } if !text.is_empty() => continue,
+                    _ => return Err(io::Error::other("expected generated set primary")),
+                }
+            }
+            let mismatch = if is_primary {
+                "primary must retain the complete offered content extent"
+            } else {
+                "incorrect or duplicate complete extent binding"
+            };
             let Backing::Slice {
                 offer,
                 offset,
                 length,
             } = member.backing
             else {
-                return Err(io::Error::other("expected a complete extent slice"));
+                return Err(io::Error::other(mismatch));
             };
-            let index = usize::from(offer); // Offer bounds checked above.
+            let index = usize::from(offer); // Bounds checked above.
             let (role, input) = &authority.extents[index];
-            if offset != 0
-                || length != input.size
-                || !rule
+            let expected_role = if is_primary {
+                matches!(role, ExtentRole::Content {})
+            } else {
+                def.member_roles[&member.role]
                     .complete_extent
                     .is_some_and(|source| source.matches(role))
+            };
+            if !expected_role
+                || offset != 0
+                || length != input.size
                 || published[index].replace(member).is_some()
             {
-                return Err(io::Error::other(
-                    "incorrect or duplicate complete extent binding",
-                ));
+                return Err(io::Error::other(mismatch));
             }
         }
         if published.iter().any(Option::is_none) {
@@ -333,20 +340,15 @@ pub(crate) fn validate_structure(
         let references = published
             .iter()
             .flatten()
-            .filter(|m| def.member_roles[&m.role].referenced_by_primary)
+            .filter(|m| {
+                def.member_roles
+                    .get(&m.role)
+                    .is_some_and(|r| r.referenced_by_primary)
+            })
             .map(|m| &m.key);
         if !references.eq(primary.references.iter()) {
             return Err(io::Error::other("invalid ordered extent relationships"));
         }
-    }
-    if def.primary_is_input
-        && !matches!((&authority.extents[..], &primary.backing),
-            ([(ExtentRole::Content {}, input)], Backing::Slice {offer: 0, offset: 0, length})
-            if *length == input.size)
-    {
-        return Err(io::Error::other(
-            "primary must retain the complete offered content extent",
-        ));
     }
     if primary.references.len() != required_refs.len()
         || primary.references.iter().collect::<BTreeSet<_>>() != required_refs

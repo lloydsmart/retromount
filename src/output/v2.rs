@@ -162,9 +162,7 @@ impl PresentationPlan {
                 Selected::Native(exec) => {
                     exec.materialize(account, publication, r, definition, set_directory)
                 }
-                Selected::Adapter(i) => {
-                    session.adapters[*i].render(occ, definition, set_directory, publication)
-                }
+                Selected::Adapter(i) => session.adapters[*i].render(occ, publication),
             }
             .map_err(|err| {
                 io::Error::new(

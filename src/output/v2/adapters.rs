@@ -1,4 +1,4 @@
-//! Typed advertisements for the existing in-process encoders and IPC v1 clients.
+//! Typed advertisements for explicitly supplied IPC v1 clients.
 //! Only this boundary converts an allocated occurrence to an old encoder request.
 use super::{Occurrence, PlanInput};
 use crate::{
@@ -6,8 +6,6 @@ use crate::{
     output::{
         capabilities::{CapabilityRequirements, ContentType, EncoderCapability, Format},
         encode::{MaterializationContext, OutputEncoder},
-        encoder_registry::default_encoder_registry,
-        materialize::validate_set,
         plan::*,
         plugin_registry::PluginRegistry,
     },
@@ -26,53 +24,33 @@ pub(crate) struct Adapter {
 }
 
 pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapter>> {
-    let mut encoders = default_encoder_registry()
-        .all()
-        .into_iter()
-        .map(|e| (e, false))
-        .collect::<Vec<_>>();
-    if let Some(registry) = plugins {
-        encoders.extend(
-            registry
-                .build_encoders()
-                .map_err(|e| io::Error::other(format!("{e:?}")))?
-                .into_iter()
-                .map(|e| (e, true)),
-        );
-    }
+    let Some(registry) = plugins else {
+        return Ok(Vec::new());
+    };
+    let encoders = registry
+        .build_encoders()
+        .map_err(|e| io::Error::other(format!("{e:?}")))?;
     let mut result = vec![];
-    for (encoder, ipc) in encoders {
+    for encoder in encoders {
         let encoder: Arc<dyn OutputEncoder> = Arc::from(encoder);
-        let provider = if ipc {
-            format!("ipc-v1.{}", encoder.plugin_id())
-        } else {
-            format!("retromount.migration.{}", encoder.plugin_id())
-        };
+        let provider = format!("ipc-v1.{}", encoder.plugin_id());
         for capability in encoder.capabilities() {
             for &format in &capability.formats {
-                let (representation, input) = match (capability.content_type, format, ipc) {
-                    (ContentType::Bytes, Format::Bin, true) => ("source-bytes", View::Bytes {}),
-                    (ContentType::Text, Format::Text, true) => ("source-text", View::Bytes {}),
-                    (ContentType::Rom, Format::Bin, true) => ("source-rom", View::Bytes {}),
-                    (ContentType::Disc, Format::Bin, true) => ("source-disc", View::Bytes {}),
-                    (ContentType::Playlist, Format::M3u, true) => {
-                        ("m3u", View::OrderedPrimaries {})
-                    }
-                    (ContentType::Disc, Format::Chd, false) => ("native-chd", View::NativeChd {}),
-                    (ContentType::Disc, Format::Chd, true) => ("encoded-chd", View::Bytes {}),
+                let (representation, input) = match (capability.content_type, format) {
+                    (ContentType::Bytes, Format::Bin) => ("source-bytes", View::Bytes {}),
+                    (ContentType::Text, Format::Text) => ("source-text", View::Bytes {}),
+                    (ContentType::Rom, Format::Bin) => ("source-rom", View::Bytes {}),
+                    (ContentType::Disc, Format::Bin) => ("source-disc", View::Bytes {}),
+                    (ContentType::Playlist, Format::M3u) => ("m3u", View::OrderedPrimaries {}),
+                    (ContentType::Disc, Format::Chd) => ("encoded-chd", View::Bytes {}),
                     _ => continue,
                 };
-                let set = matches!(input, View::NativeChd {});
                 let mut guarantees = BTreeSet::new();
-                if set
-                    || capability
-                        .features
-                        .contains(&crate::output::capabilities::CapabilityFeature::Lossless)
+                if capability
+                    .features
+                    .contains(&crate::output::capabilities::CapabilityFeature::Lossless)
                 {
                     guarantees.insert(Guarantee::Lossless);
-                }
-                if set {
-                    guarantees.extend([Guarantee::PreserveSbi, Guarantee::PreserveSubchannel]);
                 }
                 let signature = Signature {
                     semantic_major: NonZeroU16::MIN,
@@ -81,20 +59,16 @@ pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapt
                             id: format!("retromount.{representation}").parse().unwrap(),
                             major: NonZeroU16::MIN,
                         },
-                        shape: if set { Shape::AtomicSet } else { Shape::File },
+                        shape: Shape::File,
                     },
-                    requires: BTreeSet::from([if set {
-                        RuntimeOp::CompleteSet
-                    } else if matches!(input, View::OrderedPrimaries {}) {
+                    requires: BTreeSet::from([if matches!(input, View::OrderedPrimaries {}) {
                         RuntimeOp::RenderFile
                     } else {
                         RuntimeOp::BrokeredReads
                     }]),
-                    // Set encoders publish admitted handles. The least capable
-                    // extent can be a replay-backed SBI beside random-access media.
                     access: Mode::Replay,
                     min_length: 0,
-                    sbi: if set { Sbi::Optional } else { Sbi::Absent },
+                    sbi: Sbi::Absent,
                     guarantees,
                     input,
                 };
@@ -102,14 +76,10 @@ pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapt
                     provider: provider.clone(),
                     enabled: true,
                     operation: Operation {
-                        id: if ipc {
-                            format!(
-                                "{provider}/{}-{representation}",
-                                capability.capability_id.replace('.', "-")
-                            )
-                        } else {
-                            format!("{provider}/{representation}")
-                        },
+                        id: format!(
+                            "{provider}/{}-{representation}",
+                            capability.capability_id.replace('.', "-")
+                        ),
                         role: Role::Encoder,
                         signature,
                     },
@@ -127,8 +97,6 @@ impl Adapter {
     pub(crate) fn render(
         &self,
         occurrence: &Occurrence,
-        definition: &crate::native::catalogue::Representation,
-        directory: &str,
         publication: &mut Publication<'_>,
     ) -> io::Result<VfsNode> {
         let r = &occurrence.reservation;
@@ -154,7 +122,11 @@ impl Adapter {
                     Some(input.clone()),
                 ))
             }
-            PlanInput::Disc(content) => PlannedArtifactKind::ContentBacked(content.clone()),
+            PlanInput::Disc(_) => {
+                return Err(io::Error::other(
+                    "IPC v1 requires bytes or playlist references",
+                ))
+            }
             PlanInput::References(paths) => {
                 let entries = paths
                     .iter()
@@ -183,86 +155,9 @@ impl Adapter {
             requirements,
         );
         let cap = &self.capability.capability_id;
-        match r.shape {
-            Shape::File => self
-                .encoder
-                .materialize(&r.primary, &artifact, cap, &context)
-                .map(|file| VfsNode::File(file.to_vfs_file(&r.primary))),
-            Shape::AtomicSet => self
-                .encoder
-                .materialize_set(&r.stem, &artifact, cap, &context)
-                .and_then(|members| {
-                    use crate::output::encode::MaterializedArtifact;
-                    use retromount_protocol::native::artifact::{Backing, ExtentRole, Member};
-                    // Adapt the trusted encoder's complete result to the same structural
-                    // validator as native render. Identify a live extent by grant identity.
-                    let mut descriptors = vec![];
-                    for file in &members {
-                        let (role, backing) = match &file.artifact {
-                            MaterializedArtifact::ReaderBacked { handle, size } => {
-                                let binding = handle
-                                    .grant()
-                                    .ok_or_else(|| io::Error::other("missing member grant"))?;
-                                let (index, (role, input)) = authority
-                                    .extents
-                                    .iter()
-                                    .enumerate()
-                                    .find(|(_, (_, input))| {
-                                        input
-                                            .handle
-                                            .grant()
-                                            .is_some_and(|g| std::ptr::eq(g, binding))
-                                    })
-                                    .ok_or_else(|| {
-                                        io::Error::other("member uses unoffered content")
-                                    })?;
-                                if *size != input.size {
-                                    return Err(io::Error::other(
-                                        "incomplete lossless member extent",
-                                    ));
-                                }
-                                let role = match role {
-                                    ExtentRole::Content {} => "primary",
-                                    ExtentRole::Sbi {} => "sbi",
-                                    _ => {
-                                        return Err(io::Error::other(
-                                            "unsupported adapter member role",
-                                        ))
-                                    }
-                                };
-                                (
-                                    role,
-                                    Backing::Slice {
-                                        offer: u8::try_from(index).map_err(io::Error::other)?,
-                                        offset: 0,
-                                        length: *size,
-                                    },
-                                )
-                            }
-                            MaterializedArtifact::SourceBacked { .. }
-                            | MaterializedArtifact::Inline(_) => {
-                                return Err(io::Error::other("unbound set member"))
-                            }
-                        };
-                        descriptors.push(Member {
-                            key: file.name.clone(),
-                            name: file.name.clone(),
-                            role: role.into(),
-                            references: vec![],
-                            backing,
-                        });
-                    }
-                    crate::native::render::validate_structure(
-                        &authority,
-                        &self.operation.signature.guarantees,
-                        r,
-                        definition,
-                        &descriptors,
-                    )?;
-                    validate_set(directory, &r.primary, members)
-                })
-                .map(VfsNode::Directory),
-        }
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.operation.id)))
+        self.encoder
+            .materialize(&r.primary, &artifact, cap, &context)
+            .map(|file| VfsNode::File(file.to_vfs_file(&r.primary)))
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.operation.id)))
     }
 }

@@ -702,3 +702,6 @@ mod logical_iso;
 
 #[path = "cue_bin.rs"]
 mod cue_bin;
+
+#[path = "native_chd.rs"]
+mod native_chd;

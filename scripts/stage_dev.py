@@ -62,7 +62,7 @@ def build_binary(name, timeout=None):
 
 PROVIDERS = Path("lib/retromount/providers")
 PRODUCTION_BUNDLES = {"basic-files": "basic-provider", "logical-iso": "logical-iso-provider",
-                      "cue-bin": "cue-bin-provider"}
+                      "cue-bin": "cue-bin-provider", "native-chd": "native-chd-provider"}
 
 
 def host_target(host, timeout):

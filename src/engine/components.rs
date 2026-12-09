@@ -173,7 +173,7 @@ impl Composer {
                 })
             {
                 return Err(io::Error::other(format!(
-                    "duplicate active provider {} in installed bundles and migration adapters",
+                    "duplicate active provider {} in installed bundles and IPC v1 adapters",
                     adapter.provider
                 )));
             }
@@ -184,7 +184,7 @@ impl Composer {
             .iter()
             .any(|a| !ids.insert(&a.operation.id))
         {
-            return Err(io::Error::other("duplicate migration operation identity"));
+            return Err(io::Error::other("duplicate IPC v1 operation identity"));
         }
         Ok(session)
     }

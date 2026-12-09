@@ -104,7 +104,7 @@ fn rejects_malformed_selected_track_sets_before_publication() {
         .pins
         .insert(CONTRACT.into(), OPERATION.into());
     assert_eq!(selected(&composer), OPERATION);
-    assert_eq!(default_encoder_registry().names(), ["chd-passthrough"]);
+    assert!(default_encoder_registry().names().is_empty());
     // The independent implementation can also negotiate the new window.
     // One byte over the primary limit still fits comfortably in its frame.
     edit(&chosen, |d| {

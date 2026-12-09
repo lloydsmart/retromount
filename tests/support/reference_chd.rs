@@ -1,10 +1,11 @@
+//! Frozen CHD renderer for the explicitly constructed legacy plan test.
 use std::io;
 
-use crate::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
-use crate::output::encode::{
+use retromount::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
+use retromount::output::encode::{
     MaterializationContext, MaterializedArtifact, MaterializedNamedArtifact, OutputEncoder,
 };
-use crate::output::plan::{ArtifactRequest, ContentArtifact, PlannedArtifactKind};
+use retromount::output::plan::{ArtifactRequest, ContentArtifact, PlannedArtifactKind};
 
 pub struct ChdPassthroughEncoder;
 

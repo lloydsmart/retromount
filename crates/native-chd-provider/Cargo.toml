@@ -1,0 +1,12 @@
+[package]
+name = "retromount-native-chd-provider"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Native CHD set encoder for Retromount"
+
+[dependencies]
+retromount-protocol = { version = "0.1.0", path = "../retromount-protocol" }
+
+[dev-dependencies]
+serde_json = "1"

@@ -1,7 +1,12 @@
+#[path = "support/cd_chd.rs"]
+mod cd_chd;
+use cd_chd::cd_chd_fixture;
 #[path = "support/basic_v1.rs"]
 mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
+#[path = "support/reference_chd.rs"]
+mod reference_chd;
 #[path = "support/reference_cue.rs"]
 mod reference_cue;
 use std::collections::HashSet;
@@ -503,7 +508,7 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
             ];
             let plan = compile_presentation_spec(&spec, &content, policy);
             let mut encoders = basic_v1::registry().build_encoders().unwrap();
-            encoders.extend(retromount::output::encoder_registry::default_encoder_registry().all());
+            encoders.push(Box::new(reference_chd::ChdPassthroughEncoder));
             encoders.push(Box::new(reference_cue::CueBinEncoder::new()));
             reference_tree = Some(
                 retromount::output::materialize::materialize_plan_with_encoders(&plan, &encoders)
@@ -586,6 +591,16 @@ fn presents_a_ps1_chd_and_sbi_byte_exactly_without_reencoding() {
 
     assert_eq!(read_file(&session, chd.inode), chd_bytes);
     assert_eq!(read_file(&session, sbi.inode), sbi_bytes);
+
+    // A published CHD depends only on its original object. Replacing the
+    // sidecar invalidates that grant even on an already-open descriptor.
+    let mut open_sbi = open_vfs_file(session.file(sbi.inode).unwrap()).unwrap();
+    fs::write(directory.path().join("CHD Game.sbi"), b"replaced").unwrap();
+    assert!(open_sbi.read_at(0, &mut [0; 1]).is_err());
+    assert!(open_vfs_file(session.file(sbi.inode).unwrap()).is_err());
+    assert_eq!(read_file(&session, chd.inode), chd_bytes);
+    fs::write(chd_path, b"replaced").unwrap();
+    assert!(open_vfs_file(session.file(chd.inode).unwrap()).is_err());
 }
 
 #[test]
@@ -647,80 +662,6 @@ fn preserves_chd_subchannel_data_via_native_passthrough() {
         .expect("native protected CHD");
 
     assert_eq!(read_file(&session, chd.inode), chd_bytes);
-}
-
-fn cd_chd_fixture(with_subchannel: bool) -> Vec<u8> {
-    const HEADER_SIZE: usize = 124;
-    const FRAME_SIZE: usize = 2448;
-    const FRAMES_PER_HUNK: usize = 4;
-    const HUNK_SIZE: usize = FRAME_SIZE * FRAMES_PER_HUNK;
-    const HUNK_COUNT: usize = 2;
-    const MAP_OFFSET: usize = HEADER_SIZE;
-    const METADATA_OFFSET: usize = MAP_OFFSET + HUNK_COUNT * 4;
-    const DATA_OFFSET: usize = HUNK_SIZE;
-
-    let subtype = if with_subchannel { "RW_RAW" } else { "NONE" };
-    let metadata = [
-        format!(
-            "TRACK:1 TYPE:MODE2_RAW SUBTYPE:{subtype} FRAMES:4 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0\0"
-        )
-        .into_bytes(),
-        b"TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:4 PREGAP:1 PGTYPE:VAUDIO PGSUB:NONE POSTGAP:0\0"
-            .to_vec(),
-    ];
-    let first_next = METADATA_OFFSET + 16 + metadata[0].len();
-
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"MComprHD");
-    push_u32(&mut bytes, HEADER_SIZE as u32);
-    push_u32(&mut bytes, 5);
-    for _ in 0..4 {
-        push_u32(&mut bytes, 0);
-    }
-    push_u64(&mut bytes, (HUNK_SIZE * HUNK_COUNT) as u64);
-    push_u64(&mut bytes, MAP_OFFSET as u64);
-    push_u64(&mut bytes, METADATA_OFFSET as u64);
-    push_u32(&mut bytes, HUNK_SIZE as u32);
-    push_u32(&mut bytes, FRAME_SIZE as u32);
-    bytes.resize(HEADER_SIZE, 0);
-
-    for hunk in 0..HUNK_COUNT {
-        push_u32(&mut bytes, (DATA_OFFSET / HUNK_SIZE + hunk) as u32);
-    }
-    push_metadata(&mut bytes, *b"CHT2", &metadata[0], first_next as u64);
-    push_metadata(&mut bytes, *b"CHT2", &metadata[1], 0);
-    bytes.resize(DATA_OFFSET, 0);
-
-    for frame in 0..HUNK_COUNT * FRAMES_PER_HUNK {
-        bytes.extend((0..2352).map(|offset| chd_sector_byte(frame, offset)));
-        bytes.extend((0..96).map(|offset| {
-            if with_subchannel && frame < 4 {
-                (offset as u8).wrapping_add(1)
-            } else {
-                0
-            }
-        }));
-    }
-    bytes
-}
-
-fn chd_sector_byte(frame: usize, offset: usize) -> u8 {
-    ((frame * 13 + offset * 7 + 5) % 251) as u8
-}
-
-fn push_metadata(bytes: &mut Vec<u8>, tag: [u8; 4], value: &[u8], next: u64) {
-    bytes.extend_from_slice(&tag);
-    push_u32(bytes, value.len() as u32);
-    push_u64(bytes, next);
-    bytes.extend_from_slice(value);
-}
-
-fn push_u32(bytes: &mut Vec<u8>, value: u32) {
-    bytes.extend_from_slice(&value.to_be_bytes());
-}
-
-fn push_u64(bytes: &mut Vec<u8>, value: u64) {
-    bytes.extend_from_slice(&value.to_be_bytes());
 }
 
 struct ChangeDisc<F> {

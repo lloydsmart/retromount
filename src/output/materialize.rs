@@ -9,27 +9,23 @@ use crate::core::source_resolver::open_source_ref;
 use crate::core::vfs::{VfsDirectory, VfsNode};
 use crate::output::capabilities::EncoderCapability;
 use crate::output::encode::{MaterializedArtifact, MaterializedNamedArtifact, OutputEncoder};
-use crate::output::encoder_registry::default_encoder_registry;
 use crate::output::plan::{PlanArtifactSet, PlanEntry, PlanFile, PresentationPlan};
 use crate::output::plugin_registry::PluginRegistry;
 use crate::output::resolution::{CapabilityResolver, ResolutionResult};
 
 pub fn materialize_plan(plan: &PresentationPlan) -> Result<VfsDirectory, io::Error> {
-    let encoders = default_encoder_registry().all();
-    materialize_plan_with_encoders(plan, &encoders)
+    materialize_plan_with_encoders(plan, &[])
 }
 
 pub fn materialize_plan_with_plugins(
     plan: &PresentationPlan,
     plugin_registry: &PluginRegistry,
 ) -> Result<VfsDirectory, io::Error> {
-    let builtin_encoders = default_encoder_registry().all();
     let plugin_encoders = plugin_registry
         .build_encoders()
         .map_err(|error| io::Error::other(format!("{error:?}")))?;
 
-    let encoders = merge_encoders(builtin_encoders, plugin_encoders);
-    materialize_plan_with_encoders(plan, &encoders)
+    materialize_plan_with_encoders(plan, &plugin_encoders)
 }
 
 pub fn materialize_plan_with_encoders(
@@ -39,14 +35,6 @@ pub fn materialize_plan_with_encoders(
     let namespace = Namespace::validate(&plan.entries)?;
     let children = materialize_entries(&plan.entries, &namespace, encoders)?;
     Ok(VfsDirectory::with_children("", children))
-}
-
-fn merge_encoders(
-    mut builtin: Vec<Box<dyn OutputEncoder>>,
-    plugins: Vec<Box<dyn OutputEncoder>>,
-) -> Vec<Box<dyn OutputEncoder>> {
-    builtin.extend(plugins);
-    builtin
 }
 
 fn materialize_entries(

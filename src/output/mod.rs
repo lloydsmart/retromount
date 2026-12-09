@@ -1,5 +1,4 @@
 pub mod capabilities;
-pub mod chd_passthrough_encoder;
 pub mod encode;
 pub mod encoder_registry;
 pub mod materialize;

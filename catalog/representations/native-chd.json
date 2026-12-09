@@ -8,6 +8,7 @@
   "shapes": [
     "atomic_set"
   ],
+  "primary_is_input": true,
   "primary_role": "primary",
   "suffixes": [
     "chd"
@@ -21,6 +22,9 @@
     "sbi": {
       "min": 0,
       "max": 1,
+      "complete_extent": "sbi",
+      "suffix": "sbi",
+      "same_stem": true,
       "referenced_by_primary": false
     }
   },
