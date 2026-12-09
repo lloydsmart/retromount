@@ -1,0 +1,62 @@
+version: 2
+name: opl
+document: {id: retromount.opl, major: 1}
+intake: {id: retromount.logical-optical, major: 1}
+rules:
+- do: for_each
+  select: items
+  rules:
+  - do: directory
+    name: DVD
+    mode: shared
+    create: always
+    rules:
+    - do: when
+      predicate:
+        test: all
+        predicates:
+        - test: platform
+          is: {id: retromount.ps2, major: 1}
+        - {test: part_count, min: 1, max: 1}
+      rules:
+      - do: for_each
+        select: parts
+        rules:
+        - do: when
+          predicate: {test: media, is: dvd}
+          rules:
+          - do: emit
+            shape: file
+            contract: {id: retromount.logical-iso, major: 1}
+            stem: '{game_title}'
+            suffix_mode: if_missing
+            input:
+              from: view
+              view: {kind: logical_sectors, sector_size: 2048}
+  - do: directory
+    name: CD
+    mode: shared
+    create: always
+    rules:
+    - do: when
+      predicate:
+        test: all
+        predicates:
+        - test: platform
+          is: {id: retromount.ps2, major: 1}
+        - {test: part_count, min: 1, max: 1}
+      rules:
+      - do: for_each
+        select: parts
+        rules:
+        - do: when
+          predicate: {test: media, is: cd}
+          rules:
+          - do: emit
+            shape: file
+            contract: {id: retromount.logical-iso, major: 1}
+            stem: '{game_title}'
+            suffix_mode: if_missing
+            input:
+              from: view
+              view: {kind: logical_sectors, sector_size: 2048}

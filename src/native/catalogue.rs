@@ -45,8 +45,121 @@ pub struct Identity<I> {
     pub name: String,
 }
 
+use crate::core::content::DiscMedia;
+use crate::output::v2::PresentationSpec;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntakeContext {
+    pub platform: Option<Contract<PlatformId>>,
+    pub input_format: Option<Contract<InputFormatId>>,
+    pub media: Option<DiscMedia>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntakeProfile {
+    schema_version: u16,
+    pub contract: Contract<IntakeProfileId>,
+    pub formats: BTreeSet<Contract<InputFormatId>>,
+    #[serde(default)]
+    pub defaults: IntakeContext,
+    #[serde(default)]
+    pub requires: IntakeContext,
+    #[serde(default)]
+    pub require_cue_logical_projection: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alias {
+    schema_version: u16,
+    pub contract: Contract<String>,
+    pub target: Contract<PresentationId>,
+}
+
+fn conflicts<T: PartialEq>(default: &Option<T>, requirement: &Option<T>) -> bool {
+    default
+        .as_ref()
+        .zip(requirement.as_ref())
+        .is_some_and(|(d, r)| d != r)
+}
+
+impl Definition for IntakeProfile {
+    type Id = IntakeProfileId;
+    fn validate(&self) -> Result<&Contract<Self::Id>, &'static str> {
+        if self.formats.is_empty()
+            || [&self.defaults.input_format, &self.requires.input_format]
+                .into_iter()
+                .flatten()
+                .any(|f| !self.formats.contains(f))
+        {
+            return Err(
+                "profile needs admitted input formats including its required/default format",
+            );
+        }
+        if conflicts(&self.defaults.platform, &self.requires.platform)
+            || conflicts(&self.defaults.media, &self.requires.media)
+            || conflicts(&self.defaults.input_format, &self.requires.input_format)
+        {
+            return Err("intake defaults conflict with requirements");
+        }
+        Ok(&self.contract)
+    }
+}
+impl Definition for Alias {
+    type Id = String;
+    fn validate(&self) -> Result<&Contract<Self::Id>, &'static str> {
+        if self.contract.major.get() != 1
+            || self.contract.id.is_empty()
+            || !self
+                .contract
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("expected a short presentation alias at major 1");
+        }
+        Ok(&self.contract)
+    }
+}
+impl Definition for PresentationSpec {
+    type Id = PresentationId;
+    fn validate(&self) -> Result<&Contract<Self::Id>, &'static str> {
+        self.document
+            .as_ref()
+            .ok_or("installed presentation needs a document contract")
+    }
+    fn accepts(path: &Path) -> bool {
+        matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("yaml" | "yml" | "json")
+        )
+    }
+    fn parse(bytes: &[u8]) -> io::Result<Self> {
+        PresentationSpec::parse(std::str::from_utf8(bytes).map_err(io::Error::other)?)
+    }
+}
+
 trait Definition: DeserializeOwned + Eq {
     type Id: Clone + Ord;
+    fn accepts(path: &Path) -> bool {
+        path.extension().is_some_and(|e| e == "json")
+    }
+    fn parse(bytes: &[u8]) -> io::Result<Self> {
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: u16,
+        }
+        let header: Header = serde_json::from_slice(bytes)?;
+        if header.schema_version != 1 {
+            return Err(io::Error::other(format!(
+                "unsupported definition schema {}",
+                header.schema_version
+            )));
+        }
+        Ok(serde_json::from_slice(bytes)?)
+    }
     fn validate(&self) -> Result<&Contract<Self::Id>, &'static str>;
 }
 
@@ -171,6 +284,44 @@ impl<I: Ord, D> Definitions<I, D> {
             None => Err(DefinitionError::Missing),
         }
     }
+    fn check_references(
+        &self,
+        errors: &mut BTreeMap<PathBuf, String>,
+        check: impl Fn(&D) -> io::Result<()>,
+    ) {
+        for variant in self.0.values().flat_map(|r| &r.variants) {
+            if let Err(e) = check(&variant.definition) {
+                for path in &variant.origins {
+                    errors.insert(path.clone(), e.to_string());
+                }
+            }
+        }
+    }
+    pub(crate) fn require(&self, key: &Contract<I>, kind: &str) -> io::Result<&D>
+    where
+        I: std::fmt::Display,
+    {
+        self.get(key).map_err(|e| {
+            let origins = self
+                .0
+                .get(key)
+                .into_iter()
+                .flat_map(|r| &r.variants)
+                .flat_map(|v| &v.origins)
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>();
+            io::Error::other(format!(
+                "{e:?} {kind} {}@{}{}",
+                key.id,
+                key.major,
+                if origins.is_empty() {
+                    String::new()
+                } else {
+                    format!(" at {}", origins.join(", "))
+                }
+            ))
+        })
+    }
     fn has_conflicts(&self) -> bool {
         self.0.values().any(|r| r.variants.len() > 1)
     }
@@ -184,19 +335,18 @@ pub enum DefinitionError {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Catalogue {
-    roots: Vec<Root>,
+    pub(super) roots: Vec<Root>,
     pub representations: Definitions<RepresentationId, Representation>,
     pub containers: Definitions<ContainerId, Identity<ContainerId>>,
     pub inputs: Definitions<InputFormatId, Identity<InputFormatId>>,
     pub platforms: Definitions<PlatformId, Identity<PlatformId>>,
+    pub presentations: Definitions<PresentationId, PresentationSpec>,
+    pub profiles: Definitions<IntakeProfileId, IntakeProfile>,
+    pub aliases: Definitions<String, Alias>,
     pub diagnostics: BTreeMap<PathBuf, String>,
 }
 
 fn read_definition<D: Definition>(path: &Path) -> io::Result<D> {
-    #[derive(Deserialize)]
-    struct Header {
-        schema_version: u16,
-    }
     if !path.symlink_metadata()?.is_file() || path.canonicalize()? != path {
         return Err(io::Error::other("expected a regular local definition file"));
     }
@@ -207,14 +357,7 @@ fn read_definition<D: Definition>(path: &Path) -> io::Result<D> {
     if bytes.len() > MAX_CONTROL_BYTES {
         return Err(io::Error::other("definition exceeds size limit"));
     }
-    let header: Header = serde_json::from_slice(&bytes)?;
-    if header.schema_version != 1 {
-        return Err(io::Error::other(format!(
-            "unsupported definition schema {}",
-            header.schema_version
-        )));
-    }
-    Ok(serde_json::from_slice(&bytes)?)
+    D::parse(&bytes)
 }
 
 fn load<D: Definition>(
@@ -234,7 +377,7 @@ fn load<D: Definition>(
     let mut files = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "json") {
+        if D::accepts(&path) {
             files.push(path);
             if files.len() > 1024 {
                 return Err(io::Error::other("more than 1024 definitions in directory"));
@@ -275,7 +418,7 @@ impl Catalogue {
         let mut seen = BTreeSet::new();
         for (path, explicit) in roots {
             let root = Root::search(path, explicit, &mut seen, |base| {
-                // Check the root itself even when all four optional domains are absent.
+                // Check the root itself even when all optional domains are absent.
                 fs::read_dir(base)?;
                 for (domain, result) in [
                     (
@@ -283,6 +426,30 @@ impl Catalogue {
                         load(
                             base.join("representations"),
                             &mut catalogue.representations,
+                            &mut catalogue.diagnostics,
+                        ),
+                    ),
+                    (
+                        "intake-profiles",
+                        load(
+                            base.join("intake-profiles"),
+                            &mut catalogue.profiles,
+                            &mut catalogue.diagnostics,
+                        ),
+                    ),
+                    (
+                        "presentations",
+                        load(
+                            base.join("presentations"),
+                            &mut catalogue.presentations,
+                            &mut catalogue.diagnostics,
+                        ),
+                    ),
+                    (
+                        "aliases",
+                        load(
+                            base.join("aliases"),
+                            &mut catalogue.aliases,
                             &mut catalogue.diagnostics,
                         ),
                     ),
@@ -321,13 +488,97 @@ impl Catalogue {
             });
             catalogue.roots.push(root);
         }
+        let mut errors = BTreeMap::new();
         catalogue
+            .presentations
+            .check_references(&mut errors, |doc| {
+                catalogue.profiles.require(&doc.intake, "intake profile")?;
+                doc.check_catalogue(&catalogue)
+            });
+        catalogue.aliases.check_references(&mut errors, |alias| {
+            catalogue
+                .presentations
+                .require(&alias.target, "presentation")
+                .map(|_| ())
+        });
+        catalogue.profiles.check_references(&mut errors, |profile| {
+            for format in &profile.formats {
+                catalogue.inputs.require(format, "input format")?;
+            }
+            for platform in [&profile.defaults.platform, &profile.requires.platform]
+                .into_iter()
+                .flatten()
+            {
+                catalogue.platforms.require(platform, "platform")?;
+            }
+            Ok(())
+        });
+        catalogue.diagnostics.extend(errors);
+        catalogue
+    }
+
+    pub(crate) fn has_document(&self, reference: &str) -> bool {
+        reference.parse::<PresentationId>().is_ok_and(|id| {
+            self.presentations.0.contains_key(&Contract {
+                id,
+                major: std::num::NonZeroU16::MIN,
+            })
+        })
+    }
+
+    pub fn presentation(&self, reference: &str) -> io::Result<PresentationSpec> {
+        let key = if let Ok(id) = reference
+            .split('@')
+            .next()
+            .unwrap_or(reference)
+            .parse::<PresentationId>()
+        {
+            let major = reference
+                .split_once('@')
+                .map_or(Ok(std::num::NonZeroU16::MIN), |(_, n)| n.parse())
+                .map_err(io::Error::other)?;
+            Contract { id, major }
+        } else {
+            let key = Contract {
+                id: reference.to_string(),
+                major: std::num::NonZeroU16::MIN,
+            };
+            let record = self.aliases.0.get(&key).ok_or_else(|| io::Error::other(format!(
+                "missing presentation alias {reference:?} in catalogue roots {:?}; install the standard catalogue or supply --catalogue-root",self.roots)))?;
+            match record.variants.as_slice() {
+                [one] => one.definition.target.clone(),
+                many => {
+                    return Err(io::Error::other(format!(
+                        "ambiguous presentation alias {reference}: {}",
+                        many.iter()
+                            .map(|v| format!(
+                                "{}@{}",
+                                v.definition.target.id, v.definition.target.major
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )))
+                }
+            }
+        };
+        self.presentations
+            .require(&key, "presentation")
+            .cloned()
+            .map_err(|reason| {
+                io::Error::other(format!(
+                    "{reason}; catalogue diagnostics: {:?}",
+                    self.diagnostics
+                ))
+            })
     }
 
     pub fn has_errors(&self) -> bool {
         self.roots.iter().any(Root::failed)
             || !self.diagnostics.is_empty()
             || self.representations.has_conflicts()
+            || self.presentations.has_conflicts()
+            || self.profiles.has_conflicts()
+            || self.aliases.has_conflicts()
             || self.inputs.has_conflicts()
             || self.platforms.has_conflicts()
             || self.containers.has_conflicts()

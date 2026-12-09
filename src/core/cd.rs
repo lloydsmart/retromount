@@ -99,7 +99,7 @@ pub struct CdDisc {
 }
 
 impl CdDisc {
-    pub fn opl_logical_track(&self) -> Option<&CdTrack> {
+    pub fn lossless_logical_track(&self) -> Option<&CdTrack> {
         let [track] = self.tracks.as_slice() else {
             return None;
         };
@@ -153,19 +153,19 @@ mod tests {
             tracks: vec![data.clone()],
             sbi: None,
         }
-        .opl_logical_track()
+        .lossless_logical_track()
         .is_some());
         assert!(CdDisc {
             tracks: vec![data.clone(), audio],
             sbi: None,
         }
-        .opl_logical_track()
+        .lossless_logical_track()
         .is_none());
         assert!(CdDisc {
             tracks: vec![],
             sbi: None,
         }
-        .opl_logical_track()
+        .lossless_logical_track()
         .is_none());
     }
 

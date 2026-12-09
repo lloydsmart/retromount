@@ -43,7 +43,7 @@ pub enum NormalizedContentKind {
     Text,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all(deserialize = "snake_case"))]
 pub enum Platform {
     Snes,
@@ -52,6 +52,30 @@ pub enum Platform {
     Nes,
     Megadrive,
     Unknown,
+    #[serde(untagged)]
+    Catalogue(
+        retromount_protocol::native::contracts::Contract<
+            retromount_protocol::native::contracts::PlatformId,
+        >,
+    ),
+}
+
+impl Platform {
+    pub fn catalogue_key(
+        &self,
+    ) -> retromount_protocol::native::contracts::Contract<
+        retromount_protocol::native::contracts::PlatformId,
+    > {
+        if let Self::Catalogue(key) = self {
+            return key.clone();
+        }
+        retromount_protocol::native::contracts::Contract {
+            id: format!("retromount.{self}")
+                .parse()
+                .expect("standard platform ID"),
+            major: std::num::NonZeroU16::MIN,
+        }
+    }
 }
 
 impl fmt::Display for Platform {
@@ -63,6 +87,7 @@ impl fmt::Display for Platform {
             Self::Nes => "nes",
             Self::Megadrive => "megadrive",
             Self::Unknown => "unknown",
+            Self::Catalogue(key) => return write!(f, "{}", key.id),
         };
 
         write!(f, "{value}")

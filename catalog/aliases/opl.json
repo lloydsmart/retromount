@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "id": "opl",
+    "major": 1
+  },
+  "target": {
+    "id": "retromount.opl",
+    "major": 1
+  }
+}

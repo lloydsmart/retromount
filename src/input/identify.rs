@@ -1,7 +1,7 @@
 use crate::core::source::SourceObject;
 use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum InputIdentity {
     File,
     Directory,

@@ -25,7 +25,8 @@ pub fn host_usage() -> Usage {
     HOST_USED.lock().unwrap().clone()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Budget {
     pub slots: usize,
     pub bytes: usize,

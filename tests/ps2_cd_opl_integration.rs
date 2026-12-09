@@ -124,7 +124,9 @@ fn rejects_mixed_mode_cds_that_opl_cannot_represent() {
     .unwrap_err();
 
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-    assert!(error.to_string().contains("OPL cannot represent"));
+    assert!(error
+        .to_string()
+        .contains("required lossless 2048-byte ISO projection"));
 }
 
 #[test]

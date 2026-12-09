@@ -87,26 +87,19 @@ just stage-dev "$work/prefix"
 python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
-The staging task refuses existing prefixes. The smoke test checks the seven
-files and their modes, copies the README example's LICENSE into a separate
-temporary working directory, and runs the staged host there. It then repeats
-inspect with `--json --presentation flat --plugin-dir <prefix>/lib/retromount/providers/inline-fixture`
-and checks the exact synthetic inline bytes. It inventories the staged native bundle, explicitly enables the fixture and verifies all three roles on one serving PID and generation.
+The stage contains the host under `bin/`, the test-only fixture bundle under
+`lib/retromount/providers/inline-fixture/`, and the standard data under
+`share/retromount/catalog/`. Executables have mode 0755 and data files 0644.
+The stager lists every asset explicitly and requires a fresh prefix.
+[Staging inventory](scripts/stage_dev.py)
 
-```text
-bin/retromount                                            0755
-lib/retromount/providers/inline-fixture/provider.json     0644
-lib/retromount/providers/inline-fixture/retromount-fixture-provider  0755
-share/retromount/catalog/inputs/synthetic-format.json     0644
-share/retromount/catalog/representations/wrapped-bytes.json  0644
-share/retromount/catalog/presentations/duckstation.yaml   0644
-share/retromount/catalog/presentations/opl.yaml           0644
-```
-
-For the descriptor, search roots, CLI flags and negotiation frames, see the
-[native provider contract](docs/architecture/native-provider-protocol.md).
-The built-in presentation aliases use the embedded YAML. Official packages
-exclude the synthetic fixture.
+The smoke test runs the staged host in a separate temporary directory with an
+empty PATH and isolated user data. It checks each presentation by alias, ID
+and file, removes the profiles from a copy to test the diagnostic, verifies
+the native serving generation and checks the exact IPC v1 fixture bytes.
+Cargo supplies the checkout's data root for development. For direct binary
+execution, install the catalogue or pass `--catalogue-root`.
+[Native provider contract](docs/architecture/native-provider-protocol.md)
 
 ## Submitting changes
 

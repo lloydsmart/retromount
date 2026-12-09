@@ -1,227 +1,188 @@
 mod native_cli;
-
 use log::{debug, info};
-use std::path::PathBuf;
-
-use retromount::core::content::{
-    ContentMeta, GamePart, NormalizedContent, Platform as ContentPlatform,
+use retromount::{
+    core::content::{ContentMeta, GamePart, NormalizedContent},
+    engine::{
+        components::{key, Composer},
+        inspect::inspect,
+        mount::{mount_session, prepare_mount},
+        plugins::load_plugin_registry,
+        preview::{build_input_source, preview, write_vfs_tree},
+    },
+    RetromountError, ViewConfig,
 };
-use retromount::core::normalizer::NormalizationOptions;
-use retromount::core::platform::Platform as ConfigPlatform;
-use retromount::engine::bootstrap::load_presentation;
-use retromount::engine::components::pipeline_components_with_media;
-use retromount::engine::inspect::{run_phase3_inspect, run_phase3_inspect_with_plugins};
-use retromount::engine::mount::{run_mount_command, run_mount_command_with_plugins};
-use retromount::engine::pipeline::{run_pipeline_with_presentation_options, PipelineOptions};
-use retromount::engine::plugins::load_plugin_registry;
-use retromount::engine::preview::{
-    build_input_source, run_phase3_preview, run_phase3_preview_with_plugins, write_vfs_tree,
+use retromount_protocol::native::contracts::{Contract, PlatformId};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
 };
-use retromount::{RetromountError, ViewConfig};
 
+fn invalid(msg: impl Into<String>) -> RetromountError {
+    RetromountError::LoadError(msg.into())
+}
 fn main() -> Result<(), RetromountError> {
     env_logger::init();
-
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
-        [] => run_configured_views(),
-        [command, rest @ ..] if command == "providers" => Ok(native_cli::run(rest)?),
-
-        [command, path] if command.to_string_lossy() == "phase3-preview" => {
-            let path = PathBuf::from(path);
-            run_phase3_preview(&path)
-        }
-        [command, path, plugin_flag, plugin_dir]
-            if command.to_string_lossy() == "phase3-preview"
-                && plugin_flag.to_string_lossy() == "--plugin-dir" =>
+        [] => run_configured_views(Path::new("retromount.yaml"), false),
+        [flag, file] if flag == "--config" => run_configured_views(Path::new(file), true),
+        [cmd, rest @ ..] if cmd == "providers" => Ok(native_cli::run(rest)?),
+        [cmd, input, rest @ ..]
+            if cmd == "inspect" || cmd == "phase3-preview" || cmd == "mount" =>
         {
-            let path = PathBuf::from(path);
-            let plugin_dir = PathBuf::from(plugin_dir);
-            let plugin_registry = load_plugin_registry(&plugin_dir)?;
-            run_phase3_preview_with_plugins(&path, Some(&plugin_registry))
+            run_command(cmd, Path::new(input), rest)
         }
-
-        [command, path] if command.to_string_lossy() == "inspect" => {
-            let path = PathBuf::from(path);
-            run_phase3_inspect(&path, false, "grouped")
-        }
-        [command, path, flag]
-            if command.to_string_lossy() == "inspect" && flag.to_string_lossy() == "--json" =>
-        {
-            let path = PathBuf::from(path);
-            run_phase3_inspect(&path, true, "grouped")
-        }
-        [command, path, view_flag, view]
-            if command.to_string_lossy() == "inspect" && is_presentation_flag(view_flag) =>
-        {
-            let path = PathBuf::from(path);
-            let presentation_name = parse_presentation_reference(view)?;
-            run_phase3_inspect(&path, false, &presentation_name)
-        }
-        [command, path, flag, view_flag, view]
-            if command.to_string_lossy() == "inspect"
-                && flag.to_string_lossy() == "--json"
-                && is_presentation_flag(view_flag) =>
-        {
-            let path = PathBuf::from(path);
-            let presentation_name = parse_presentation_reference(view)?;
-            run_phase3_inspect(&path, true, &presentation_name)
-        }
-        [command, path, plugin_flag, plugin_dir]
-            if command.to_string_lossy() == "inspect"
-                && plugin_flag.to_string_lossy() == "--plugin-dir" =>
-        {
-            let path = PathBuf::from(path);
-            let plugin_dir = PathBuf::from(plugin_dir);
-            let plugin_registry = load_plugin_registry(&plugin_dir)?;
-            run_phase3_inspect_with_plugins(&path, false, "grouped", Some(&plugin_registry))
-        }
-        [command, path, json_flag, plugin_flag, plugin_dir]
-            if command.to_string_lossy() == "inspect"
-                && json_flag.to_string_lossy() == "--json"
-                && plugin_flag.to_string_lossy() == "--plugin-dir" =>
-        {
-            let path = PathBuf::from(path);
-            let plugin_dir = PathBuf::from(plugin_dir);
-            let plugin_registry = load_plugin_registry(&plugin_dir)?;
-            run_phase3_inspect_with_plugins(&path, true, "grouped", Some(&plugin_registry))
-        }
-        [command, path, view_flag, view, plugin_flag, plugin_dir]
-            if command.to_string_lossy() == "inspect"
-                && is_presentation_flag(view_flag)
-                && plugin_flag.to_string_lossy() == "--plugin-dir" =>
-        {
-            let path = PathBuf::from(path);
-            let presentation_name = parse_presentation_reference(view)?;
-            let plugin_dir = PathBuf::from(plugin_dir);
-            let plugin_registry = load_plugin_registry(&plugin_dir)?;
-            run_phase3_inspect_with_plugins(&path, false, &presentation_name, Some(&plugin_registry))
-        }
-        [command, path, json_flag, view_flag, view, plugin_flag, plugin_dir]
-            if command.to_string_lossy() == "inspect"
-                && json_flag.to_string_lossy() == "--json"
-                && is_presentation_flag(view_flag)
-                && plugin_flag.to_string_lossy() == "--plugin-dir" =>
-        {
-            let path = PathBuf::from(path);
-            let presentation_name = parse_presentation_reference(view)?;
-            let plugin_dir = PathBuf::from(plugin_dir);
-            let plugin_registry = load_plugin_registry(&plugin_dir)?;
-            run_phase3_inspect_with_plugins(&path, true, &presentation_name, Some(&plugin_registry))
-        }
-
-        [command, input, mountpoint] if command.to_string_lossy() == "mount" => {
-            let input = PathBuf::from(input);
-            let mountpoint = PathBuf::from(mountpoint);
-            run_mount_command(&input, &mountpoint, "grouped")
-        }
-        [command, input, mountpoint, view_flag, view]
-            if command.to_string_lossy() == "mount" && is_presentation_flag(view_flag) =>
-        {
-            let input = PathBuf::from(input);
-            let mountpoint = PathBuf::from(mountpoint);
-            let presentation_name = parse_presentation_reference(view)?;
-            run_mount_command(&input, &mountpoint, &presentation_name)
-        }
-        [command, input, mountpoint, plugin_flag, plugin_dir]
-            if command.to_string_lossy() == "mount"
-                && plugin_flag.to_string_lossy() == "--plugin-dir" =>
-        {
-            let input = PathBuf::from(input);
-            let mountpoint = PathBuf::from(mountpoint);
-            let plugin_dir = PathBuf::from(plugin_dir);
-            let plugin_registry = load_plugin_registry(&plugin_dir)?;
-            run_mount_command_with_plugins(&input, &mountpoint, "grouped", Some(&plugin_registry))
-        }
-        [command, input, mountpoint, view_flag, view, plugin_flag, plugin_dir]
-            if command.to_string_lossy() == "mount"
-                && is_presentation_flag(view_flag)
-                && plugin_flag.to_string_lossy() == "--plugin-dir" =>
-        {
-            let input = PathBuf::from(input);
-            let mountpoint = PathBuf::from(mountpoint);
-            let presentation_name = parse_presentation_reference(view)?;
-            let plugin_dir = PathBuf::from(plugin_dir);
-            let plugin_registry = load_plugin_registry(&plugin_dir)?;
-            run_mount_command_with_plugins(
-                &input,
-                &mountpoint,
-                &presentation_name,
-                Some(&plugin_registry),
-            )
-        }
-
-        _ => Err(RetromountError::LoadError(
-            "usage:\n  retromount\n  retromount providers <inventory|verify> [options]\n  retromount phase3-preview <path> [--plugin-dir <dir>]\n  retromount inspect <path> [--json] [--presentation <name|file>] [--plugin-dir <dir>]\n  retromount mount <input> <mountpoint> [--presentation <name|file>] [--plugin-dir <dir>]"
-                .to_string(),
-        )),
+        _ => Err(invalid(concat!(
+            "usage: retromount [--config FILE] | providers <inventory|verify> | ",
+            "inspect INPUT | phase3-preview INPUT | mount INPUT MOUNTPOINT ",
+            "[--presentation NAME|FILE] [--catalogue-root DIR]"
+        ))),
     }
 }
 
-fn is_presentation_flag(value: &std::ffi::OsStr) -> bool {
-    matches!(
-        value.to_string_lossy().as_ref(),
-        "--presentation" | "--view"
-    )
+fn platform(value: &str) -> std::io::Result<Contract<PlatformId>> {
+    let lower = value.to_ascii_lowercase();
+    key(match lower.as_str() {
+        "playstation" => "ps1",
+        "playstation2" => "ps2",
+        "supernintendo" | "super_nintendo" => "snes",
+        "genesis" | "mega_drive" => "megadrive",
+        // The legacy view configuration accepted these spellings as unknown.
+        "dreamcast" | "dc" | "gamecube" | "gc" | "wii" | "pc" => "unknown",
+        _ => &lower,
+    })
 }
-
-fn parse_presentation_reference(value: &std::ffi::OsStr) -> Result<String, RetromountError> {
-    let value = value.to_string_lossy().to_string();
-
-    load_presentation(&value)
-        .map(|_| value)
-        .map_err(RetromountError::LoadError)
-}
-
-fn run_configured_views() -> Result<(), RetromountError> {
-    let config_path = PathBuf::from("retromount.yaml");
-    debug!("Loading config from: {:?}", config_path);
-
-    let file = std::fs::File::open(&config_path)?;
-    let config: Vec<ViewConfig> = serde_yaml::from_reader(file)?;
-
-    info!("Loaded {} view(s) from config", config.len());
-
-    for view in &config {
-        let presentation_name = presentation_reference_for_view(view)?;
-
-        info!("View: {}", view.name);
-        info!("  Source: {}", view.source.display());
-        info!("  Mount: {}", view.mount.display());
-        info!("  Presentation: {}", presentation_name);
-
-        let components = pipeline_components_with_media(presentation_name, view.media)?;
-        let source = build_input_source(&view.source)?;
-
-        let trace = run_pipeline_with_presentation_options(
-            source.as_ref(),
-            components.identifier.as_ref(),
-            components.decoder.as_ref(),
-            &components.presentation,
-            &components.policy,
-            &pipeline_options_for_view(view),
+fn run_command(command: &OsString, input: &Path, args: &[OsString]) -> Result<(), RetromountError> {
+    let mut args = args.iter();
+    let mut composer = Composer::default();
+    let mount = if command == "mount" {
+        Some(Path::new(
+            args.next()
+                .ok_or_else(|| invalid("mount requires a mountpoint"))?,
+        ))
+    } else {
+        None
+    };
+    let mut reference = None;
+    let mut plugin_dir = None;
+    let mut json = false;
+    while let Some(flag) = args.next() {
+        let flag = flag.to_str().ok_or_else(|| invalid("invalid option"))?;
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| invalid(format!("missing value for {flag}")))
+        };
+        let string = |s: &OsString| {
+            s.clone()
+                .into_string()
+                .map_err(|_| invalid("option requires a Unicode value"))
+        };
+        match flag {
+            "--presentation" | "--view" if reference.is_none() => {
+                reference = Some(string(value()?)?)
+            }
+            "--presentation" | "--view" => {
+                return Err(invalid("specify only one of --presentation and --view"))
+            }
+            "--json" if command == "inspect" => json = true,
+            "--plugin-dir" => plugin_dir = Some(PathBuf::from(value()?)),
+            "--catalogue-root" => composer.discovery.catalogue_roots.push(value()?.into()),
+            "--provider-root" => composer.discovery.extra_roots.push(value()?.into()),
+            "--explicit-roots-only" => composer.discovery.explicit_only = true,
+            "--platform" => composer.context.platform = Some(platform(&string(value()?)?)?),
+            "--input-format" => composer.context.input_format = Some(key(&string(value()?)?)?),
+            "--media" => {
+                composer.context.media = Some(match string(value()?)?.as_str() {
+                    "cd" => retromount::core::content::DiscMedia::Cd,
+                    "dvd" => retromount::core::content::DiscMedia::Dvd,
+                    _ => return Err(invalid("expected --media cd or dvd")),
+                })
+            }
+            "--enable-provider" | "--disable-provider" => {
+                composer
+                    .providers
+                    .enabled
+                    .insert(string(value()?)?, flag == "--enable-provider");
+            }
+            "--prefer-provider" | "--pin-operation" => {
+                let v = string(value()?)?;
+                let (id, op) = v.split_once('=').ok_or_else(|| {
+                    invalid("expected representation=provider or representation=operation")
+                })?;
+                let map = if flag == "--prefer-provider" {
+                    &mut composer.providers.preferred
+                } else {
+                    &mut composer.providers.pins
+                };
+                map.insert(id.into(), op.into());
+            }
+            _ => return Err(invalid(format!("unknown option {flag}"))),
+        }
+    }
+    let reference = reference.as_deref().unwrap_or("grouped");
+    let plugins = plugin_dir
+        .as_deref()
+        .map(load_plugin_registry)
+        .transpose()?;
+    if let Some(mount) = mount {
+        mount_session(
+            prepare_mount(input, reference, &composer, plugins.as_ref())?,
+            mount,
         )
-        .map_err(RetromountError::ConfigFileError)?;
+    } else if command == "inspect" {
+        inspect(input, json, reference, &composer, plugins.as_ref())
+    } else {
+        preview(input, reference, &composer, plugins.as_ref())
+    }
+}
 
+fn run_configured_views(config_path: &Path, explicit: bool) -> Result<(), RetromountError> {
+    debug!("Loading config from: {:?}", config_path);
+    let base = config_path.parent().unwrap_or(Path::new("."));
+    let config: Vec<ViewConfig> = serde_yaml::from_reader(std::fs::File::open(config_path)?)?;
+    info!("Loaded {} view(s) from config", config.len());
+    for view in config {
+        let reference = presentation_reference_for_view(&view)?.to_owned();
+        if let Some(old) = &view.encoder {
+            eprintln!("view '{}': legacy encoder setting '{old}' is ignored; use provider_policy for local selection",view.name);
+        }
+        if !explicit && (!view.provider_roots.is_empty() || view.runtime_limits.is_some()) {
+            return Err(invalid(
+                "provider_roots and runtime_limits require an explicitly selected --config file",
+            ));
+        }
+        let mut composer = Composer {
+            document_base: base.to_path_buf(),
+            providers: view.provider_policy,
+            budget: view.runtime_limits.unwrap_or_default(),
+            ..Default::default()
+        };
+        composer.discovery.extra_roots = view.provider_roots.iter().map(|p| base.join(p)).collect();
+        composer.discovery.catalogue_roots =
+            view.catalogue_roots.iter().map(|p| base.join(p)).collect();
+        composer.discovery.explicit_only = view.explicit_roots_only;
+        composer.context.media = view.media;
+        composer.context.platform = view.platform.as_deref().map(platform).transpose()?;
+        composer.context.input_format = view.input_format.as_deref().map(key).transpose()?;
+        let source = base.join(&view.source);
+        info!("View: {}", view.name);
+        info!("  Source: {}", source.display());
+        info!("  Mount: {}", base.join(view.mount).display());
+        info!("  Presentation: {}", reference);
+        let trace = composer
+            .prepare(build_input_source(&source)?.as_ref(), &reference, None)
+            .map_err(|e| invalid(e.to_string()))?;
         info!("  Objects: {}", trace.objects.len());
         info!("  Normalized content: {}", trace.normalized.len());
-
         for content in &trace.normalized {
             log_content_summary(content);
         }
-
         let mut rendered = Vec::new();
-        write_vfs_tree(&mut rendered, &trace.output_vfs)
-            .map_err(RetromountError::ConfigFileError)?;
-        let rendered = String::from_utf8(rendered)
-            .map_err(|err| RetromountError::LoadError(err.to_string()))?;
-
-        for line in rendered.lines() {
+        write_vfs_tree(&mut rendered, &trace.output_vfs)?;
+        for line in String::from_utf8_lossy(&rendered).lines() {
             info!("  VFS {}", line);
         }
     }
-
     Ok(())
 }
 
@@ -234,25 +195,6 @@ fn presentation_reference_for_view(view: &ViewConfig) -> Result<&str, Retromount
         (Some(presentation), None) => Ok(presentation),
         (None, Some(presenter)) => Ok(presenter),
         (None, None) => Ok("grouped"),
-    }
-}
-
-fn pipeline_options_for_view(view: &ViewConfig) -> PipelineOptions<'static> {
-    PipelineOptions {
-        normalization: NormalizationOptions {
-            platform_hint: Some(map_view_platform(&view.platform)),
-        },
-        plugin_registry: None,
-    }
-}
-
-fn map_view_platform(platform: &ConfigPlatform) -> ContentPlatform {
-    match platform {
-        ConfigPlatform::PlayStation => ContentPlatform::Ps1,
-        ConfigPlatform::PlayStation2 => ContentPlatform::Ps2,
-        ConfigPlatform::SuperNintendo => ContentPlatform::Snes,
-        ConfigPlatform::MegaDrive => ContentPlatform::Megadrive,
-        _ => ContentPlatform::Unknown,
     }
 }
 

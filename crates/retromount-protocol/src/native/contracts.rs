@@ -41,6 +41,8 @@ identifier!(ContainerId);
 identifier!(InputFormatId);
 identifier!(RepresentationId);
 identifier!(PlatformId);
+identifier!(PresentationId);
+identifier!(IntakeProfileId);
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

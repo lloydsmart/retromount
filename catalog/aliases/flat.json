@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "id": "flat",
+    "major": 1
+  },
+  "target": {
+    "id": "retromount.flat",
+    "major": 1
+  }
+}

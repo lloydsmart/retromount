@@ -8,6 +8,7 @@ use crate::input::identify::InputIdentity;
 #[derive(Default)]
 pub struct DecoderRegistry {
     decoders: Vec<Box<dyn InputDecoder>>,
+    admitted: Option<std::collections::BTreeSet<InputIdentity>>,
 }
 
 impl DecoderRegistry {
@@ -15,6 +16,12 @@ impl DecoderRegistry {
         Self::default()
     }
 
+    pub fn admitting(admitted: std::collections::BTreeSet<InputIdentity>) -> Self {
+        Self {
+            admitted: Some(admitted),
+            ..Default::default()
+        }
+    }
     pub fn register(&mut self, decoder: impl InputDecoder + 'static) {
         self.decoders.push(Box::new(decoder));
     }
@@ -22,9 +29,13 @@ impl DecoderRegistry {
 
 impl InputDecoder for DecoderRegistry {
     fn supports(&self, identity: &InputIdentity) -> bool {
-        self.decoders
-            .iter()
-            .any(|decoder| decoder.supports(identity))
+        self.admitted
+            .as_ref()
+            .is_none_or(|ids| ids.contains(identity))
+            && self
+                .decoders
+                .iter()
+                .any(|decoder| decoder.supports(identity))
     }
 
     fn decode(
@@ -32,6 +43,15 @@ impl InputDecoder for DecoderRegistry {
         object: &SourceObject,
         identity: &InputIdentity,
     ) -> Result<Vec<DecodedContent>, io::Error> {
+        if self
+            .admitted
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(identity))
+        {
+            return Err(io::Error::other(format!(
+                "input {identity:?} excluded by intake profile"
+            )));
+        }
         let decoder = self
             .decoders
             .iter()

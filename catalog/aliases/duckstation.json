@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "id": "duckstation",
+    "major": 1
+  },
+  "target": {
+    "id": "retromount.duckstation",
+    "major": 1
+  }
+}

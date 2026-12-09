@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "id": "retromount.general",
+    "major": 1
+  },
+  "formats": [
+    {
+      "id": "retromount.bytes",
+      "major": 1
+    },
+    {
+      "id": "retromount.text",
+      "major": 1
+    },
+    {
+      "id": "retromount.file",
+      "major": 1
+    },
+    {
+      "id": "retromount.cue",
+      "major": 1
+    },
+    {
+      "id": "retromount.chd",
+      "major": 1
+    },
+    {
+      "id": "retromount.iso",
+      "major": 1
+    }
+  ]
+}

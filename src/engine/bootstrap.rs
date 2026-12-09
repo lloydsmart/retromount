@@ -1,322 +1,65 @@
-use std::path::Path;
-
-use crate::output::capabilities::{ContentType, Format};
-use crate::output::presentation_file::{
-    load_presentation_file, parse_presentation_yaml, PresentationDocument,
+//! Presentation selection uses the same bounded parser for ordinary files and installed documents.
+use crate::{
+    native::catalogue::Catalogue,
+    output::{presentation_file::parse_presentation_yaml, v2::PresentationSpec},
 };
-use crate::output::presentation_spec::{
-    ArtifactSpec, FileRuleSpec, LayoutSpec, NamingSpec, PresentationSpec, SelectSpec,
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
 };
 
-const BUILT_IN_PRESENTATIONS: [&str; 4] = ["duckstation", "flat", "grouped", "opl"];
-const OPL_PRESENTATION: &str = include_str!("../../presentations/opl.yaml");
-const DUCKSTATION_PRESENTATION: &str = include_str!("../../presentations/duckstation.yaml");
-
-pub fn built_in_presentation_names() -> &'static [&'static str] {
-    &BUILT_IN_PRESENTATIONS
-}
-
-pub fn build_presentation_spec(name: &str) -> Result<PresentationSpec, String> {
-    Ok(load_presentation(name)?.spec)
-}
-
-pub fn load_presentation(reference: &str) -> Result<PresentationDocument, String> {
-    match reference {
-        "duckstation" => parse_presentation_yaml(DUCKSTATION_PRESENTATION).map_err(|error| {
-            format!("built-in presentation 'duckstation' failed validation: {error}")
-        }),
-        "flat" => Ok(PresentationDocument {
-            name: "flat".to_string(),
-            spec: PresentationSpec::new(LayoutSpec::Flat, built_in_file_rules()),
-        }),
-        "grouped" => Ok(PresentationDocument {
-            name: "grouped".to_string(),
-            spec: PresentationSpec::new(
-                LayoutSpec::GroupedByPlatformAndGame,
-                built_in_file_rules(),
-            ),
-        }),
-        "opl" => parse_presentation_yaml(OPL_PRESENTATION)
-            .map_err(|error| format!("built-in presentation 'opl' failed validation: {error}")),
-        _ if looks_like_presentation_path(reference) => {
-            load_presentation_file(Path::new(reference))
-                .map_err(|error| format!("failed to load presentation '{}': {error}", reference))
-        }
-        _ => Err(format!(
-            "unsupported view or presentation file '{reference}'; expected one of: {}",
-            built_in_presentation_names().join(", ")
-        )),
-    }
-}
-
-fn looks_like_presentation_path(reference: &str) -> bool {
+fn is_document_path(reference: &str) -> bool {
     let path = Path::new(reference);
-    path.is_file()
-        || path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml")
-            })
+    path.is_absolute()
+        || path.components().count() > 1
+        || path.extension().is_some_and(|s| {
+            s.eq_ignore_ascii_case("yaml")
+                || s.eq_ignore_ascii_case("yml")
+                || s.eq_ignore_ascii_case("json")
+        })
 }
 
-fn built_in_file_rules() -> Vec<FileRuleSpec> {
-    vec![
-        FileRuleSpec::new(
-            SelectSpec::GamesWithoutParts,
-            NamingSpec::GameName,
-            ArtifactSpec::new(ContentType::Game),
-        ),
-        FileRuleSpec::new(
-            SelectSpec::SingleRomGames,
-            NamingSpec::PartName,
-            ArtifactSpec::new(ContentType::Rom).with_format(Format::Bin),
-        ),
-        FileRuleSpec::new(
-            SelectSpec::SingleDiscGames,
-            NamingSpec::PartName,
-            ArtifactSpec::new(ContentType::Disc).with_format(Format::Bin),
-        ),
-        FileRuleSpec::new(
-            SelectSpec::MultiDiscGames,
-            NamingSpec::PartName,
-            ArtifactSpec::new(ContentType::Disc).with_format(Format::Bin),
-        ),
-        FileRuleSpec::new(
-            SelectSpec::MultiDiscGames,
-            NamingSpec::PlaylistName,
-            ArtifactSpec::new(ContentType::Playlist).with_format(Format::M3u),
-        ),
-        FileRuleSpec::new(
-            SelectSpec::Bytes,
-            NamingSpec::SourceName,
-            ArtifactSpec::new(ContentType::Bytes).with_format(Format::Bin),
-        ),
-        FileRuleSpec::new(
-            SelectSpec::Text,
-            NamingSpec::SourceName,
-            ArtifactSpec::new(ContentType::Text).with_format(Format::Text),
-        ),
-    ]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::content::{
-        ContentId, DiscMedia, DiscPart, GameContent, GamePart, LogicalDisc, NormalizedContent,
-        Platform,
-    };
-    use crate::core::reader_handle::ReaderHandle;
-    use crate::core::source::SourceRef;
-    use crate::core::vfs_reader::open_vfs_file;
-    use crate::output::materialize::materialize_plan;
-    use crate::output::plan::{GeneratedArtifact, PlanEntry, PlannedArtifactKind};
-    use crate::output::presentation_compile::compile_presentation_spec;
-    use crate::policy::PolicySet;
-    use crate::readers::inline_reader::InlineReader;
-
-    #[test]
-    fn exposes_stable_built_in_presentation_names() {
-        assert_eq!(
-            built_in_presentation_names(),
-            &["duckstation", "flat", "grouped", "opl"]
-        );
+pub fn load_presentation(
+    catalogue: &Catalogue,
+    reference: &str,
+    base: &Path,
+) -> io::Result<PresentationSpec> {
+    if catalogue.has_document(reference) || !is_document_path(reference) {
+        return catalogue.presentation(reference);
     }
-
-    #[test]
-    fn builds_expected_layout_for_each_built_in_presentation() {
-        assert_eq!(
-            build_presentation_spec("flat").unwrap().layout,
-            LayoutSpec::Flat
-        );
-        assert_eq!(
-            build_presentation_spec("grouped").unwrap().layout,
-            LayoutSpec::GroupedByPlatformAndGame
-        );
-        assert_eq!(
-            build_presentation_spec("duckstation").unwrap().layout,
-            LayoutSpec::LiteralRoot("PS1".to_string())
-        );
-        assert_eq!(
-            build_presentation_spec("opl").unwrap().layout,
-            LayoutSpec::Flat
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_built_in_presentation() {
-        let error = build_presentation_spec("unknown").unwrap_err();
-        assert_eq!(
-            error,
-            "unsupported view or presentation file 'unknown'; expected one of: duckstation, flat, grouped, opl"
-        );
-    }
-
-    #[test]
-    fn reports_a_missing_presentation_file_as_a_read_error() {
-        let error = load_presentation("/missing/presentation.yaml").unwrap_err();
-
-        assert!(error.contains("failed to read presentation"));
-        assert!(error.contains("/missing/presentation.yaml"));
-    }
-
-    #[test]
-    fn loads_an_external_presentation_file() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            file.path(),
-            r#"
-version: 1
-name: external-flat
-layout:
-  type: flat
-files:
-  - select:
-      type: bytes
-    naming:
-      type: source_name
-    artifact:
-      content_type: bytes
-      format: bin
-"#,
-        )
-        .unwrap();
-
-        let document = load_presentation(file.path().to_str().unwrap()).unwrap();
-
-        assert_eq!(document.name, "external-flat");
-        assert_eq!(document.spec.layout, LayoutSpec::Flat);
-    }
-
-    #[test]
-    fn compiled_flat_presentation_emits_multi_disc_playlist() {
-        let content = vec![NormalizedContent::Game(GameContent {
-            original: None,
-            id: ContentId::new("ff7"),
-            source: SourceRef::new("file:/roms/ff7-disc1.cue"),
-            title: "Final Fantasy VII".to_string(),
-            platform: Platform::Ps1,
-            parts: vec![
-                GamePart::Disc(DiscPart {
-                    original: None,
-                    native_chd: None,
-                    source: SourceRef::new("file:/roms/ff7-disc2.cue"),
-                    disc_number: 2,
-                    consumed_sources: vec![],
-                    cd_disc: None,
-                    logical_disc: None,
-                }),
-                GamePart::Disc(DiscPart {
-                    original: None,
-                    native_chd: None,
-                    source: SourceRef::new("file:/roms/ff7-disc1.cue"),
-                    disc_number: 1,
-                    consumed_sources: vec![],
-                    cd_disc: None,
-                    logical_disc: None,
-                }),
-            ],
-            consumed_sources: vec![],
-        })];
-
-        let presentation = build_presentation_spec("flat").unwrap();
-        let plan = compile_presentation_spec(&presentation, &content, &PolicySet::default());
-
-        assert_eq!(plan.entries.len(), 3);
-        let PlanEntry::File(playlist) = &plan.entries[2] else {
-            panic!("expected playlist file");
-        };
-        assert!(matches!(
-            playlist.artifact.kind,
-            PlannedArtifactKind::Generated(GeneratedArtifact::Playlist(_))
-        ));
-    }
-
-    #[test]
-    fn opl_presentation_materializes_live_ps2_dvd_iso() {
-        let disc_bytes = vec![0x5a; 4096];
-        let reader_bytes = disc_bytes.clone();
-        let content = vec![NormalizedContent::Game(GameContent {
-            original: None,
-            id: ContentId::new("ps2:game"),
-            source: SourceRef::new("file:/roms/ps2/Game.chd"),
-            title: "Game".to_string(),
-            platform: Platform::Ps2,
-            parts: vec![GamePart::Disc(DiscPart {
-                original: None,
-                native_chd: None,
-                source: SourceRef::new("file:/roms/ps2/Game.chd"),
-                disc_number: 1,
-                consumed_sources: vec![],
-                cd_disc: None,
-                logical_disc: Some(LogicalDisc {
-                    media: DiscMedia::Dvd,
-                    sector_size: 2048,
-                    sector_count: 2,
-                    content: ReaderHandle::new("test:opl-disc", move || {
-                        Ok(Box::new(InlineReader::new(reader_bytes.clone())))
-                    }),
-                }),
-            })],
-            consumed_sources: vec![],
-        })];
-
-        let presentation = build_presentation_spec("opl").unwrap();
-        let plan = compile_presentation_spec(&presentation, &content, &PolicySet::default());
-        let root = materialize_plan(&plan).unwrap();
-        let file = root.find_file("DVD/Game.iso").unwrap();
-        let mut reader = open_vfs_file(file).unwrap();
-        let mut bytes = [0; 8];
-
-        assert_eq!(file.size, 4096);
-        reader.read_at(2044, &mut bytes).unwrap();
-        assert_eq!(&bytes, &[0x5a; 8]);
-    }
-
-    #[test]
-    fn opl_presentation_separates_media_and_excludes_non_ps2_cds() {
-        fn game(title: &str, platform: Platform, media: DiscMedia) -> NormalizedContent {
-            let handle_id = format!("test:{title}");
-            NormalizedContent::Game(GameContent {
-                original: None,
-                id: ContentId::new(format!("{platform}:{title}")),
-                source: SourceRef::new(format!("file:/roms/{title}.iso")),
-                title: title.to_string(),
-                platform,
-                parts: vec![GamePart::Disc(DiscPart {
-                    original: None,
-                    native_chd: None,
-                    source: SourceRef::new(format!("file:/roms/{title}.iso")),
-                    disc_number: 1,
-                    consumed_sources: vec![],
-                    cd_disc: None,
-                    logical_disc: Some(LogicalDisc {
-                        media,
-                        sector_size: 2048,
-                        sector_count: 1,
-                        content: ReaderHandle::new(handle_id, || {
-                            Ok(Box::new(InlineReader::new(vec![0; 2048])))
-                        }),
-                    }),
-                })],
-                consumed_sources: vec![],
-            })
+    let path = base.join(reference);
+    let load = || {
+        let mut yaml = String::new();
+        if !path.metadata()?.is_file() {
+            return Err(io::Error::other("expected a regular presentation file"));
         }
-
-        let content = vec![
-            game("PS2 DVD", Platform::Ps2, DiscMedia::Dvd),
-            game("PS2 CD", Platform::Ps2, DiscMedia::Cd),
-            game("PS1 CD", Platform::Ps1, DiscMedia::Cd),
-            game("Unknown CD", Platform::Unknown, DiscMedia::Cd),
-        ];
-        let presentation = build_presentation_spec("opl").unwrap();
-        let plan = compile_presentation_spec(&presentation, &content, &PolicySet::default());
-        let root = materialize_plan(&plan).unwrap();
-
-        assert!(root.find_file("DVD/PS2 DVD.iso").is_some());
-        assert!(root.find_file("CD/PS2 CD.iso").is_some());
-        assert!(root.find_file("CD/PS1 CD.iso").is_none());
-        assert!(root.find_file("CD/Unknown CD.iso").is_none());
-    }
+        File::open(&path)?.take(65537).read_to_string(&mut yaml)?;
+        if yaml.len() > 65536 {
+            return Err(io::Error::other("presentation exceeds 64 KiB"));
+        }
+        #[derive(serde::Deserialize)]
+        struct Header {
+            version: u32,
+        }
+        match serde_yaml::from_str::<Header>(&yaml)
+            .map_err(io::Error::other)?
+            .version
+        {
+            1 => {
+                let v1 = parse_presentation_yaml(&yaml).map_err(io::Error::other)?;
+                PresentationSpec::translate(&v1.name, &v1.spec)
+            }
+            2 => PresentationSpec::parse(&yaml),
+            version => Err(io::Error::other(format!(
+                "unsupported schema version {version}"
+            ))),
+        }
+    };
+    load().map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("failed to load presentation {}: {e}", path.display()),
+        )
+    })
 }

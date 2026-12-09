@@ -129,6 +129,7 @@ impl Slot<'_> {
 /// slots. Exports can retain an instance after preparation drops the session.
 pub struct Session<'a> {
     pub(super) inventory: &'a Inventory,
+    pub(crate) adapters: Vec<crate::output::v2::adapters::Adapter>,
     runtime: Arc<Runtime>,
     slots: BTreeMap<&'a str, Slot<'a>>,
 }
@@ -158,6 +159,7 @@ impl<'a> Session<'a> {
             .collect();
         Self {
             inventory,
+            adapters: vec![],
             slots,
             runtime: Runtime::new(budget),
         }

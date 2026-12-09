@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "id": "retromount.chd",
+    "major": 1
+  },
+  "name": "chd"
+}

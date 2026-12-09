@@ -98,7 +98,7 @@ Retromount is under active development and progressing through a structured road
 * Versioned YAML presentation files and external presentation loading
 * First practical consumer target — live PS2 DVD CHD to OPL-compatible ISO
   presentation
-* First PS1 consumer target — the built-in `duckstation` presentation, with
+* First PS1 consumer target — the installed `duckstation` presentation, with
   integration coverage for CUE/BIN, ISO, CHD, stored ZIP, multi-disc, and SBI
   inputs
 * Phase 7A — Runtime architecture review and acceptance of ADR-014 through ADR-019
@@ -206,8 +206,8 @@ Retromount process exits.
 
 During development, invoke commands with `cargo run --locked --` as shown
 below. If you run an installed `retromount` binary, omit that prefix. The
-current CLI parser is order-sensitive; when combining options, keep them in
-the order shown.
+development Cargo configuration supplies the checkout's catalogue root. A staged
+host discovers the installed catalogue relative to its executable.
 
 ### `mount`
 
@@ -231,30 +231,30 @@ cargo run --locked -- inspect <path> [--json] \
 decoding and normalization results, and output VFS. `--json` emits the pipeline
 trace as JSON instead of the text report.
 
-For `mount` and `inspect`, `--presentation` accepts the built-in names
-`duckstation`, `flat`, `grouped`, and `opl`, or the path to a versioned `.yaml`
-or `.yml` presentation file. The older `--view` spelling remains a compatibility
-alias. `--plugin-dir` loads runtime encoder plugins from the supplied directory.
-There are no CLI `--platform` or `--media` options; those hints are available
-only through configuration.
+The three commands accept `--presentation` or its legacy spelling `--view`.
+Select an installed alias (`flat`, `grouped`, `opl`, `duckstation`), a
+qualified ID such as `retromount.opl@1`, or a presentation file. Intake
+overrides are `--platform`, `--media cd|dvd` and `--input-format`.
+`--plugin-dir` loads explicit IPC v1 encoders. Use `--catalogue-root` for
+additional data, `--provider-root` for native provider bundles and
+`--explicit-roots-only` to isolate discovery.
 
 ### `phase3-preview`
 
 ```bash
-cargo run --locked -- phase3-preview <path> [--plugin-dir <dir>]
+cargo run --locked -- phase3-preview <path> [--presentation <alias-id-or-file>]
 ```
 
-`phase3-preview` runs the default `grouped` presentation and prints only the
-proposed VFS tree. It accepts a regular file, ZIP archive, or directory. The
-development-era command name is transitional, and this command does not
-currently accept `--presentation` or `--json`.
+`phase3-preview` prints the VFS tree. It accepts a regular file, ZIP archive
+or directory and defaults to `grouped`.
 
 ---
 
 ## Example Configuration
 
 Running `retromount` with no arguments reads `retromount.yaml` from the current
-directory. For each configured view it builds the pipeline and logs the
+directory. Use `retromount --config path/to/views.yaml` to select a different
+configuration. Relative paths use the configuration file’s directory. For each view it builds the pipeline and logs the
 resulting VFS tree at info level (`RUST_LOG=info`). This path does not mount the
 tree at the configured `mount` path; use the explicit `retromount mount`
 command to create a FUSE mount.
@@ -295,28 +295,17 @@ Fields:
 | `source`       | Source directory, archive, or disc image                             |
 | `mount`        | Required path that is currently logged but not mounted by this path  |
 | `platform`     | Normalization hint (e.g. `ps1`, `ps2`, `snes`, `megadrive`)          |
-| `media`        | Optional `cd`/`dvd` hint for ISO input in OPL or DuckStation         |
-| `presentation` | Built-in name or YAML file path (default: `grouped`)                 |
-| `encoder`      | Accepted by the configuration parser but currently unused            |
+| `media`        | Optional `cd`/`dvd` override for the intake profile                  |
+| `presentation` | Installed alias, qualified ID or YAML path (default: `grouped`)      |
+| `encoder`      | Legacy setting, diagnosed and ignored                                |
 
-Platform names are **case-insensitive** and accept friendly aliases.
-
----
-
-### Composition
-
-Each configured view selects a **presentation specification**, which defines
-filesystem structure and artifact requirements. Capability resolution then
-selects the available encoders needed to materialize those artifacts; the
-configured `encoder` field does not override that selection.
-
-If not specified:
-
-* `presentation` selects a built-in name or versioned YAML file and defaults
-  to `grouped`
-* the legacy `presenter` field remains a compatibility alias
-
-This allows different views to present the same underlying data in different layouts without duplicating files.
+Built-in platform names accept case-insensitive friendly aliases. Each view
+may also set `input_format`, `catalogue_roots`, `explicit_roots_only` and
+`provider_policy`. Adding `provider_roots` or setting `runtime_limits`
+requires an explicitly selected config. The mappings in `provider_policy`
+enable providers by ID, prefer one provider for a representation, or pin an
+exact operation. The legacy `presenter` field is an alias for `presentation`.
+[Configuration and selection](docs/presentations.md#selecting-a-presentation)
 
 ---
 
@@ -379,12 +368,12 @@ formats in the core model.
 
 ### Presentation planning
 
-A command or configured view selects a built-in or versioned YAML presentation
+A command or configured view selects an installed or external presentation
 before the run is composed. The presentation specification itself is applied
 after normalization. It declares which normalized content to select, how to
 arrange and name it, and which output artifacts and formats are required.
-Current built-in consumer presentations may also provide platform or optical
-media hints when the run is composed.
+The document selects a separate intake profile for platform, media and input
+format context during identification and decoding.
 
 The presentation compiler combines that specification with naming and conflict
 policy to produce a concrete plan of directories, files, multi-file artifact
@@ -394,10 +383,9 @@ an encoder.
 
 ### Artifact production and VFS construction
 
-For every planned artifact, the host compares its required content type, format,
-and features with the capabilities advertised by built-in and runtime-plugin
-encoders. Resolution selects an encoder deterministically; that encoder then
-materializes the requested representation. Materialization can preserve a
+For every planned artifact, typed resolution checks the representation major,
+shape, guarantees and authoritative bound input. Local policy ranks eligible
+native operations and adapters to the existing encoders. Materialization can preserve a
 source-backed file, generate inline content, or provide a reader-backed view, so
 it does not necessarily copy data into a separate output file.
 
@@ -423,8 +411,8 @@ Presentation file rules can constrain normalized games with `source_formats`
 and `excluded_source_formats`. The compiler derives each game part's format
 from its source extension (`chd`, `iso`, `cue`, `bin`, or `zip`), and every part
 must satisfy the rule. These constraints choose which presentation rule emits
-an artifact; they do not filter discovery or convert the source. The built-in
-`duckstation` presentation uses them to pass existing CHDs through natively
+an artifact; they do not filter discovery or convert the source. The standard
+`duckstation` v2 presentation uses whole-game predicates to pass existing CHDs through natively
 while requesting CUE/BIN artifacts for other supported PS1 sources.
 
 ---

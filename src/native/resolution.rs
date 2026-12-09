@@ -4,6 +4,7 @@ pub use super::bound_view::{BoundInput, BoundView};
 use super::catalogue::{Catalogue, DefinitionError};
 use super::{Binding, Session, Status};
 use crate::core::content_broker::Access;
+use crate::output::{capabilities::CapabilityFeature, presentation_spec::ArtifactSpec};
 use retromount_protocol::native::{artifact::ExtentRole, contracts::*, Operation, Role};
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -119,6 +120,10 @@ pub struct Candidate {
     pub operation: Operation,
     pub origin: PathBuf,
     pub rejection: Option<Rejection>,
+    #[serde(skip)]
+    adapter: Option<usize>,
+    #[serde(skip)]
+    preferred_features: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,6 +136,7 @@ pub enum Outcome {
     UnsatisfiedPin,
     BrokenProvider { operation: String, reason: String },
     Bound(Binding),
+    Migration { operation: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -217,9 +223,14 @@ fn publication_access(
     None
 }
 
+pub(crate) enum Selected {
+    Native(super::render::Execution),
+    Adapter(usize),
+}
+
 impl Session<'_> {
     pub fn resolve(&self, request: Request, input: BoundInput<'_>, policy: Policy) -> Resolution {
-        self.resolve_execution(request, input, policy).0
+        self.resolve_execution(request, input, policy, None).0
     }
 
     pub(crate) fn resolve_execution(
@@ -227,7 +238,8 @@ impl Session<'_> {
         request: Request,
         input: BoundInput<'_>,
         policy: Policy,
-    ) -> (Resolution, Option<super::render::Execution>) {
+        legacy: Option<&ArtifactSpec>,
+    ) -> (Resolution, Option<Selected>) {
         let validated = input.validate();
         let mut evidence = Resolution {
             request,
@@ -240,7 +252,7 @@ impl Session<'_> {
             outcome: Outcome::MissingImplementation,
         };
         let mut operation = None;
-        evidence.outcome = self.select(&mut evidence, validated.as_ref(), &mut operation);
+        evidence.outcome = self.select(&mut evidence, validated.as_ref(), &mut operation, legacy);
         let execution =
             operation
                 .zip(validated.ok())
@@ -248,7 +260,15 @@ impl Session<'_> {
                     operation,
                     authority: std::sync::Arc::new(authority),
                 });
-        (evidence, execution)
+        let selected = match &evidence.outcome {
+            Outcome::Migration { operation } => self
+                .adapters
+                .iter()
+                .position(|a| a.operation.id == *operation)
+                .map(Selected::Adapter),
+            _ => execution.map(Selected::Native),
+        };
+        (evidence, selected)
     }
 
     fn reject_candidate(
@@ -274,14 +294,7 @@ impl Session<'_> {
         if report.policy.pin.as_ref().is_some_and(|pin| pin != &op.id) {
             return Some(Rejection::Pin);
         }
-        let id = &entry.descriptor.as_ref()?.provider.id;
-        self.check_runtime(id, &op.signature).err().map(|e| {
-            if e.kind() == std::io::ErrorKind::Unsupported {
-                Rejection::Runtime(e.to_string())
-            } else {
-                Rejection::Probe(e.to_string())
-            }
-        })
+        None
     }
 
     fn select(
@@ -289,6 +302,7 @@ impl Session<'_> {
         report: &mut Resolution,
         input: Result<&Authority, &String>,
         live: &mut Option<super::BoundOperation>,
+        legacy: Option<&ArtifactSpec>,
     ) -> Outcome {
         let req = &report.request;
         let policy = &report.policy;
@@ -321,9 +335,102 @@ impl Session<'_> {
                     provider: id.clone(),
                     operation: op.clone(),
                     origin: entry.origin.clone(),
+                    adapter: None,
+                    preferred_features: 0,
                     rejection,
                 });
             }
+        }
+        for (index, adapter) in self.adapters.iter().enumerate() {
+            let op = &adapter.operation;
+            let target = req.target.matches(op);
+            if target == Err(Rejection::Nonmatch) {
+                continue;
+            }
+            matching |= target.is_ok() || target == Err(Rejection::Shape);
+            let rejection = target
+                .err()
+                .or_else(|| {
+                    (!adapter.enabled)
+                        .then(|| Rejection::Unavailable("disabled by local provider policy".into()))
+                })
+                .or_else(|| {
+                    self.catalogue()
+                        .check(&op.signature)
+                        .err()
+                        .map(Rejection::Definition)
+                })
+                .or_else(|| ineligible(req, &input.facts, &op.signature))
+                .or_else(|| publication_access(input, &op.signature, self.catalogue()))
+                .or_else(|| {
+                    policy
+                        .pin
+                        .as_ref()
+                        .filter(|pin| **pin != op.id)
+                        .map(|_| Rejection::Pin)
+                });
+            report.candidates.push(Candidate {
+                provider: adapter.provider.clone(),
+                operation: op.clone(),
+                origin: "<migration adapter>".into(),
+                adapter: Some(index),
+                preferred_features: 0,
+                rejection,
+            });
+        }
+        if let Some(spec) = legacy {
+            for c in report
+                .candidates
+                .iter_mut()
+                .filter(|c| c.rejection.is_none())
+            {
+                let features = if let Some(i) = c.adapter {
+                    self.adapters[i].capability.features.clone()
+                } else {
+                    let sig = &c.operation.signature;
+                    let mut features = BTreeSet::new();
+                    if sig.guarantees.contains(&Guarantee::Lossless) {
+                        features.insert(CapabilityFeature::Lossless);
+                    }
+                    if matches!(
+                        sig.output,
+                        Product::Representation {
+                            shape: Shape::AtomicSet,
+                            ..
+                        }
+                    ) {
+                        features.insert(CapabilityFeature::MultiFile);
+                    }
+                    if sig.access == retromount_protocol::native::serving::Mode::RandomAccess {
+                        features.insert(CapabilityFeature::RandomAccess);
+                    }
+                    features
+                };
+                if !spec.required_features.is_subset(&features)
+                    || !spec.forbidden_features.is_disjoint(&features)
+                {
+                    c.rejection = Some(Rejection::Guarantees);
+                }
+                c.preferred_features = spec.preferred_features.intersection(&features).count();
+            }
+        }
+        // A legacy feature mismatch can be decided from the advertisement.
+        // Start native probes only after all metadata and policy checks pass.
+        for candidate in report
+            .candidates
+            .iter_mut()
+            .filter(|c| c.adapter.is_none() && c.rejection.is_none())
+        {
+            candidate.rejection = self
+                .check_runtime(&candidate.provider, &candidate.operation.signature)
+                .err()
+                .map(|e| {
+                    if e.kind() == std::io::ErrorKind::Unsupported {
+                        Rejection::Runtime(e.to_string())
+                    } else {
+                        Rejection::Probe(e.to_string())
+                    }
+                });
         }
         report.candidates.sort_by(|a, b| {
             (&a.provider, &a.operation.id, &a.origin).cmp(&(
@@ -346,11 +453,19 @@ impl Session<'_> {
                             .copied()
                             .unwrap_or_default(),
                     ),
+                    Reverse(c.preferred_features),
+                    Reverse(
+                        c.adapter
+                            .map_or(0, |i| self.adapters[i].capability.priority),
+                    ),
                     &c.provider,
                     &c.operation.id,
                 )
             });
         match best {
+            Some(c) if c.adapter.is_some() => Outcome::Migration {
+                operation: c.operation.id.clone(),
+            },
             Some(c) => match self
                 .selected(&c.provider, &c.operation.id, &c.operation.signature)
                 .and_then(|(instance, op)| {

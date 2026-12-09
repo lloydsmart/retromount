@@ -1,8 +1,10 @@
 //! ADR-018 declarative presentation. The plan owns normalized inputs and allocated
 //! paths. Only the resolver can construct executable provider authority.
+pub(crate) mod adapters;
 mod compile;
 mod schema;
 mod selection;
+mod translate;
 pub use schema::PresentationSpec;
 
 use crate::{
@@ -42,6 +44,8 @@ enum PlanInput {
 pub struct Occurrence {
     id: usize,
     path: Vec<String>,
+    legacy: Option<std::sync::Arc<crate::output::presentation_spec::ArtifactSpec>>,
+    source: Option<crate::core::source::SourceRef>,
     reservation: Reservation,
     input: PlanInput,
     guarantees: BTreeSet<Guarantee>,
@@ -111,16 +115,35 @@ impl PresentationPlan {
                 },
                 guarantees: occ.guarantees.clone(),
             };
-            let (report, execution) =
-                session.resolve_execution(request, occ.input.bound(), policy(occ));
-            reports.push(report);
-            executions.push(execution.ok_or_else(|| {
-                io::Error::other(format!(
-                    "resolve {}: {:?}",
+            let (report, execution) = session.resolve_execution(
+                request,
+                occ.input.bound(),
+                policy(occ),
+                occ.legacy.as_deref(),
+            );
+            if let Some(execution) = execution {
+                reports.push(report);
+                executions.push(execution);
+            } else {
+                let candidates = report
+                    .candidates
+                    .iter()
+                    .filter(|c| c.rejection != Some(crate::native::resolution::Rejection::Nonmatch))
+                    .map(|c| format!("{} ({:?})", c.operation.id, c.rejection))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let error = io::Error::other(format!(
+                    "resolve {} as {}@{}: {:?}, policy {:?}, candidates [{}]",
                     occ.primary_path(),
-                    reports.last().unwrap().outcome
-                ))
-            })?);
+                    r.contract.id,
+                    r.contract.major,
+                    report.outcome,
+                    report.policy,
+                    candidates
+                ));
+                reports.push(report);
+                return Err(error);
+            }
         }
         let mut nodes = BTreeMap::new();
         for (occ, exec) in self.occurrences.iter().zip(&executions) {
@@ -134,14 +157,21 @@ impl PresentationPlan {
                 Shape::AtomicSet => occ.path[occ.path.len() - 2].as_str(),
                 Shape::File => "",
             };
-            let node = exec
-                .materialize(account, publication, r, definition, set_directory)
-                .map_err(|err| {
-                    io::Error::new(
-                        err.kind(),
-                        format!("materialize {}: {err}", occ.primary_path()),
-                    )
-                })?;
+            use crate::native::resolution::Selected;
+            let node = match exec {
+                Selected::Native(exec) => {
+                    exec.materialize(account, publication, r, definition, set_directory)
+                }
+                Selected::Adapter(i) => {
+                    session.adapters[*i].render(occ, definition, set_directory, publication)
+                }
+            }
+            .map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("materialize {}: {err}", occ.primary_path()),
+                )
+            })?;
             nodes.insert(occ.id, node);
         }
         fn directory(
@@ -165,8 +195,13 @@ impl PresentationPlan {
         let mut tree = directory("", &self.entries, &mut nodes);
         publication.adopt_tree(&mut tree)?;
         for exec in &executions {
-            exec.check_provider()?;
+            if let crate::native::resolution::Selected::Native(exec) = exec {
+                exec.check_provider()?;
+            }
         }
         Ok(tree)
     }
 }
+
+#[cfg(test)]
+mod standard_tests;

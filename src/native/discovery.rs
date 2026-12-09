@@ -9,7 +9,7 @@ use super::catalogue::Catalogue;
 use retromount_protocol::native::{Descriptor, Target, MAX_CONTROL_BYTES, PROTOCOL};
 use serde::Serialize;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Discovery {
     pub system_prefix: Option<PathBuf>,
     pub catalogue_roots: Vec<PathBuf>,
@@ -17,6 +17,7 @@ pub struct Discovery {
     pub explicit_only: bool,
     pub include_test: bool,
     pub disabled: BTreeSet<String>,
+    pub enabled: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -60,6 +61,22 @@ impl Inventory {
         &self.catalogue
     }
 
+    pub(crate) fn check_roots(&self) -> io::Result<()> {
+        self.roots
+            .iter()
+            .chain(self.catalogue.roots.iter())
+            .try_for_each(|root| {
+                if root.failed() {
+                    Err(io::Error::other(format!(
+                        "discovery root {}: {}",
+                        root.path.display(),
+                        root.diagnostic.as_deref().unwrap_or("unreadable")
+                    )))
+                } else {
+                    Ok(())
+                }
+            })
+    }
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -119,11 +136,17 @@ impl Discovery {
     }
 
     pub fn catalogue(&self) -> io::Result<Catalogue> {
-        Ok(Catalogue::scan(self.roots(
+        let mut roots = self.roots(
             "share/retromount/catalog",
             "retromount/catalog",
             &self.catalogue_roots,
-        )?))
+        )?;
+        if !self.explicit_only && self.system_prefix.is_none() {
+            if let Some(path) = env::var_os("RETROMOUNT_CATALOGUE_ROOT") {
+                roots.insert(PathBuf::from(path), true);
+            }
+        }
+        Ok(Catalogue::scan(roots))
     }
 
     pub fn scan(&self) -> io::Result<Inventory> {
@@ -213,30 +236,31 @@ impl Discovery {
                     entry.operation_errors.insert(op.id.clone(), reason);
                 }
             }
-            (entry.status, entry.reason) =
-                if self.disabled.contains(&d.provider.id) || d.test_only && !self.include_test {
-                    (
-                        Status::Disabled,
-                        Some("disabled by local provider policy".into()),
-                    )
-                } else if &d.target != target {
-                    (
-                        Status::Incompatible,
-                        Some(format!(
-                            "incompatible target {:?}, host {:?}",
-                            d.target, target
-                        )),
-                    )
-                } else if !(d.provider.protocol.min..=d.provider.protocol.max).contains(&PROTOCOL) {
-                    (
-                        Status::Incompatible,
-                        Some(format!(
-                            "incompatible protocol range, host requires {PROTOCOL}"
-                        )),
-                    )
-                } else {
-                    (Status::Eligible, None)
-                };
+            (entry.status, entry.reason) = if self.disabled.contains(&d.provider.id)
+                || d.test_only && !self.include_test && !self.enabled.contains(&d.provider.id)
+            {
+                (
+                    Status::Disabled,
+                    Some("disabled by local provider policy".into()),
+                )
+            } else if &d.target != target {
+                (
+                    Status::Incompatible,
+                    Some(format!(
+                        "incompatible target {:?}, host {:?}",
+                        d.target, target
+                    )),
+                )
+            } else if !(d.provider.protocol.min..=d.provider.protocol.max).contains(&PROTOCOL) {
+                (
+                    Status::Incompatible,
+                    Some(format!(
+                        "incompatible protocol range, host requires {PROTOCOL}"
+                    )),
+                )
+            } else {
+                (Status::Eligible, None)
+            };
             entry.executable = Some(executable(&entry.origin, &d.executable)?);
             Ok::<_, io::Error>(())
         })();

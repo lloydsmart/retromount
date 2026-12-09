@@ -137,7 +137,24 @@ impl Execution {
                 }
             },
         )?;
-        self.validate_structure(reservation, definition, &members)?;
+        // The aggregate inline budget applies to a native render reply.
+        let inline_bytes: usize = members
+            .iter()
+            .map(|m| match &m.backing {
+                Backing::Inline { bytes } => bytes.len(),
+                Backing::Slice { .. } => 0,
+            })
+            .sum();
+        if inline_bytes > MAX_INLINE {
+            return Err(io::Error::other("native render exceeds inline byte budget"));
+        }
+        validate_structure(
+            &self.authority,
+            &op.signature.guarantees,
+            reservation,
+            definition,
+            &members,
+        )?;
         let files = members
             .into_iter()
             .map(|member| {
@@ -165,140 +182,129 @@ impl Execution {
             Shape::File => set.children.pop().expect("one validated primary"),
         })
     }
+}
 
-    fn validate_structure(
-        &self,
-        res: &Reservation,
-        def: &Representation,
-        members: &[Member],
-    ) -> io::Result<()> {
-        if members.is_empty()
-            || members.len() > MAX_MEMBERS
-            || (res.shape == Shape::File && members.len() != 1)
-        {
-            return Err(io::Error::other("invalid rendered member count"));
-        }
-        let mut by_key = BTreeSet::new();
-        let mut primary = None;
-        let mut counts = BTreeMap::new();
-        let mut required_refs = BTreeSet::new();
-        let mut inline = 0;
-        let mut preserved = BTreeSet::new();
-        for m in members {
-            if !portable_component(&m.key) || !by_key.insert(&m.key) || !portable_component(&m.name)
-            {
-                return Err(io::Error::other(
-                    "invalid member name or duplicate member key",
-                ));
-            }
-            if m.role == res.primary_role {
-                if m.name != res.primary || primary.replace(m).is_some() {
-                    return Err(io::Error::other("unexpected or duplicate primary"));
-                }
-            } else {
-                let rule = def.member_roles.get(&m.role).ok_or_else(|| {
-                    io::Error::other(format!("undeclared member role {:?}", m.role))
-                })?;
-                if !m.references.is_empty() {
-                    return Err(io::Error::other("only the primary may reference siblings"));
-                }
-                if rule.referenced_by_primary {
-                    required_refs.insert(&m.key);
-                }
-                *counts.entry(&m.role).or_insert(0usize) += 1;
-            }
-            match &m.backing {
-                Backing::Inline { bytes } => inline += bytes.len(),
-                Backing::Slice {
-                    offer,
-                    offset,
-                    length,
-                } => {
-                    let (_, input) = self
-                        .authority
-                        .extents
-                        .get(usize::from(*offer))
-                        .ok_or_else(|| io::Error::other("unoffered dependency"))?;
-                    if offset
-                        .checked_add(*length)
-                        .is_none_or(|end| end > input.size)
-                    {
-                        return Err(io::Error::other("member slice outside offered extent"));
-                    }
-                    if *offset == 0 && *length == input.size {
-                        preserved.insert(usize::from(*offer));
-                    }
-                }
-            }
-        }
-        let primary = primary.ok_or_else(|| io::Error::other("missing reserved primary"))?;
-        if inline > MAX_INLINE
-            || primary.references.len() != required_refs.len()
-            || primary.references.iter().collect::<BTreeSet<_>>() != required_refs
-        {
+pub(crate) fn validate_structure(
+    authority: &Authority,
+    guarantees: &BTreeSet<Guarantee>,
+    res: &Reservation,
+    def: &Representation,
+    members: &[Member],
+) -> io::Result<()> {
+    if members.is_empty()
+        || members.len() > MAX_MEMBERS
+        || (res.shape == Shape::File && members.len() != 1)
+    {
+        return Err(io::Error::other("invalid rendered member count"));
+    }
+    let mut by_key = BTreeSet::new();
+    let mut primary = None;
+    let mut counts = BTreeMap::new();
+    let mut required_refs = BTreeSet::new();
+    let mut preserved = BTreeSet::new();
+    for m in members {
+        if !portable_component(&m.key) || !by_key.insert(&m.key) || !portable_component(&m.name) {
             return Err(io::Error::other(
-                "invalid primary relationships or inline byte budget",
+                "invalid member name or duplicate member key",
             ));
         }
-        for (role, rule) in &def.member_roles {
-            let count = counts.get(role).copied().unwrap_or(0);
-            if res.shape == Shape::AtomicSet
-                && !(usize::from(rule.min)..=usize::from(rule.max)).contains(&count)
-            {
-                return Err(io::Error::other(format!(
-                    "invalid cardinality {count} for role {role}"
-                )));
+        if m.role == res.primary_role {
+            if m.name != res.primary || primary.replace(m).is_some() {
+                return Err(io::Error::other("unexpected or duplicate primary"));
             }
+        } else {
+            let rule = def
+                .member_roles
+                .get(&m.role)
+                .ok_or_else(|| io::Error::other(format!("undeclared member role {:?}", m.role)))?;
+            if !m.references.is_empty() {
+                return Err(io::Error::other("only the primary may reference siblings"));
+            }
+            if rule.referenced_by_primary {
+                required_refs.insert(&m.key);
+            }
+            *counts.entry(&m.role).or_insert(0usize) += 1;
         }
-        // For a partition contract the primary's structural reference order must
-        // concatenate the complete offered stream exactly once, including the tail.
-        if def.member_roles.values().any(|r| r.partitions_input) && res.shape == Shape::AtomicSet {
-            let mut cursor = 0;
-            let by_key: BTreeMap<_, _> = members.iter().map(|m| (&m.key, m)).collect();
-            for key in &primary.references {
-                let m = by_key[key];
-                if def.member_roles[&m.role].partitions_input {
-                    let Backing::Slice {
-                        offer: 0,
-                        offset,
-                        length,
-                    } = m.backing
-                    else {
-                        return Err(io::Error::other(
-                            "input partition must be a slice of offer zero",
-                        ));
-                    };
-                    if offset != cursor {
-                        return Err(io::Error::other(
-                            "input partition gap, overlap or ordering error",
-                        ));
-                    }
-                    cursor = offset + length; // Checked against the grant above.
+        match &m.backing {
+            Backing::Inline { .. } => {}
+            Backing::Slice {
+                offer,
+                offset,
+                length,
+            } => {
+                let (_, input) = authority
+                    .extents
+                    .get(usize::from(*offer))
+                    .ok_or_else(|| io::Error::other("unoffered dependency"))?;
+                if offset
+                    .checked_add(*length)
+                    .is_none_or(|end| end > input.size)
+                {
+                    return Err(io::Error::other("member slice outside offered extent"));
+                }
+                if *offset == 0 && *length == input.size {
+                    preserved.insert(usize::from(*offer));
                 }
             }
-            if cursor != self.authority.facts.length {
-                return Err(io::Error::other("input partition omits tail"));
-            }
         }
-        for (i, (role, _)) in self.authority.extents.iter().enumerate() {
-            let guarantee = match role {
-                ExtentRole::Sbi {} => Guarantee::PreserveSbi,
-                ExtentRole::Subchannel { .. } => Guarantee::PreserveSubchannel,
-                _ => continue,
-            };
-            if self
-                .operation
-                .operation
-                .signature
-                .guarantees
-                .contains(&guarantee)
-                && !preserved.contains(&i)
-            {
-                return Err(io::Error::other(format!(
-                    "missing retained {guarantee:?} extent"
-                )));
-            }
-        }
-        Ok(())
     }
+    let primary = primary.ok_or_else(|| io::Error::other("missing reserved primary"))?;
+    if primary.references.len() != required_refs.len()
+        || primary.references.iter().collect::<BTreeSet<_>>() != required_refs
+    {
+        return Err(io::Error::other("invalid primary relationships"));
+    }
+    for (role, rule) in &def.member_roles {
+        let count = counts.get(role).copied().unwrap_or(0);
+        if res.shape == Shape::AtomicSet
+            && !(usize::from(rule.min)..=usize::from(rule.max)).contains(&count)
+        {
+            return Err(io::Error::other(format!(
+                "invalid cardinality {count} for role {role}"
+            )));
+        }
+    }
+    // For a partition contract the primary's structural reference order must
+    // concatenate the complete offered stream exactly once, including the tail.
+    if def.member_roles.values().any(|r| r.partitions_input) && res.shape == Shape::AtomicSet {
+        let mut cursor = 0;
+        let by_key: BTreeMap<_, _> = members.iter().map(|m| (&m.key, m)).collect();
+        for key in &primary.references {
+            let m = by_key[key];
+            if def.member_roles[&m.role].partitions_input {
+                let Backing::Slice {
+                    offer: 0,
+                    offset,
+                    length,
+                } = m.backing
+                else {
+                    return Err(io::Error::other(
+                        "input partition must be a slice of offer zero",
+                    ));
+                };
+                if offset != cursor {
+                    return Err(io::Error::other(
+                        "input partition gap, overlap or ordering error",
+                    ));
+                }
+                cursor = offset + length; // Checked against the grant above.
+            }
+        }
+        if cursor != authority.facts.length {
+            return Err(io::Error::other("input partition omits tail"));
+        }
+    }
+    for (i, (role, _)) in authority.extents.iter().enumerate() {
+        let guarantee = match role {
+            ExtentRole::Sbi {} => Guarantee::PreserveSbi,
+            ExtentRole::Subchannel { .. } => Guarantee::PreserveSubchannel,
+            _ => continue,
+        };
+        if guarantees.contains(&guarantee) && !preserved.contains(&i) {
+            return Err(io::Error::other(format!(
+                "missing retained {guarantee:?} extent"
+            )));
+        }
+    }
+    Ok(())
 }

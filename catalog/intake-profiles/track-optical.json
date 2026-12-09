@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "contract": {
+    "id": "retromount.track-optical",
+    "major": 1
+  },
+  "defaults": {
+    "platform": {
+      "id": "retromount.ps1",
+      "major": 1
+    },
+    "media": "cd"
+  },
+  "formats": [
+    {
+      "id": "retromount.bytes",
+      "major": 1
+    },
+    {
+      "id": "retromount.text",
+      "major": 1
+    },
+    {
+      "id": "retromount.file",
+      "major": 1
+    },
+    {
+      "id": "retromount.cue",
+      "major": 1
+    },
+    {
+      "id": "retromount.chd",
+      "major": 1
+    },
+    {
+      "id": "retromount.iso",
+      "major": 1
+    }
+  ],
+  "requires": {
+    "media": "cd"
+  }
+}

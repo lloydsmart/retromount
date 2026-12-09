@@ -106,7 +106,8 @@ single read with spare workers does not exercise it.
 | E4. Frozen-host extension gate | E3, D3 | Pass the independent contract, alternative provider and atomic multi-file scenarios below. Freeze the host binary for the entire test. |
 
 The [E2 acceptance report](phase7e2-presentation.md) records the v2 compiler,
-complete-set protocol and publication tests.
+complete-set protocol and publication tests. The [E3 acceptance report](phase7e3-catalogues.md)
+records installed data, composer parity and migration operation identities.
 
 For E3, compare flat and grouped plans for single ROMs, bytes, text, games
 without parts and ordered multi-disc files plus M3U. Check grouped relative
