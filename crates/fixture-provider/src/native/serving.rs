@@ -105,7 +105,9 @@ impl Peer {
                 if self.case == "exit-render" {
                     std::process::exit(17);
                 }
-                super::artifact::render(&artifact, &self.operations, &self.case)?
+                let reply = super::artifact::render(&artifact, &self.operations, &self.case)?;
+                self.mark(&format!("rendered:{}", artifact.operation), id)?;
+                reply
             }
             Request::Export {
                 operation,

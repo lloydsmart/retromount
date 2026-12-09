@@ -46,10 +46,10 @@ STANDARD_ASSETS = (
 )
 
 
-def build_binary(name):
+def build_binary(name, timeout=None):
     output = subprocess.check_output(
         ["cargo", "build", "--locked", "-p", name, "--bin", name,
-         "--message-format=json-render-diagnostics"], cwd=ROOT, text=True,
+         "--message-format=json-render-diagnostics"], cwd=ROOT, text=True, timeout=timeout,
     )
     # Cargo reports the actual executable even with a custom target directory.
     for line in output.splitlines():
@@ -59,15 +59,15 @@ def build_binary(name):
     raise RuntimeError(f"Cargo did not report the {name} executable")
 
 
-def stage(prefix):
+def stage(prefix, timeout=None):
     if prefix.exists() or prefix.is_symlink():
         raise FileExistsError(f"Development prefix must be fresh: {prefix}")
     bundle = Path("lib/retromount/providers/inline-fixture")
     catalog = Path("share/retromount/catalog/presentations")
-    host = build_binary("retromount")
+    host = build_binary("retromount", timeout)
     # Ask the actual compiled host for its target (including the libc ABI).
     target = json.loads(subprocess.check_output(
-        [host, "providers", "inventory", "--explicit-roots-only"],
+        [host, "providers", "inventory", "--explicit-roots-only"], timeout=timeout,
     ))["target"]
     descriptor = json.loads((ROOT / "crates/fixture-provider/provider.json").read_text())
     descriptor["target"] = target
@@ -81,7 +81,7 @@ def stage(prefix):
         (ROOT / "crates/fixture-provider/catalog/representations/split-set.json",
          catalog.parent / "representations/split-set.json", 0o644),
         (host, Path("bin/retromount"), 0o755),
-        (build_binary("retromount-fixture-provider"), bundle / "retromount-fixture-provider", 0o755),
+        (build_binary("retromount-fixture-provider", timeout), bundle / "retromount-fixture-provider", 0o755),
         *((ROOT / "catalog" / name, catalog.parent / name, 0o644) for name in STANDARD_ASSETS),
     ]
 
