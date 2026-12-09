@@ -239,6 +239,73 @@ Formatting, strict all-target/all-feature workspace Clippy, all nine
 dependency-boundary tests, the resolved dependency audit and
 `git diff --check` passed.
 
+## Windows push-job settlement failure on PR 256
+
+At `ddd190f`, the push Windows job reported 39 passes and 22 failures in
+`native_providers`. The first failure was the strict zero-resource assertion
+in `container_binding_failures_abort_and_release_all_resources`. The other
+21 failed on the poisoned `PROCESS_TEST` mutex. The PR-triggered Windows job
+passed. The failed log recorded the counters but omitted the fixture case.
+[Windows job 148742389232](https://github.com/lloydsmart/retromount/actions/runs/48426776070/job/148742389232)
+
+The observed 1,835,408 bytes are one application lane (1,573,164) and one
+generation management lane (262,244). During `BindArchive` the worker also
+holds one provisional export and has opened no member lease. A malformed
+wire reply or provider exit can abort the pending request. ADR-016 allows
+the caller to observe that failure before the worker has settled. Dropping
+the preparation session still leaves the worker's reference to the instance.
+The dispatcher reaps its child, retires the generation charge and then drops
+its pending requests. The worker unwinds and releases its reservation.
+
+A temporary test barrier held the dispatcher between child reaping and
+generation retirement. With a single test running, the Windows lifetime-lock
+check succeeded at that point. The five columns below use the order of
+the failing assertion (slots, bytes, management slots, exports, leases).
+
+| Fault exercised | While teardown was paused | After settlement |
+| --- | --- | --- |
+| `exit-archive`, initial experiment | 1, 1835408, 1, 1, 0 | 0, 0, 0, 0, 0 |
+| `missing-dependency` | 1, 1835408, 1, 1, 0 | 0, 0, 0, 0, 0 |
+| `duplicate-dependency` | 1, 1835408, 1, 1, 0 | 0, 0, 0, 0, 0 |
+| `exit-archive`, independent repeat | 1, 1835408, 1, 1, 0 | 0, 0, 0, 0, 0 |
+
+All three faults can explain the recorded state. Linux's additional monitor
+thread check narrows the observation window, but worker settlement can follow
+monitor exit. The barrier was removed after the experiment.
+
+The malformed-container and cancellation tests now wait up to four seconds
+for the application and management lane counts to reach zero. They then
+apply the original five-counter assertion and check process reaping. A
+deadline with outstanding charges fails the same strict assertion. Captured
+output identifies the fault, preparation error, launches and accounting.
+The two other in-process tests that attempt binding during prelaunch
+revalidation or failed handshakes now take the same mutex. They do not issue
+archive exports. CLI-only tests use separate processes and accounting.
+
+Five scheduled Linux runs exercised all 24 malformed cases each after
+removing the instrumentation. Each row counts fixture cases that reached
+all five zero counters and passed the reaping check.
+
+| Run | Cases passed | Test time |
+| --- | --- | --- |
+| 1 | 24/24 | 5.10 s |
+| 2 | 24/24 | 1.55 s |
+| 3 | 24/24 | 1.36 s |
+| 4 | 24/24 | 4.03 s |
+| 5 | 24/24 | 1.98 s |
+
+The four targeted container tests passed. The full native-provider target
+passed 63 tests and the locked all-feature workspace passed 447. The
+separately invoked D3 gate passed both live FUSE rounds with zero residual
+resources and children. G2 passed all three staged archive mounts with zero
+residual charges. Formatting, strict workspace Clippy, all nine dependency
+boundary tests, the resolved dependency audit and `git diff --check` passed.
+
+Native Windows PowerShell could access the checkout but could not start
+`cargo test --locked --test native_providers container::`. It reported
+`The term 'cargo' is not recognized`. Confirmation of the amended Windows
+integration test remains for hosted CI.
+
 ## Implementation locations
 
 | Area | Changed paths |

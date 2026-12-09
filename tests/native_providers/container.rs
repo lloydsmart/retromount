@@ -46,6 +46,23 @@ fn installation(directory: &Path, case: &str) -> (Composer, PathBuf, ZipInputSou
     .unwrap();
     (composer, bundle, ZipInputSource::new(path))
 }
+
+// ADR-016 allows the caller to observe failure before the host worker settles.
+// PROCESS_TEST excludes other in-process serving sessions during this check.
+fn assert_container_settled(case: &str, bundle: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let usage = host_usage();
+        if (usage.slots == 0 && usage.management_slots == 0) || Instant::now() >= deadline {
+            eprintln!("{case}: launches={:?}, host={usage:?}", launches(bundle));
+            assert_clear(usage);
+            reaped(bundle);
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn container_binding_failures_abort_and_release_all_resources() {
     let _serial = PROCESS_TEST.lock().unwrap();
@@ -77,10 +94,10 @@ fn container_binding_failures_abort_and_release_all_resources() {
     ] {
         let temp = TempDir::new().unwrap();
         let (composer, bundle, source) = installation(temp.path(), &format!("serve-{case}"));
-        composer.prepare(&source, "flat", None).expect_err(case);
+        let error = composer.prepare(&source, "flat", None).expect_err(case);
+        eprintln!("{case}: {error}");
         assert_eq!(launches(&bundle).len(), 2, "{case}");
-        reaped(&bundle);
-        assert_clear(host_usage());
+        assert_container_settled(case, &bundle);
     }
 }
 
@@ -106,17 +123,11 @@ fn archive_creation_and_member_leases_settle_after_cancellation() {
             fs::write(bundle.join("proceed"), []).unwrap();
             assert!(task.join().unwrap().is_err());
         });
-        let until = Instant::now() + Duration::from_secs(4);
-        while host_usage().management_slots != 0 {
-            assert!(Instant::now() < until);
-            thread::sleep(Duration::from_millis(1));
-        }
+        assert_container_settled(event, &bundle);
         if event == "member-lease" {
             assert_eq!(brokered::events(&bundle, "released-lease"), 1);
         }
-        assert_eq!(brokered::events(&bundle, "released-export"), 1);
-        reaped(&bundle);
-        assert_clear(host_usage());
+        assert_eq!(brokered::events(&bundle, "released-export"), 1, "{event}");
     }
 }
 

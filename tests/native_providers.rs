@@ -437,6 +437,7 @@ fn two_roles_and_concurrent_selection_share_only_within_one_session() {
 
 #[test]
 fn cached_probe_and_prelaunch_revalidation() {
+    let _serial = PROCESS_TEST.lock().unwrap();
     let temp = TempDir::new().unwrap();
     let b = install(temp.path(), "one", ID, "");
     let inv = discovery(temp.path()).scan().unwrap();
@@ -467,6 +468,7 @@ fn cached_probe_and_prelaunch_revalidation() {
 
 #[test]
 fn failed_probes_and_partial_handshakes_reap_direct_children() {
+    let _serial = PROCESS_TEST.lock().unwrap();
     for case in [
         "probe-identity",
         "probe-version",
