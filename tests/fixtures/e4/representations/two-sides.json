@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "semantic_major": 1,
+  "contract": {"id": "fixture.e4.two-sides", "major": 1},
+  "shapes": ["atomic_set"],
+  "inputs": [{"kind": "bytes"}],
+  "guarantees": ["lossless"],
+  "primary_role": "index",
+  "suffixes": ["m3u"],
+  "member_roles": {
+    "slice": {"min": 2, "max": 2, "referenced_by_primary": true, "partitions_input": true}
+  }
+}

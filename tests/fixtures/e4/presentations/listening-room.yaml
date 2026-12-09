@@ -1,0 +1,36 @@
+version: 2
+name: Listening room
+document: {id: fixture.e4.listening-room, major: 1}
+rules:
+  - do: for_each
+    select: items
+    rules:
+      - do: when
+        predicate: {test: kind, is: bytes}
+        rules:
+          - do: directory
+            name: Library
+            mode: shared
+            create: on_output
+            rules:
+              - do: directory
+                name: Lists
+                mode: shared
+                create: on_output
+                rules:
+                  - do: emit
+                    shape: file
+                    contract: {id: retromount.m3u, major: 1}
+                    stem: Listen
+                    input: {from: primaries, label: album}
+          - do: directory
+            name: Media
+            mode: shared
+            create: on_output
+            rules:
+              - do: emit
+                label: album
+                shape: atomic_set
+                contract: {id: fixture.e4.two-sides, major: 1}
+                stem: Volume
+                input: {from: view, view: {kind: bytes}}

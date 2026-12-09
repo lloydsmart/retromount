@@ -37,14 +37,19 @@ pub fn run(mode: &str) -> io::Result<()> {
             .write_all(format!("{mode} {pid}\n").as_bytes())?;
         // Independent test installations can provide a synthetic encoder contract.
         // The descriptor remains a separate input checked by both handshakes.
-        let signature = bundle.join("fixture-wrap-signature");
-        if signature.exists() {
-            let op = provider
-                .operations
-                .iter_mut()
-                .find(|op| op.role == retromount_protocol::native::Role::Encoder)
-                .unwrap();
-            op.signature = serde_json::from_slice(&fs::read(signature)?)?;
+        for (filename, suffix) in [
+            ("fixture-wrap-signature", "/wrap"),
+            ("fixture-set-signature", "/wrap-set"),
+        ] {
+            let signature = bundle.join(filename);
+            if signature.exists() {
+                let op = provider
+                    .operations
+                    .iter_mut()
+                    .find(|op| op.id.ends_with(suffix))
+                    .unwrap();
+                op.signature = serde_json::from_slice(&fs::read(signature)?)?;
+            }
         }
         if let Ok(id) = fs::read_to_string(bundle.join("fixture-id")) {
             for op in &mut provider.operations {

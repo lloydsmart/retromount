@@ -1,0 +1,17 @@
+version: 2
+name: Provisional export before malformed set
+document: {id: fixture.e4.rollback, major: 1}
+rules:
+  - do: for_each
+    select: items
+    rules:
+      - do: emit
+        shape: file
+        contract: {id: fixture.wrapped-bytes, major: 1}
+        stem: Earlier
+        input: {from: view, view: {kind: bytes}}
+      - do: emit
+        shape: atomic_set
+        contract: {id: fixture.e4.two-sides, major: 1}
+        stem: Volume
+        input: {from: view, view: {kind: bytes}}
