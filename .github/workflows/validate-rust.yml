@@ -92,7 +92,7 @@ jobs:
             core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '')
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '')
 
-      - name: Stage production provider for Cargo tests
+      - name: Stage production providers for Cargo tests
         run: python -B scripts/stage_dev.py --cargo-provider
 
       - name: Run tests (non-Windows with sccache)
@@ -119,6 +119,11 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: python3 -B scripts/basic_provider_gate.py
+
+      - name: Check logical ISO cutover and read DVD and CD through Linux FUSE
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: python3 -B scripts/logical_iso_gate.py
 
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'

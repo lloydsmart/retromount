@@ -267,7 +267,7 @@ termination and reaping still depend on the operating system and a responsive
 installation filesystem.
 
 The explicit `--plugin-dir` encoder workflow continues to use v1. Production
-basic files and M3U use native rendering. Logical ISO, CUE/BIN and native
+basic files, M3U and logical ISO use native rendering. CUE/BIN and native
 CHD use their migration adapters.
 
 ## Operational framing
@@ -457,10 +457,14 @@ full extent for that input. Other semantic encoding promises are checked
 through signature eligibility and provider conformance. The host validates
 structure and grants without interpreting document syntax.
 
-A file definition with `primary_is_input: true` requires the sole canonical
-byte input. Native implementations must use `render_file`. The primary
-must select offer zero at offset zero for its entire granted length.
-A nonempty sequential offer is ineligible.
+A file definition with `primary_is_input: true` declares one input view,
+either `bytes` or `logical_sectors` of a specified sector size. The host
+matches the canonical view and its broker grant before ranking. A nonempty
+byte input needs at least replay access. A logical-sector input needs a
+nonzero checked sector count times sector size equal to the grant length,
+and efficient random access. Native implementations must use `render_file`.
+The reserved primary must select content offer zero at offset zero for the
+entire grant. The host checks the derived backing's access before publication.
 
 A slice inherits its offered grant's access mode. When a partition or a
 preservation guarantee requires live slices, the resolver checks each

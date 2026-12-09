@@ -943,7 +943,6 @@ fn publish_remote(path: PathBuf, content: InputContent) -> retromount::core::vfs
 
 #[test]
 fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
-    use retromount::core::content::{DiscMedia, LogicalDisc};
     use retromount::core::vfs_reader::open_vfs_file;
     use retromount::engine::{
         components::pipeline_components,
@@ -952,8 +951,8 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
     use retromount::output::{
         capabilities::{CapabilityRequirements, ContentType, Format},
         plan::{
-            ArtifactId, ArtifactReference, ArtifactRequest, ContentArtifact, GeneratedArtifact,
-            PlanEntry, PlanFile, PlannedArtifactKind, PlaylistArtifact,
+            ArtifactId, ArtifactReference, ArtifactRequest, GeneratedArtifact, PlanEntry, PlanFile,
+            PlannedArtifactKind, PlaylistArtifact,
         },
     };
     let _serial = PROCESS_TEST.lock().unwrap();
@@ -1024,29 +1023,22 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
                 let remote = plan
                     .entries
                     .iter_mut()
-                    .find_map(|entry| match entry {
-                        PlanEntry::File(f) if f.name == "remote.dat" => Some(f),
-                        _ => None,
-                    })
+                    .find(|entry| matches!(entry, PlanEntry::File(f) if f.name == "remote.dat"))
                     .unwrap();
+                let PlanEntry::File(file) = remote else {
+                    unreachable!()
+                };
+                let id = file.artifact.id.clone();
                 if failure == "prepare" {
                     // Only the adopted live member carries this dependency.
-                    let PlannedArtifactKind::SourceBacked(source) = &remote.artifact.kind else {
+                    let PlannedArtifactKind::SourceBacked(source) = &file.artifact.kind else {
                         unreachable!()
                     };
                     let input = source.inputs[0].original.as_ref().unwrap();
-                    remote.artifact.kind = PlannedArtifactKind::ContentBacked(
-                        ContentArtifact::LogicalDisc(LogicalDisc {
-                            media: DiscMedia::Dvd,
-                            sector_size: 2048,
-                            sector_count: 1,
-                            content: input.handle.clone(),
-                        }),
-                    );
-                    remote.artifact.requirements =
-                        CapabilityRequirements::new(ContentType::Disc).with_format(Format::Iso);
+                    *remote =
+                        crate::publication_track::live_track(id.clone(), input.handle.clone());
                 }
-                let remote = ArtifactReference::new(remote.artifact.id.clone());
+                let remote = ArtifactReference::new(id);
                 plan.entries.push(PlanEntry::File(PlanFile::new(
                     "saved.m3u",
                     ArtifactRequest::new(

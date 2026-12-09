@@ -184,8 +184,8 @@ fn independent_document_profile_context_config_paths_and_trust() {
     fs::write(folder.join("Disc.data"), vec![42; 2048]).unwrap();
     // Paths are relative to this explicitly selected config, including the document.
     let mut config = json!([{"name":"example","source":"Disc.data","mount":"mnt","media":"cd",
-        "presenter":"custom.yml","encoder":"old setting","catalogue_roots":[standard(),"data"],"explicit_roots_only":true,
-        "provider_policy":{"pins":{"retromount.logical-iso":"retromount.migration.logical-disc-iso/logical-iso"}}}]);
+        "presenter":"custom.yml","encoder":"old setting","provider_roots":[provider_root()],"catalogue_roots":[standard(),"data"],"explicit_roots_only":true,
+        "provider_policy":{"pins":{"retromount.logical-iso":"retromount.logical-iso/iso"}}}]);
     let write =
         |config: &Value| fs::write(folder.join("retromount.yaml"), config.to_string()).unwrap();
     write(&config);
@@ -211,6 +211,8 @@ fn independent_document_profile_context_config_paths_and_trust() {
             "--catalogue-root",
             standard().to_str().unwrap(),
             "--explicit-roots-only",
+            "--provider-root",
+            provider_root().to_str().unwrap(),
             "--input-format",
             "iso",
             "--media",
@@ -218,9 +220,9 @@ fn independent_document_profile_context_config_paths_and_trust() {
         ]
     ))
     .is_empty());
-    config[0]["provider_policy"]["enabled"]["retromount.migration.logical-disc-iso"] = json!(false);
+    config[0]["provider_policy"]["enabled"]["retromount.logical-iso"] = json!(false);
     write(&config);
-    assert!(failure(cli(&folder, &[])).contains("UnsatisfiedPin"));
+    assert!(failure(cli(&folder, &["--config", "retromount.yaml"])).contains("UnsatisfiedPin"));
     config[0]["provider_roots"] = json!(["providers"]);
     write(&config);
     assert!(failure(cli(&folder, &[])).contains("explicitly selected --config"));

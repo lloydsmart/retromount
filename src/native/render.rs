@@ -27,15 +27,23 @@ pub(crate) struct Execution {
 }
 
 /// Inspect the actual provisional grant before exposing its backing as a VFS file.
-fn live_backing(name: &str, handle: ReaderHandle) -> io::Result<MaterializedArtifact> {
+fn live_backing(
+    name: &str,
+    handle: ReaderHandle,
+    minimum: Access,
+) -> io::Result<MaterializedArtifact> {
     let grant = handle
         .grant()
         .ok_or_else(|| io::Error::other("live output lacks a broker grant"))?
         .describe_dependency()?;
-    if grant.length != 0 && grant.policy.access < Access::Replay {
+    if grant.length != 0 && grant.policy.access < minimum {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("live file {name:?} requires offset reads, but its backing is sequential"),
+            if minimum == Access::RandomAccess {
+                format!("live file {name:?} requires efficient random access")
+            } else {
+                format!("live file {name:?} requires offset reads, but its backing is sequential")
+            },
         ));
     }
     Ok(MaterializedArtifact::ReaderBacked {
@@ -95,7 +103,11 @@ impl Execution {
             )?;
             let mode = result.mode();
             let bound = account.register(result.handle, result.size, mode)?;
-            let backing = live_backing(&reservation.primary, bound.handle)?;
+            let backing = live_backing(
+                &reservation.primary,
+                bound.handle,
+                definition.minimum_backing_access(),
+            )?;
             return Ok(VfsNode::File(backing.to_vfs_file(&reservation.primary)));
         }
         let instance = self.operation.instance.clone();
@@ -182,7 +194,11 @@ impl Execution {
                             .ok_or_else(|| {
                                 io::Error::other("member refers to unoffered dependency")
                             })?;
-                        live_backing(&member.name, input.handle.slice(offset, length)?)?
+                        live_backing(
+                            &member.name,
+                            input.handle.slice(offset, length)?,
+                            definition.minimum_backing_access(),
+                        )?
                     }
                 };
                 Ok(MaterializedNamedArtifact::new(member.name, artifact))

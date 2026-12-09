@@ -1,8 +1,12 @@
 //! Exercise the host against an independently built native executable on Unix and Windows.
 #[path = "support/basic_v1.rs"]
 mod basic_v1;
+#[path = "support/logical_iso.rs"]
+mod iso_reads;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
+#[path = "support/publication_track.rs"]
+mod publication_track;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};

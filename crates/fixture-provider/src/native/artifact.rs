@@ -93,11 +93,21 @@ pub(super) fn render(render: &Render, ops: &[Operation], case: &str) -> io::Resu
                 _ => {}
             }
         }
-        (View::Bytes {}, Shape::File) => {
+        (View::Bytes {} | View::LogicalSectors { .. }, Shape::File) => {
             let [extent] = render.extents.as_slice() else {
                 return Err(invalid());
             };
             primary.backing = match case {
+                "full-file" => Backing::Slice {
+                    offer: 0,
+                    offset: 0,
+                    length: extent.offer.length,
+                },
+                "offset-file" => Backing::Slice {
+                    offer: 0,
+                    offset: 1,
+                    length: extent.offer.length.saturating_sub(1),
+                },
                 "partial-file" => Backing::Slice {
                     offer: 0,
                     offset: 0,

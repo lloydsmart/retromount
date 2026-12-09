@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-logical-iso-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.logical-iso",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.logical-iso/iso",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "logical_sectors",
+            "sector_size": 2048
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.logical-iso",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "random_access",
+          "requires": [
+            "render_file"
+          ],
+          "min_length": 2048,
+          "guarantees": [
+            "lossless"
+          ]
+        }
+      }
+    ]
+  }
+}

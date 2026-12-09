@@ -8,6 +8,7 @@
   "shapes": [
     "file"
   ],
+  "primary_is_input": true,
   "primary_role": "primary",
   "suffixes": [
     "iso"

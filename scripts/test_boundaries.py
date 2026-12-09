@@ -1,10 +1,14 @@
+import json
 import subprocess
 import tomllib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_boundaries import BASIC, FIXTURE, HOST, PROTOCOL, production_tree, violations
+from check_boundaries import HOST, PROTOCOL, PROVIDERS, ROOT, production_tree, violations
+
+
+FIXTURE = "retromount-fixture-provider"
 
 
 class BoundaryTests(unittest.TestCase):
@@ -29,6 +33,13 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(self.check(f"0|{PROTOCOL} v1", "1|windows-sys v1"))
         self.assertTrue(self.check(f"0|{HOST} v1", "1|zip v9", f"1|{FIXTURE} v1 (/fixture)"))
 
+    def test_inventory_covers_every_workspace_member(self):
+        metadata = json.loads(subprocess.check_output([
+            "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+        ], cwd=ROOT))
+        members = {p["name"] for p in metadata["packages"] if p["id"] in metadata["workspace_members"]}
+        self.assertEqual(members, {HOST, PROTOCOL, *PROVIDERS})
+
     def test_exception_only_under_own_root(self):
         errors = self.check(f"0|{HOST} v1", "1|zip v9", "2|codec v1", "2|new-codec v1",
                             "1|serde v1", "2|codec v1")
@@ -40,10 +51,13 @@ class BoundaryTests(unittest.TestCase):
                          ["Remove unused host migration exception: zip"])
 
     def test_host_protocol_and_providers_cannot_import_implementations(self):
-        for root, forbidden in [(PROTOCOL, HOST), (PROTOCOL, FIXTURE), (FIXTURE, HOST), (HOST, BASIC), (BASIC, HOST),
-                                (BASIC, FIXTURE), (PROTOCOL, BASIC)]:
+        members = [HOST, PROTOCOL, *PROVIDERS]
+        edges = [(root, other) for root in members for other in members if other not in (root, PROTOCOL)]
+        edges.extend((root, codec) for root in PROVIDERS for codec in ("chd", "zip"))
+        for root, forbidden in edges:
             with self.subTest(root=root, forbidden=forbidden):
-                tree = [f"0|{root} v1", f"1|{forbidden} v1 (/other)"]
+                source = " (/other)" if forbidden in members else ""
+                tree = [f"0|{root} v1", f"1|{forbidden} v1{source}"]
                 if root == HOST:
                     tree.append("1|zip v9")
                 errors = self.check(*tree)

@@ -62,7 +62,7 @@ include `@major` and default to major 1.
   media: cd
   provider_policy:
     preferred:
-      retromount.logical-iso: retromount.migration.logical-disc-iso
+      retromount.logical-iso: retromount.logical-iso
 ```
 
 The CLI equivalents are `--enable-provider ID`, `--disable-provider ID`,

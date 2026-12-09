@@ -141,7 +141,7 @@ below to **each** package.
 | Package | Additional dependency | Observable result |
 | --- | --- | --- |
 | [F1. Basic file and playlist operations](phase7f1-basic-encoder.md) | None | ROM, bytes and text retain existing names, extents and bytes. Preserve supported source-backed disc behaviour and flat/grouped multi-disc reference order. Assert exact M3U bytes. Unsupported logical-disc/BIN bindings fail eligibility. |
-| F2. Logical ISO operation | F1 | Supported PS2 DVD CHD, cooked ISO and supported PS2 CD produce random-access ISO content with authoritative geometry. Verify unaligned and tail reads and strict OPL rejection fixtures. |
+| [F2. Logical ISO operation](phase7f2-logical-iso-encoder.md) | F1 | Supported PS2 DVD CHD, cooked ISO and supported PS2 CD produce random-access ISO content with authoritative geometry. Verify unaligned and tail reads and strict OPL rejection fixtures. |
 | F3. Track-aware CUE/BIN set | F1 | A mixed-mode PS1 fixture preserves track bytes, indexes, declared and file-backed pregaps, sibling names and optional SBI. Compare filesystem and stored-ZIP input. Inspect and read a multi-disc playlist and its targets. |
 | F4. Native CHD set | F3 | CHD and SBI bytes agree with the original bound objects, including embedded subchannel data. Check ordered multi-disc references and mixed CHD/CUE exclusion. Removing the native operation yields a missing capability for eligible native input. |
 

@@ -61,7 +61,7 @@ def build_binary(name, timeout=None):
 
 
 PROVIDERS = Path("lib/retromount/providers")
-BASIC = "retromount-basic-provider"
+PRODUCTION_BUNDLES = {"basic-files": "basic-provider", "logical-iso": "logical-iso-provider"}
 
 
 def host_target(host, timeout):
@@ -70,11 +70,16 @@ def host_target(host, timeout):
     ))["target"]
 
 
-def install_basic(provider_root, target, timeout=None):
-    executable = build_binary(BASIC, timeout)
-    descriptor = json.loads((ROOT / "crates/basic-provider/provider.json").read_text())
-    descriptor.update(target=target, executable=executable.name)
-    bundle = provider_root / "basic-files"
+def install_providers(provider_root, target, timeout=None):
+    for bundle, crate in PRODUCTION_BUNDLES.items():
+        descriptor = json.loads((ROOT / "crates" / crate / "provider.json").read_text())
+        executable = build_binary(descriptor["executable"], timeout)
+        descriptor.update(target=target, executable=executable.name)
+        install_bundle(provider_root / bundle, descriptor, executable)
+
+
+def install_bundle(bundle, descriptor, executable):
+    provider_root = bundle.parent
     provider_root.mkdir(parents=True, exist_ok=True)
     # Prepare outside the scanned root. Atomically replace complete files on
     # refresh, so an already running generation can finish with its open image.
@@ -120,7 +125,7 @@ def stage(prefix, timeout=None):
 
     prefix.mkdir()  # Exclusive creation, including when two stagers race.
     try:
-        install_basic(prefix / PROVIDERS, target, timeout)
+        install_providers(prefix / PROVIDERS, target, timeout)
         for source, relative, mode in files:
             destination = prefix / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -141,7 +146,7 @@ if __name__ == "__main__":
                         help="prepare the explicitly configured cargo run/test provider root")
     args = parser.parse_args()
     if args.cargo_provider and args.prefix is None:
-        install_basic(ROOT / "target/dev-install" / PROVIDERS, host_target(build_binary("retromount"), None))
+        install_providers(ROOT / "target/dev-install" / PROVIDERS, host_target(build_binary("retromount"), None))
     elif args.prefix and not args.cargo_provider:
         stage(args.prefix)
     else:

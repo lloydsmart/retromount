@@ -2,12 +2,14 @@
 mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
+#[path = "support/publication_track.rs"]
+mod publication_track;
 use std::fs;
 use std::io;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::legacy_compile::compile_presentation_spec;
-use retromount::core::content::{DiscMedia, LogicalDisc, NormalizedContent};
+use retromount::core::content::NormalizedContent;
 use retromount::core::reader_handle::ReaderHandle;
 use retromount::core::source::SourceObject;
 use retromount::core::vfs_reader::open_vfs_file;
@@ -17,8 +19,8 @@ use retromount::engine::pipeline::{
 };
 use retromount::input::directory_source::DirectoryInputSource;
 use retromount::input::source::{InputSource, InputSourceKind};
-use retromount::output::capabilities::{CapabilityRequirements, ContentType, Format};
-use retromount::output::plan::{ContentArtifact, PlanEntry, PlannedArtifactKind, PresentationPlan};
+use retromount::output::capabilities::Format;
+use retromount::output::plan::{PlanEntry, PlannedArtifactKind, PresentationPlan};
 use retromount::policy::PolicySet;
 
 struct TrackedCollection {
@@ -145,16 +147,10 @@ fn failed_materialization_validation_or_late_adoption_reclaims_every_factory() {
                 "late adoption" => {
                     // The first file adopts successfully. The next materialized
                     // projection advertises a larger extent than its grant.
-                    let disc = LogicalDisc {
-                        media: DiscMedia::Dvd,
-                        sector_size: 2048,
-                        sector_count: 1,
-                        content: input.original.as_ref().unwrap().handle.clone(),
-                    };
-                    second.artifact.requirements =
-                        CapabilityRequirements::new(ContentType::Disc).with_format(Format::Iso);
-                    second.artifact.kind =
-                        PlannedArtifactKind::ContentBacked(ContentArtifact::LogicalDisc(disc));
+                    plan.entries[1] = publication_track::live_track(
+                        second.artifact.id.clone(),
+                        input.original.as_ref().unwrap().handle.clone(),
+                    );
                 }
                 _ => unreachable!(),
             }

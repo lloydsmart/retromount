@@ -21,7 +21,7 @@ build:
 release:
     cargo build --locked --release -p retromount --bin retromount --all-features --verbose
 
-# Stage the production bundle for cargo run/test (also works on Windows)
+# Stage the production bundles for cargo run/test (also works on Windows)
 dev-provider:
     python3 -B scripts/stage_dev.py --cargo-provider
 

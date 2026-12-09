@@ -1,6 +1,8 @@
 //! Frozen comparisons for the pre-E3 compiler and its original documents.
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
+#[path = "support/reference_iso.rs"]
+mod reference_iso;
 use std::path::Path;
 
 use retromount::output::capabilities::{ContentType, Format};
@@ -114,7 +116,7 @@ mod tests {
     use retromount::core::reader_handle::ReaderHandle;
     use retromount::core::source::SourceRef;
     use retromount::core::vfs_reader::open_vfs_file;
-    use retromount::output::materialize::materialize_plan;
+    use retromount::output::materialize::materialize_plan_with_encoders;
     use retromount::output::plan::{GeneratedArtifact, PlanEntry, PlannedArtifactKind};
     use retromount::policy::PolicySet;
     use retromount::readers::inline_reader::InlineReader;
@@ -267,7 +269,11 @@ files:
 
         let presentation = build_presentation_spec("opl").unwrap();
         let plan = compile_presentation_spec(&presentation, &content, &PolicySet::default());
-        let root = materialize_plan(&plan).unwrap();
+        let root = materialize_plan_with_encoders(
+            &plan,
+            &[Box::new(crate::reference_iso::LogicalDiscIsoEncoder)],
+        )
+        .unwrap();
         let file = root.find_file("DVD/Game.iso").unwrap();
         let mut reader = open_vfs_file(file).unwrap();
         let mut bytes = [0; 8];
@@ -315,7 +321,11 @@ files:
         ];
         let presentation = build_presentation_spec("opl").unwrap();
         let plan = compile_presentation_spec(&presentation, &content, &PolicySet::default());
-        let root = materialize_plan(&plan).unwrap();
+        let root = materialize_plan_with_encoders(
+            &plan,
+            &[Box::new(crate::reference_iso::LogicalDiscIsoEncoder)],
+        )
+        .unwrap();
 
         assert!(root.find_file("DVD/PS2 DVD.iso").is_some());
         assert!(root.find_file("CD/PS2 CD.iso").is_some());

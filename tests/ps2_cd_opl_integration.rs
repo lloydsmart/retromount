@@ -1,3 +1,6 @@
+#[path = "support/logical_iso.rs"]
+mod logical_iso;
+
 use std::fs;
 use std::io::Write;
 
@@ -48,7 +51,7 @@ fn presents_a_raw_cue_bin_ps2_cd_as_a_live_opl_iso() {
     let mut reader = open_vfs_file(file).unwrap();
     let mut output = [0; 8];
 
-    assert_eq!(file.size, 4096);
+    logical_iso::assert_iso(file, &[vec![0x31; 2048], vec![0x42; 2048]].concat());
     assert_eq!(reader.read_at(2044, &mut output).unwrap(), 8);
     assert_eq!(&output, &[0x31, 0x31, 0x31, 0x31, 0x42, 0x42, 0x42, 0x42]);
     let dvd = session
@@ -82,7 +85,7 @@ fn presents_an_explicit_cd_iso_below_the_opl_cd_directory() {
         .output_vfs
         .find_file("CD/Game.iso")
         .expect("OPL CD ISO output");
-    assert_eq!(file.size, 4096);
+    logical_iso::assert_iso(file, &[0x6c; 4096]);
     assert!(trace
         .output_vfs
         .find_directory("DVD")
@@ -165,6 +168,7 @@ fn presents_a_stored_zip_cue_bin_through_the_same_live_cd_path() {
         .output_vfs
         .find_file("CD/Game.iso")
         .expect("stored ZIP CUE/BIN output");
+    logical_iso::assert_iso(file, &[0x71; 2048]);
     let mut reader = open_vfs_file(file).unwrap();
     let mut output = [0; 4];
     assert_eq!(reader.read_at(17, &mut output).unwrap(), 4);
@@ -207,4 +211,94 @@ fn rejects_a_compressed_zip_bin_that_cannot_supply_random_access() {
 
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     assert!(error.to_string().contains("efficient random access"));
+}
+
+#[test]
+fn presents_single_track_cooked_cue_bin_as_cd() {
+    let directory = tempfile::tempdir().unwrap();
+    let cue = directory.path().join("Cooked.cue");
+    fs::write(
+        &cue,
+        "FILE \"track.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let expected = (0..4096).map(|i| (i % 241) as u8).collect::<Vec<_>>();
+    fs::write(directory.path().join("track.bin"), &expected).unwrap();
+    let session = prepare_mount_session(&cue, "opl").unwrap();
+    let cd = session.lookup_child(session.root_inode(), "CD").unwrap();
+    let iso = session.lookup_child(cd.inode, "Cooked.iso").unwrap();
+    let MountNodeKind::File { file } = &iso.kind else {
+        panic!("expected ISO")
+    };
+    logical_iso::assert_iso(file, &expected);
+}
+
+#[test]
+fn opl_validates_mode2_audio_and_pregap_before_emission() {
+    use std::io::ErrorKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let cue = directory.path().join("XA.cue");
+    let bin = directory.path().join("track.bin");
+    let write_cue = |mode: &str, indexes: &str| {
+        fs::write(
+            &cue,
+            format!("FILE \"track.bin\" BINARY\n TRACK 01 {mode}\n {indexes}\n"),
+        )
+        .unwrap();
+    };
+    let prepare = || {
+        retromount::engine::components::Composer::default().prepare(
+            build_input_source(&cue).unwrap().as_ref(),
+            "opl",
+            None,
+        )
+    };
+    let index = "INDEX 01 00:00:00";
+    write_cue("MODE2/2352", index);
+    let mut raw = vec![0; 2352];
+    raw[..12].copy_from_slice(&SYNC);
+    raw[15] = 2;
+    raw[24..2072].fill(0x73);
+    fs::write(&bin, &raw).unwrap();
+    let trace = prepare().unwrap();
+    logical_iso::assert_iso(
+        trace.output_vfs.find_file("CD/XA.iso").unwrap(),
+        &[0x73; 2048],
+    );
+
+    raw[18] = 0x20; // XA Form 2, in both copies of the subheader.
+    raw[22] = 0x20;
+    fs::write(&bin, raw).unwrap();
+    for (mode, indexes, kind, reason) in [
+        (
+            "MODE2/2352",
+            index,
+            ErrorKind::Unsupported,
+            "required lossless 2048-byte ISO projection",
+        ),
+        (
+            "AUDIO",
+            index,
+            ErrorKind::Unsupported,
+            "required lossless 2048-byte ISO projection",
+        ),
+        (
+            "MODE1/2352",
+            "INDEX 00 00:00:00\n INDEX 01 00:00:01",
+            ErrorKind::InvalidData,
+            "invalid source range",
+        ),
+        (
+            "MODE1/2048",
+            index,
+            ErrorKind::InvalidData,
+            "not a multiple of its 2048-byte sectors",
+        ),
+    ] {
+        write_cue(mode, indexes);
+        let error = prepare().unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert!(error.to_string().contains(reason), "{mode}: {error}");
+    }
 }
