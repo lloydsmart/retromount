@@ -13,10 +13,24 @@ use crate::input::source::InputSource;
 use crate::output::materialize::{materialize_plan, materialize_plan_with_plugins};
 use crate::output::plan::{PlanEntry, PlannedArtifactKind, PresentationPlan};
 use crate::output::plugin_registry::PluginRegistry;
-use crate::output::presentation_compile::compile_presentation_spec;
-use crate::output::presentation_spec::PresentationSpec;
+use crate::output::v2::PresentationSpec;
 use crate::policy::PolicySet;
 use serde::Serialize;
+use std::borrow::Cow;
+
+pub trait AsPresentation {
+    fn presentation(&self) -> io::Result<Cow<'_, PresentationSpec>>;
+}
+impl AsPresentation for PresentationSpec {
+    fn presentation(&self) -> io::Result<Cow<'_, PresentationSpec>> {
+        Ok(Cow::Borrowed(self))
+    }
+}
+impl AsPresentation for crate::output::presentation_spec::PresentationSpec {
+    fn presentation(&self) -> io::Result<Cow<'_, PresentationSpec>> {
+        PresentationSpec::translate("legacy", self).map(Cow::Owned)
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineTrace {
@@ -43,7 +57,7 @@ pub fn run_pipeline_with_presentation(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
     decoder: &dyn InputDecoder,
-    presentation: &PresentationSpec,
+    presentation: &impl AsPresentation,
     policy: &PolicySet,
 ) -> Result<VfsDirectory, io::Error> {
     Ok(run_pipeline_with_presentation_options(
@@ -61,7 +75,7 @@ pub fn run_pipeline_with_presentation_trace(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
     decoder: &dyn InputDecoder,
-    presentation: &PresentationSpec,
+    presentation: &impl AsPresentation,
     policy: &PolicySet,
 ) -> Result<PipelineTrace, io::Error> {
     run_pipeline_with_presentation_options(
@@ -78,17 +92,27 @@ pub fn run_pipeline_with_presentation_options(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
     decoder: &dyn InputDecoder,
-    presentation: &PresentationSpec,
+    presentation: &impl AsPresentation,
     policy: &PolicySet,
     options: &PipelineOptions<'_>,
 ) -> Result<PipelineTrace, io::Error> {
-    run_pipeline_with_plan_builder(
+    let composer = super::components::Composer::default();
+    let inventory = composer.inventory()?;
+    let session = composer.session(&inventory, options.plugin_registry)?;
+    let spec = presentation.presentation()?;
+    spec.check_catalogue(session.catalogue())?;
+    run_pipeline_v2(
         source,
         identifier,
         decoder,
+        &options.normalization,
         policy,
-        options,
-        |content, policy| compile_presentation_spec(presentation, content, policy),
+        NativePresentation {
+            spec: &spec,
+            session: &session,
+            policy: &|_| Default::default(),
+        },
+        &mut vec![],
     )
 }
 

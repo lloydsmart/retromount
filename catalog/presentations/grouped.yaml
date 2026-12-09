@@ -1,0 +1,107 @@
+version: 2
+name: grouped
+document: {id: retromount.grouped, major: 1}
+intake: {id: retromount.general, major: 1}
+rules:
+- do: for_each
+  select: items
+  rules:
+  - do: when
+    predicate: {test: kind, is: game}
+    rules:
+    - do: directory
+      name: '{platform}'
+      mode: shared
+      create: always
+      rules:
+      - do: directory
+        name: '{title}'
+        mode: distinct
+        create: always
+        rules:
+        - do: when
+          predicate: {test: part_count, min: 0, max: 0}
+          rules:
+          - do: emit
+            shape: file
+            contract: {id: retromount.source-bytes, major: 1}
+            stem: '{title}'
+            input:
+              from: view
+              view: {kind: bytes}
+            suffix_mode: none
+        - do: when
+          predicate:
+            test: all
+            predicates:
+            - {test: part_count, min: 1, max: 1}
+            - test: every_part
+              predicate: {test: kind, is: rom}
+          rules:
+          - do: for_each
+            select: parts
+            rules:
+            - do: emit
+              shape: file
+              contract: {id: retromount.source-rom, major: 1}
+              stem: '{display_name}'
+              input:
+                from: view
+                view: {kind: bytes}
+              suffix_mode: if_missing
+        - do: when
+          predicate:
+            test: every_part
+            predicate: {test: kind, is: disc}
+          rules:
+          - do: for_each
+            select: parts
+            order: disc_number
+            rules:
+            - do: emit
+              shape: file
+              contract: {id: retromount.source-disc, major: 1}
+              stem: '{display_name}'
+              input:
+                from: view
+                view: {kind: bytes}
+              suffix_mode: if_missing
+              label: discs
+          - do: when
+            predicate: {test: part_count, min: 2}
+            rules:
+            - do: emit
+              shape: file
+              contract: {id: retromount.m3u, major: 1}
+              stem: '{playlist_name}'
+              input: {from: primaries, label: discs}
+              suffix_mode: none
+  - do: when
+    predicate:
+      test: not
+      predicate: {test: kind, is: game}
+    rules:
+    - do: item_parents
+      rules:
+      - do: when
+        predicate: {test: kind, is: bytes}
+        rules:
+        - do: emit
+          shape: file
+          contract: {id: retromount.source-bytes, major: 1}
+          stem: '{source_name}'
+          input:
+            from: view
+            view: {kind: bytes}
+          suffix_mode: if_missing
+      - do: when
+        predicate: {test: kind, is: text}
+        rules:
+        - do: emit
+          shape: file
+          contract: {id: retromount.source-text, major: 1}
+          stem: '{source_name}'
+          input:
+            from: view
+            view: {kind: bytes}
+          suffix_mode: if_missing

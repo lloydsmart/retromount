@@ -43,7 +43,8 @@ Catalogue discovery uses `<prefix>/share/retromount/catalog`, the user data
 home's `retromount/catalog`, and each explicit `--catalogue-root DIR`.
 `--explicit-roots-only` applies to both kinds of root. Within a catalogue the
 host reads immediate `*.json` files under `containers`, `inputs`, `platforms`
-and `representations`. Each directory admits up to 1,024 definition files of
+and `representations`, plus `aliases` and `intake-profiles`. It parses v2
+YAML or JSON under `presentations`. Each directory admits up to 1,024 definition files of
 up to 65,536 bytes each. The domain directories and files must resolve in
 place. Definitions confer no authority to discover or execute programs.
 
@@ -77,6 +78,13 @@ Different validated meanings appear together with status `conflict`. A
 request for that key fails even when an installed provider references it.
 Missing or invalid files, unsupported schema versions and root errors carry
 path diagnostics. The fixture stages one input definition and three representation definitions.
+
+Presentation identities and intake profiles use exact contract majors. A
+short alias lists a qualified target. An ambiguity reports the targets.
+Profile defaults and requirements participate in definition equality.
+Presentation rule order is significant. Metadata inventory records document
+identities, names and origins. Loading it never executes a presentation.
+[Standard data and composition](../roadmap/phase7e3-catalogues.md)
 
 ## Descriptor schema 2
 

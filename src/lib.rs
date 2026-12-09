@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 use crate::core::content::DiscMedia;
-use crate::core::platform::Platform;
+use crate::engine::components::ProviderPolicy;
 
 pub mod core;
 pub mod engine;
@@ -21,7 +21,17 @@ pub struct ViewConfig {
     pub name: String,
     pub source: PathBuf,
     pub mount: PathBuf,
-    pub platform: Platform,
+    pub platform: Option<String>,
+    pub input_format: Option<String>,
+    #[serde(default)]
+    pub catalogue_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub provider_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub explicit_roots_only: bool,
+    #[serde(default)]
+    pub provider_policy: ProviderPolicy,
+    pub runtime_limits: Option<native::Budget>,
 
     #[serde(default)]
     pub media: Option<DiscMedia>,

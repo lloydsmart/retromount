@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "semantic_major": 1,
+  "contract": {
+    "id": "retromount.logical-iso",
+    "major": 1
+  },
+  "shapes": [
+    "file"
+  ],
+  "primary_role": "primary",
+  "suffixes": [
+    "iso"
+  ],
+  "inputs": [
+    {
+      "kind": "logical_sectors",
+      "sector_size": 2048
+    }
+  ],
+  "guarantees": [
+    "lossless"
+  ]
+}

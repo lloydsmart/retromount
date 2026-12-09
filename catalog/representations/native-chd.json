@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "semantic_major": 1,
+  "contract": {
+    "id": "retromount.native-chd",
+    "major": 1
+  },
+  "shapes": [
+    "atomic_set"
+  ],
+  "primary_role": "primary",
+  "suffixes": [
+    "chd"
+  ],
+  "inputs": [
+    {
+      "kind": "native_chd"
+    }
+  ],
+  "member_roles": {
+    "sbi": {
+      "min": 0,
+      "max": 1,
+      "referenced_by_primary": false
+    }
+  },
+  "guarantees": [
+    "lossless",
+    "preserve_sbi",
+    "preserve_subchannel"
+  ]
+}

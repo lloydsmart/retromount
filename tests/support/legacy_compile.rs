@@ -1,19 +1,20 @@
-use crate::core::cd::CdDisc;
-use crate::core::content::ValidatedChd;
-use crate::core::content::{ContentMeta, DiscPart, GameContent, GamePart, NormalizedContent};
-use crate::core::input_content::InputContent;
-use crate::core::source::SourceRef;
-use crate::output::capabilities::{CapabilityRequirements, ContentType, Format};
-use crate::output::plan::{
+//! Frozen v1 reference compiler for regression plans. Runtime entry points translate YAML to v2.
+use retromount::core::cd::CdDisc;
+use retromount::core::content::ValidatedChd;
+use retromount::core::content::{ContentMeta, DiscPart, GameContent, GamePart, NormalizedContent};
+use retromount::core::input_content::InputContent;
+use retromount::core::source::SourceRef;
+use retromount::output::capabilities::{CapabilityRequirements, ContentType, Format};
+use retromount::output::plan::{
     ArtifactId, ArtifactReference, ArtifactRequest, ContentArtifact, GeneratedArtifact,
     PlanArtifactSet, PlanDirectory, PlanEntry, PlanFile, PlannedArtifactKind, PlaylistArtifact,
     PresentationPlan, SourceArtifact,
 };
-use crate::output::presentation_expansion::{is_multi_disc_game, sorted_disc_parts};
-use crate::output::presentation_spec::{
+use retromount::output::presentation_expansion::{is_multi_disc_game, sorted_disc_parts};
+use retromount::output::presentation_spec::{
     ArtifactSpec, FileRuleSpec, LayoutSpec, NamingSpec, PresentationSpec, SelectSpec,
 };
-use crate::policy::PolicySet;
+use retromount::policy::PolicySet;
 use std::sync::Arc;
 
 /// Compiles a declarative `PresentationSpec` into a concrete `PresentationPlan`.
@@ -106,7 +107,7 @@ fn try_compile_rule(
         return try_compile_multi_disc_cue_bin_game(rule, item, policy, root_names, artifact_id);
     }
 
-    let match_result = match rule.select {
+    let match_result = match rule.select.clone() {
         SelectSpec::Games => match_game(item),
         SelectSpec::GamesWithoutParts => match_game_without_parts(item),
         SelectSpec::SingleDiscGames => match_single_disc_game(item),
@@ -173,7 +174,7 @@ fn try_compile_rule(
             Some(logical_disc) => {
                 PlannedArtifactKind::ContentBacked(ContentArtifact::logical_disc(logical_disc))
             }
-            None => PlannedArtifactKind::SourceBacked(SourceArtifact::from_original(
+            None => PlannedArtifactKind::SourceBacked(source_artifact(
                 match_result.source,
                 match_result.size,
                 match_result.original,
@@ -281,7 +282,7 @@ fn try_compile_multi_disc_chd_game(
     let NormalizedContent::Game(game) = item else {
         return Vec::new();
     };
-    let SelectSpec::MultiDiscGamesByPlatform { platform } = rule.select else {
+    let SelectSpec::MultiDiscGamesByPlatform { platform } = rule.select.clone() else {
         return Vec::new();
     };
     if game.platform != platform
@@ -354,7 +355,7 @@ fn try_compile_multi_disc_cue_bin_game(
     let NormalizedContent::Game(game) = item else {
         return Vec::new();
     };
-    let SelectSpec::MultiDiscGamesByPlatform { platform } = rule.select else {
+    let SelectSpec::MultiDiscGamesByPlatform { platform } = rule.select.clone() else {
         return Vec::new();
     };
     if game.platform != platform
@@ -453,13 +454,11 @@ fn try_compile_multi_disc_rule(
                             Some(logical_disc) => PlannedArtifactKind::ContentBacked(
                                 ContentArtifact::logical_disc(logical_disc.clone()),
                             ),
-                            None => {
-                                PlannedArtifactKind::SourceBacked(SourceArtifact::from_original(
-                                    disc.source.clone(),
-                                    None,
-                                    disc.original.clone(),
-                                ))
-                            }
+                            None => PlannedArtifactKind::SourceBacked(source_artifact(
+                                disc.source.clone(),
+                                None,
+                                disc.original.clone(),
+                            )),
                         },
                         build_requirements(&rule.artifact),
                     ),
@@ -589,7 +588,7 @@ struct SourceMatch {
     native_chd: Option<Arc<ValidatedChd>>,
     source: SourceRef,
     size: Option<u64>,
-    logical_disc: Option<crate::core::content::LogicalDisc>,
+    logical_disc: Option<retromount::core::content::LogicalDisc>,
     cd_disc: Option<CdDisc>,
 }
 
@@ -646,7 +645,7 @@ fn match_single_disc_game(item: &NormalizedContent) -> Option<SourceMatch> {
 
 fn match_single_disc_game_by_platform(
     item: &NormalizedContent,
-    platform: crate::core::content::Platform,
+    platform: retromount::core::content::Platform,
 ) -> Option<SourceMatch> {
     let NormalizedContent::Game(game) = item else {
         return None;
@@ -658,8 +657,8 @@ fn match_single_disc_game_by_platform(
 
 fn match_single_disc_game_by_platform_and_media(
     item: &NormalizedContent,
-    platform: crate::core::content::Platform,
-    media: crate::core::content::DiscMedia,
+    platform: retromount::core::content::Platform,
+    media: retromount::core::content::DiscMedia,
 ) -> Option<SourceMatch> {
     let NormalizedContent::Game(game) = item else {
         return None;
@@ -860,172 +859,16 @@ fn build_requirements(spec: &ArtifactSpec) -> CapabilityRequirements {
     requirements
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::content::{
-        BytesContent, ContentId, DiscPart, GameContent, GamePart, Platform, TextContent,
-    };
-    use crate::policy::{
-        default::{DefaultConflictPolicy, DefaultFormattingPolicy, DefaultNamingPolicy},
-        PolicySet,
-    };
-
-    fn test_policy() -> PolicySet {
-        PolicySet::new(
-            Box::new(DefaultNamingPolicy),
-            Box::new(DefaultFormattingPolicy),
-            Box::new(DefaultConflictPolicy),
-        )
-    }
-
-    #[test]
-    fn compiles_single_disc_game_to_flat_file() {
-        let spec = PresentationSpec::new(
-            LayoutSpec::Flat,
-            vec![FileRuleSpec::new(
-                SelectSpec::SingleDiscGames,
-                NamingSpec::PartName,
-                ArtifactSpec::new(crate::output::capabilities::ContentType::Disc)
-                    .with_format(Format::Bin),
-            )],
-        );
-
-        let content = vec![NormalizedContent::Game(GameContent {
-            original: None,
-            id: ContentId::new("ps2:shadow-of-the-colossus"),
-            source: SourceRef::new("file:/roms/Shadow of the Colossus.chd"),
-            title: "Shadow of the Colossus".to_string(),
-            platform: Platform::Unknown,
-            parts: vec![GamePart::Disc(DiscPart {
-                original: None,
-                native_chd: None,
-                source: SourceRef::new("file:/roms/Shadow of the Colossus.chd"),
-                disc_number: 1,
-                consumed_sources: vec![],
-                cd_disc: None,
-                logical_disc: None,
-            })],
-            consumed_sources: vec![],
-        })];
-
-        let plan = compile_presentation_spec(&spec, &content, &test_policy());
-
-        assert_eq!(plan.entries.len(), 1);
-
-        let PlanEntry::File(file) = &plan.entries[0] else {
-            panic!("expected file entry");
-        };
-
-        assert_eq!(file.name, "Shadow of the Colossus (Disc 1).cue");
-        assert_eq!(
-            file.artifact.requirements.content_type,
-            crate::output::capabilities::ContentType::Disc
-        );
-        assert_eq!(file.artifact.requirements.format, Some(Format::Bin));
-    }
-
-    #[test]
-    fn compiles_rule_files_into_a_destination_directory() {
-        let spec = PresentationSpec::new(
-            LayoutSpec::Flat,
-            vec![FileRuleSpec::new(
-                SelectSpec::SingleDiscGames,
-                NamingSpec::GameTitle,
-                ArtifactSpec::new(crate::output::capabilities::ContentType::Disc)
-                    .with_format(Format::Iso),
-            )
-            .in_directory(["CD"])],
-        );
-        let content = vec![NormalizedContent::Game(GameContent {
-            original: None,
-            id: ContentId::new("ps2:game"),
-            source: SourceRef::new("file:/roms/Game.iso"),
-            title: "Game".to_string(),
-            platform: Platform::Ps2,
-            parts: vec![GamePart::Disc(DiscPart {
-                original: None,
-                native_chd: None,
-                source: SourceRef::new("file:/roms/Game.iso"),
-                disc_number: 1,
-                consumed_sources: vec![],
-                cd_disc: None,
-                logical_disc: None,
-            })],
-            consumed_sources: vec![],
-        })];
-
-        let plan = compile_presentation_spec(&spec, &content, &test_policy());
-
-        let [PlanEntry::Directory(directory)] = plan.entries.as_slice() else {
-            panic!("expected destination directory");
-        };
-        assert_eq!(directory.name, "CD");
-        let [PlanEntry::File(file)] = directory.entries.as_slice() else {
-            panic!("expected file in destination directory");
-        };
-        assert_eq!(file.name, "Game.iso");
-    }
-
-    #[test]
-    fn compiles_bytes_content_using_source_name() {
-        let spec = PresentationSpec::new(
-            LayoutSpec::Flat,
-            vec![FileRuleSpec::new(
-                SelectSpec::Bytes,
-                NamingSpec::SourceName,
-                ArtifactSpec::new(crate::output::capabilities::ContentType::Bytes)
-                    .with_format(Format::Bin),
-            )],
-        );
-
-        let content = vec![NormalizedContent::Bytes(BytesContent {
-            original: None,
-            id: ContentId::new("bytes:readme"),
-            source: SourceRef::new("file:/roms/manual"),
-            size: 123,
-        })];
-
-        let plan = compile_presentation_spec(&spec, &content, &test_policy());
-
-        assert_eq!(plan.entries.len(), 1);
-
-        let PlanEntry::File(file) = &plan.entries[0] else {
-            panic!("expected file entry");
-        };
-
-        assert_eq!(file.name, "manual.bin");
-        assert_eq!(file.artifact.requirements.format, Some(Format::Bin));
-    }
-
-    #[test]
-    fn compiles_text_content_using_source_name() {
-        let spec = PresentationSpec::new(
-            LayoutSpec::Flat,
-            vec![FileRuleSpec::new(
-                SelectSpec::Text,
-                NamingSpec::SourceName,
-                ArtifactSpec::new(crate::output::capabilities::ContentType::Text)
-                    .with_format(Format::Text),
-            )],
-        );
-
-        let content = vec![NormalizedContent::Text(TextContent {
-            original: None,
-            id: ContentId::new("text:notes"),
-            source: SourceRef::new("file:/roms/readme"),
-            size: 42,
-        })];
-
-        let plan = compile_presentation_spec(&spec, &content, &test_policy());
-
-        assert_eq!(plan.entries.len(), 1);
-
-        let PlanEntry::File(file) = &plan.entries[0] else {
-            panic!("expected file entry");
-        };
-
-        assert_eq!(file.name, "readme.txt");
-        assert_eq!(file.artifact.requirements.format, Some(Format::Text));
+fn source_artifact(
+    source: SourceRef,
+    size: Option<u64>,
+    original: Option<InputContent>,
+) -> SourceArtifact {
+    SourceArtifact {
+        inputs: vec![retromount::output::plan::SourceArtifactInput {
+            source,
+            size,
+            original,
+        }],
     }
 }

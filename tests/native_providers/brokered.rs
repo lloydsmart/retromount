@@ -949,7 +949,6 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
         components::pipeline_components,
         pipeline::{run_pipeline_with_plan_builder, PipelineOptions},
     };
-    use retromount::output::presentation_compile::compile_presentation_spec;
     use retromount::output::{
         capabilities::{CapabilityRequirements, ContentType, Format},
         plan::{
@@ -1005,7 +1004,15 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
                     fs::write(bundle.join("exit-now"), []).unwrap();
                     wait_until(|| bind(&s, &inv, id, 0).is_err());
                 }
-                let mut plan = compile_presentation_spec(&c.presentation, items, policy);
+                let mut plan = crate::legacy_compile::compile_presentation_spec(
+                    &retromount::output::presentation_file::parse_presentation_yaml(include_str!(
+                        "../support/bytes-v1.yaml"
+                    ))
+                    .unwrap()
+                    .spec,
+                    items,
+                    policy,
+                );
                 if failure == "excluded" {
                     plan.entries
                         .retain(|e| matches!(e, PlanEntry::File(f) if f.name == "local.dat"));
@@ -1164,7 +1171,6 @@ fn inline_publication_checks_its_input_after_materialization_then_releases_it() 
         plan::{PlanEntry, PlannedArtifactKind},
         plugin_client::EncoderPluginClient,
         plugin_registry::PluginRegistry,
-        presentation_compile::compile_presentation_spec,
     };
     use retromount_protocol::{
         MaterializationRequest, MaterializationResponse, PluginManifest, ProtocolContentType,
@@ -1246,7 +1252,15 @@ fn inline_publication_checks_its_input_after_materialization_then_releases_it() 
             &c.policy,
             &options,
             |items, policy| {
-                let mut plan = compile_presentation_spec(&c.presentation, items, policy);
+                let mut plan = crate::legacy_compile::compile_presentation_spec(
+                    &retromount::output::presentation_file::parse_presentation_yaml(include_str!(
+                        "../support/bytes-v1.yaml"
+                    ))
+                    .unwrap()
+                    .spec,
+                    items,
+                    policy,
+                );
                 let [PlanEntry::File(file)] = plan.entries.as_mut_slice() else {
                     panic!("expected one file")
                 };

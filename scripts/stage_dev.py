@@ -9,6 +9,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+STANDARD_ASSETS = (
+    "aliases/duckstation.json",
+    "aliases/flat.json",
+    "aliases/grouped.json",
+    "aliases/opl.json",
+    "containers/zip.json",
+    "inputs/bytes.json",
+    "inputs/chd.json",
+    "inputs/cue.json",
+    "inputs/file.json",
+    "inputs/iso.json",
+    "inputs/text.json",
+    "intake-profiles/general.json",
+    "intake-profiles/logical-optical.json",
+    "intake-profiles/track-optical.json",
+    "platforms/megadrive.json",
+    "platforms/nes.json",
+    "platforms/ps1.json",
+    "platforms/ps2.json",
+    "platforms/snes.json",
+    "platforms/unknown.json",
+    "presentations/duckstation.yaml",
+    "presentations/flat.yaml",
+    "presentations/grouped.yaml",
+    "presentations/opl.yaml",
+    "representations/cue-bin.json",
+    "representations/encoded-chd.json",
+    "representations/logical-iso.json",
+    "representations/m3u.json",
+    "representations/native-chd.json",
+    "representations/source-bytes.json",
+    "representations/source-disc.json",
+    "representations/source-rom.json",
+    "representations/source-text.json",
+)
+
+
 def build_binary(name):
     output = subprocess.check_output(
         ["cargo", "build", "--locked", "-p", name, "--bin", name,
@@ -45,8 +82,7 @@ def stage(prefix):
          catalog.parent / "representations/split-set.json", 0o644),
         (host, Path("bin/retromount"), 0o755),
         (build_binary("retromount-fixture-provider"), bundle / "retromount-fixture-provider", 0o755),
-        (ROOT / "presentations/duckstation.yaml", catalog / "duckstation.yaml", 0o644),
-        (ROOT / "presentations/opl.yaml", catalog / "opl.yaml", 0o644),
+        *((ROOT / "catalog" / name, catalog.parent / name, 0o644) for name in STANDARD_ASSETS),
     ]
 
     prefix.mkdir()  # Exclusive creation, including when two stagers race.

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "semantic_major": 1,
+  "contract": {
+    "id": "retromount.cue-bin",
+    "major": 1
+  },
+  "shapes": [
+    "atomic_set"
+  ],
+  "primary_role": "primary",
+  "suffixes": [
+    "cue"
+  ],
+  "inputs": [
+    {
+      "kind": "cd_tracks"
+    }
+  ],
+  "member_roles": {
+    "sbi": {
+      "min": 0,
+      "max": 1,
+      "referenced_by_primary": false
+    },
+    "track": {
+      "min": 1,
+      "max": 99,
+      "referenced_by_primary": true
+    }
+  },
+  "guarantees": [
+    "lossless",
+    "preserve_sbi"
+  ]
+}

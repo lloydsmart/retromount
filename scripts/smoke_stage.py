@@ -9,7 +9,7 @@ from pathlib import Path
 from stat import S_IMODE, S_ISDIR, S_ISREG
 from tempfile import TemporaryDirectory
 
-from stage_dev import ROOT, stage
+from stage_dev import ROOT, STANDARD_ASSETS, stage
 
 
 def verify(prefix, work):
@@ -24,8 +24,7 @@ def verify(prefix, work):
         catalog.parent / "representations/wrapped-bytes.json": 0o644,
         catalog.parent / "representations/primary-list.json": 0o644,
         catalog.parent / "representations/split-set.json": 0o644,
-        catalog / "opl.yaml": 0o644,
-        catalog / "duckstation.yaml": 0o644,
+        **{catalog.parent / name: 0o644 for name in STANDARD_ASSETS},
     }
     directories = {parent for path in expected for parent in path.parents}
     actual = {}
@@ -39,9 +38,9 @@ def verify(prefix, work):
     if actual != expected:
         raise ValueError(f"Expected staged files and modes {expected}, found {actual}")
 
-    for yaml in ("opl.yaml", "duckstation.yaml"):
-        if (prefix / catalog / yaml).read_bytes() != (ROOT / "presentations" / yaml).read_bytes():
-            raise ValueError(f"Staged catalogue differs: {yaml}")
+    for name in STANDARD_ASSETS:
+        if (prefix / catalog.parent / name).read_bytes() != (ROOT / "catalog" / name).read_bytes():
+            raise ValueError(f"Staged catalogue differs: {name}")
 
     descriptor = json.loads((prefix / bundle / "provider.json").read_text())
     if descriptor["executable"] != executable or descriptor["test_only"] is not True:
@@ -55,6 +54,8 @@ def verify(prefix, work):
 
     provider_id = descriptor["provider"]["id"]
     env = {**os.environ, "XDG_DATA_HOME": str(work / "absent-user-data")}
+    env.pop("RETROMOUNT_CATALOGUE_ROOT", None)
+    env["PATH"] = ""
     command = [prefix / "bin/retromount", "providers"]
     inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
     entry, = inventory["entries"]
@@ -74,14 +75,46 @@ def verify(prefix, work):
     print(f"Verified native source, decoder and encoder on PID {first['pid']}, generation {first['generation']}")
 
     shutil.copyfile(ROOT / "LICENSE", work / "LICENSE")
+    (work / "Game.iso").write_bytes(bytes(range(256)) * 8)
+    (work / "Game.sfc").write_bytes(b"game")
+    for name, source, expected_path in (
+        ("flat", "Game.sfc", ["Game.sfc"]),
+        ("grouped", "Game.sfc", ["snes", "Game", "Game.sfc"]),
+        ("opl", "Game.iso", ["DVD", "Game.iso"]),
+        ("duckstation", "Game.iso", ["PS1", "Game", "Game (Disc 1).cue"]),
+    ):
+        trees = []
+        for ref in (name, f"retromount.{name}@1", prefix / catalog / f"{name}.yaml"):
+            trace = json.loads(subprocess.check_output(
+                [prefix / "bin/retromount", "inspect", source, "--json", "--presentation", ref],
+                cwd=work, env=env,
+            ))
+            trees.append(trace["output_vfs"])
+        if trees[1:] != trees[:1] * 2:
+            raise ValueError(f"Reference-dependent output for {name}")
+        node = trees[0]
+        for component in expected_path:
+            node, = [child for entry in node["children"] for child in entry.values() if child["name"] == component]
+        if not node["size"]:
+            raise ValueError(f"Empty staged output {expected_path}")
+    # An isolated partial installation must identify the missing profile.
+    partial = work / "partial"
+    shutil.copytree(prefix / catalog.parent, partial, ignore=shutil.ignore_patterns("intake-profiles"))
+    missing = subprocess.run(
+        [prefix / "bin/retromount", "inspect", "Game.iso", "--presentation", "opl",
+         "--explicit-roots-only", "--catalogue-root", partial],
+        cwd=work, env=env, text=True, capture_output=True, check=False,
+    )
+    if missing.returncode == 0 or "retromount.logical-optical" not in missing.stderr:
+        raise ValueError(f"Expected a missing profile diagnostic: {missing.stderr}")
     inspect = [prefix / "bin/retromount", "inspect", "LICENSE"]
-    report = subprocess.check_output([*inspect, "--presentation", "flat"], cwd=work, text=True)
+    report = subprocess.check_output([*inspect, "--presentation", "flat"], cwd=work, env=env, text=True)
     if not report.rstrip().endswith("Output VFS:\n/\n  LICENSE.bin"):
         raise ValueError(report)
     print(report[report.index("Output VFS:"):].strip())
 
     trace = json.loads(subprocess.check_output(
-        [*inspect, "--json", "--presentation", "flat", "--plugin-dir", prefix / bundle], cwd=work,
+        [*inspect, "--json", "--presentation", "flat", "--plugin-dir", prefix / bundle], cwd=work, env=env,
     ))
     marker = b"B5 fixture"
     expected_file = {"name": "LICENSE.bin", "size": len(marker), "backing": {"Inline": list(marker)}}

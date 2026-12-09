@@ -2,10 +2,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crate::core::vfs::{VfsDirectory, VfsNode};
-use crate::engine::components::default_pipeline_components;
-use crate::engine::pipeline::{
-    run_pipeline_with_presentation, run_pipeline_with_presentation_options, PipelineOptions,
-};
+use crate::engine::components::Composer;
 use crate::error::RetromountError;
 use crate::input::directory_source::DirectoryInputSource;
 use crate::input::file_source::FileInputSource;
@@ -21,33 +18,19 @@ pub fn run_phase3_preview_with_plugins(
     path: &Path,
     plugin_registry: Option<&PluginRegistry>,
 ) -> Result<(), RetromountError> {
+    preview(path, "grouped", &Composer::default(), plugin_registry)
+}
+pub fn preview(
+    path: &Path,
+    reference: &str,
+    composer: &Composer,
+    plugins: Option<&PluginRegistry>,
+) -> Result<(), RetromountError> {
     let source = build_input_source(path)?;
-    let components = default_pipeline_components()?;
-
-    let root = match plugin_registry {
-        Some(plugin_registry) => {
-            run_pipeline_with_presentation_options(
-                source.as_ref(),
-                components.identifier.as_ref(),
-                components.decoder.as_ref(),
-                &components.presentation,
-                &components.policy,
-                &PipelineOptions {
-                    normalization: Default::default(),
-                    plugin_registry: Some(plugin_registry),
-                },
-            )?
-            .output_vfs
-        }
-        None => run_pipeline_with_presentation(
-            source.as_ref(),
-            components.identifier.as_ref(),
-            components.decoder.as_ref(),
-            &components.presentation,
-            &components.policy,
-        )?,
-    };
-
+    let root = composer
+        .prepare(source.as_ref(), reference, plugins)
+        .map_err(|e| RetromountError::LoadError(e.to_string()))?
+        .output_vfs;
     let stdout = io::stdout();
     let mut handle = stdout.lock();
     write_vfs_tree(&mut handle, &root)?;

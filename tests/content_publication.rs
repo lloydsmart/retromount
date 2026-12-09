@@ -1,7 +1,10 @@
+#[path = "support/legacy_compile.rs"]
+mod legacy_compile;
 use std::fs;
 use std::io;
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::legacy_compile::compile_presentation_spec;
 use retromount::core::content::{DiscMedia, LogicalDisc, NormalizedContent};
 use retromount::core::reader_handle::ReaderHandle;
 use retromount::core::source::SourceObject;
@@ -14,7 +17,6 @@ use retromount::input::directory_source::DirectoryInputSource;
 use retromount::input::source::{InputSource, InputSourceKind};
 use retromount::output::capabilities::{CapabilityRequirements, ContentType, Format};
 use retromount::output::plan::{ContentArtifact, PlanEntry, PlannedArtifactKind, PresentationPlan};
-use retromount::output::presentation_compile::compile_presentation_spec;
 use retromount::policy::PolicySet;
 
 struct TrackedCollection {
@@ -46,7 +48,11 @@ impl TrackedCollection {
             &PipelineOptions::default(),
             |items: &[NormalizedContent], policy: &PolicySet| {
                 plan(compile_presentation_spec(
-                    &components.presentation,
+                    &retromount::output::presentation_file::parse_presentation_yaml(include_str!(
+                        "support/bytes-v1.yaml"
+                    ))
+                    .unwrap()
+                    .spec,
                     items,
                     policy,
                 ))

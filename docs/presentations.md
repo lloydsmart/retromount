@@ -10,10 +10,10 @@ formats or named encoders.
 
 ## Selecting a presentation
 
-Use a built-in presentation name:
+Use an installed presentation alias or a qualified document ID.
 
 ```bash
-retromount inspect /roms --presentation grouped
+retromount inspect /roms --presentation retromount.grouped@1
 retromount mount /roms/ps2/Game.chd /mnt/retromount --presentation opl
 ```
 
@@ -39,6 +39,38 @@ Configured views use the same name-or-path value:
 
 The older `presenter` field remains supported as a legacy alias. A view must not
 define both fields.
+
+Preview, inspect, configured views and mount preparation load the selected
+document and its intake profile through the same composer. Use `./name.yaml`
+to explicitly select a file whose basename is also an installed ID. Relative
+paths in a configured view use the directory containing its configuration file.
+`--input-format`, `--platform` and `--media` override profile defaults within
+its requirements. The matching view fields are `input_format`, `platform`
+and `media`.
+
+A local configuration can select a provider independently of the document.
+`enabled` maps provider IDs to booleans. `preferred` maps representation IDs
+to provider IDs. `pins` maps representation IDs to exact operation IDs and
+fails preparation when the operation is ineligible. Representation keys may
+include `@major` and default to major 1.
+
+```yaml
+- name: ps2
+  source: games
+  mount: mnt
+  presentation: retromount.opl@1
+  media: cd
+  provider_policy:
+    preferred:
+      retromount.logical-iso: retromount.migration.logical-disc-iso
+```
+
+The CLI equivalents are `--enable-provider ID`, `--disable-provider ID`,
+`--prefer-provider REPRESENTATION=PROVIDER` and
+`--pin-operation REPRESENTATION=OPERATION`. An implicit view file can
+supply data-only `catalogue_roots`. Additional executable `provider_roots`
+and administrative `runtime_limits` require explicit `--config FILE`.
+A legacy `encoder` value produces a diagnostic and is ignored.
 
 ## Schema version 1
 
@@ -121,6 +153,7 @@ Supported `select.type` values:
 * `single_disc_games_by_platform`
 * `single_disc_games_by_platform_and_media`
 * `multi_disc_games`
+* `multi_disc_games_by_platform`
 * `single_rom_games`
 * `bytes`
 * `text`
@@ -166,20 +199,12 @@ uses one sibling name. A collision left by the naming policy fails preparation.
 Nested ZIP members contribute their leaf name to file naming. The grouped
 layout allocates parent directories separately.
 
-The v1 compiler numbers the normalized input occurrences in the order supplied
-to a single plan. Each single output or playlist is identified by its input
-position and emitting rule index. Two entries can share a semantic content ID
-and a backing source and still produce independent outputs. These IDs are local
-to the plan and can change when inputs or rules are reordered.
-
-A self-contained multi-disc CHD or CUE/BIN rule identifies each disc set by
-its owning playlist ID and sorted part position. Separate legacy
-`MultiDiscGames` disc and playlist rules share targets by input position and
-sorted part position. Distinct ID prefixes separate rule outputs, owned discs
-and legacy targets. Repeated display numbers can refer to different parts.
-If two legacy disc rules emit the same target for one input, preparation
-rejects the duplicate ID. A missing target also fails preparation. Encoders
-receive paths relative to the referring primary's parent directory.
+The host translates v1 rules into v2 before it enumerates input. Each emitted
+occurrence has its own plan-local ordinal. A self-contained multi-disc rule
+labels the sets owned by that rule. Separate disc and playlist rules share
+a label scoped to one input occurrence. Duplicate legacy targets and missing
+references fail preparation. Encoders receive the final paths relative to
+the referring primary's parent. Repeated disc numbers preserve input order.
 
 A set encoder returns its entire directory in one call. All member names must
 be legal and unique, and exactly one must match the reserved primary. Inline
@@ -188,28 +213,19 @@ publish any prefix within the backing length, including an empty extent.
 Preparation checks that length on open without reading the member's contents.
 The tree stays private until every set succeeds.
 
-The current set result supplies names and backings. Encoders own format syntax
-and internal references such as a CUE's track names. Broker grant authority
-and transitive dependency ownership belong to C2. Typed member roles, keys,
-cardinalities and declared relationships require the E2 contracts.
+The host validates member roles, cardinalities, ordered relationships and
+grant-backed extents against the installed representation definition.
 
-## Built-in catalog
+## Standard catalogue
 
-The built-in catalog currently contains:
+The four ordinary v2 presentations are installed under
+`share/retromount/catalog/presentations/`. Their aliases, intake profiles
+and representation definitions are installed alongside them. Cargo supplies
+the development catalogue root explicitly. Missing installed data produces
+a diagnostic. [Standard documents](../catalog/presentations)
 
-* `flat`
-* `grouped`
-* `duckstation`
-* `opl`
-
-DuckStation and OPL are loaded from embedded copies of
-`presentations/duckstation.yaml` and `presentations/opl.yaml`. Flat and grouped
-remain code-constructed declarative values until their shared rule set is
-migrated without unnecessary duplication.
-
-The OPL presentation declares sibling `DVD/` and `CD/` rules. ISO inputs need
-an explicit `media: dvd` or `media: cd` composition hint because ISO does not
-reliably identify its original carrier. Track-aware CUE/BIN inputs provide CD
+The OPL presentation declares sibling `DVD/` and `CD/` rules. Its profile defaults to PS2 and DVD.
+Use `media: cd` for a cooked CD ISO. Track-aware CUE/BIN inputs provide CD
 media semantics directly, but mixed-mode, audio, and other layouts without a
 safe 2048-byte logical projection are rejected by the OPL composition.
 
@@ -253,10 +269,10 @@ one rule, and every part of a multi-part game must satisfy the selected rule.
 
 ## Version 2 native presentation compiler
 
-The E2 library entry point accepts a portable v2 document, admitted canonical
-content and locally configured provider discovery and policy. Application
-aliases and production YAML v1 continue through their existing entry points.
-The fixture document runs in the native process tests. [Example v2 document](../crates/fixture-provider/catalog/example-v2.yaml)
+All four host entry points compile portable v2 rules against admitted
+canonical content. Installed files declare a typed `document` identity.
+`intake` selects a versioned profile and defaults to `retromount.general@1`.
+[Example v2 document](../crates/fixture-provider/catalog/example-v2.yaml)
 
 A document has `version: 2`, a nonempty `name` and ordered `rules`. A rule
 uses a closed `do` discriminator. Unknown fields and unsupported versions
@@ -266,15 +282,17 @@ predicate nesting.
 | Construct | Behavior |
 | --- | --- |
 | `for_each` | Select `items` at the root, `parts` within an item, or `sbi` within a part. Part order can be `input` or `disc_number`. Numeric ties preserve normalized part order. |
-| `when` | A typed `predicate` guards nested rules. Tests include `kind`, `platform`, `media`, `part_count` with inclusive bounds, `has_view`, `all` and `every_part`. The last test requires a nonempty game and evaluates the predicate for every part. |
+| `when` | A typed `predicate` guards nested rules. Tests include `kind`, `platform`, `media`, `part_count` with inclusive bounds, `has_view`, `all` and `every_part`, plus `not`, `any` and `source_suffix`. The `every_part` test requires a nonempty game and evaluates the predicate for every part. |
 | `exclusive` | Evaluate each named branch's `when` predicate in the same scope. Run the sole match. `zero: skip` suppresses output and `zero: error` reports a missing match. Two matches identify the ambiguous branch names. |
 | `directory` | `mode: shared` merges a common naming key under one parent. `mode: distinct` reserves a separate occurrence. `create: always` creates a directory each time the rule is reached. `on_output` requires a child entry. Place the rule at the root, inside an iteration or inside a guard to control its lifetime. |
-| `emit` | Request `file` or `atomic_set`, an exact representation `contract`, a `stem` and an `input`. Optional `guarantees` strengthen the contract. `suffix` overrides the default display suffix. A set may name its dedicated `set_directory` separately. |
+| `item_parents` | Place children under the relative parents of the normalized item, up to 128 components. |
+| `emit` | Request `file` or `atomic_set`, an exact representation `contract`, a `stem` and an `input`. Optional `guarantees` strengthen the contract. `suffix` overrides the default display suffix. `suffix_mode` is `append`, `if_missing` or `none`. A set may name its dedicated `set_directory` separately. |
 | `input.from: view` | Select a canonical byte, logical-sector, CD-track or native-CHD view. A matched required input must exist. `optional: true` skips an absent view. A present inconsistent extent fails validation. |
 | `input.from: primaries` | Require the ordered primaries carrying the specified emission `label`. The default scope is the item. Explicit `scope: part` or `scope: collection` narrows or widens the relationship. Forward references are supported. |
 
 Templates combine literal text with `{title}`, `{platform}`, `{disc_number}`
-or `{display_name}`. Each field must be available in the selected context.
+or `{display_name}`. Available fields also include `{display_stem}`,
+`{source_name}`, `{game_title}` and `{playlist_name}`. Each field must be available in the selected context.
 Templates allow at most 32 tokens. After expanding the semantic fields
 (up to 4 KiB of UTF-8 per template), the host applies the formatting policy.
 It checks that the formatted name is a safe single component, then checks

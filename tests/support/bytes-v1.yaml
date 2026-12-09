@@ -1,0 +1,7 @@
+version: 1
+name: legacy-bytes
+layout: {type: flat}
+files:
+  - select: {type: bytes}
+    naming: {type: source_name}
+    artifact: {content_type: bytes, format: bin}

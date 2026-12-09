@@ -17,7 +17,7 @@ use crate::readers::raw_cd_sector_reader::{
 
 #[derive(Debug, Default)]
 pub struct CueDiscDecoder {
-    require_opl_projection: bool,
+    require_logical_projection: bool,
 }
 
 impl CueDiscDecoder {
@@ -25,9 +25,9 @@ impl CueDiscDecoder {
         Self::default()
     }
 
-    pub fn for_opl() -> Self {
+    pub fn with_logical_projection(require_logical_projection: bool) -> Self {
         Self {
-            require_opl_projection: true,
+            require_logical_projection,
         }
     }
 
@@ -108,7 +108,7 @@ impl InputDecoder for CueDiscDecoder {
 
         let mut cd_disc = Self::decode_cd(object)?;
         cd_disc.sbi = discover_sbi_sidecar(object)?;
-        let logical_disc = cd_disc.opl_logical_track().map(|track| LogicalDisc {
+        let logical_disc = cd_disc.lossless_logical_track().map(|track| LogicalDisc {
             media: DiscMedia::Cd,
             sector_size: 2048,
             sector_count: track
@@ -119,10 +119,10 @@ impl InputDecoder for CueDiscDecoder {
                 .clone()
                 .expect("OPL-compatible track must have logical content"),
         });
-        if self.require_opl_projection && logical_disc.is_none() {
+        if self.require_logical_projection && logical_disc.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "CUE/BIN disc contains mixed-mode, audio, Form 2, or multiple-track content that OPL cannot represent as a 2048-byte ISO",
+                "CUE/BIN disc contains mixed-mode, audio, Form 2, or multiple-track content without the required lossless 2048-byte ISO projection",
             ));
         }
         let raw_title = Path::new(&object.name)

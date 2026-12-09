@@ -2,7 +2,7 @@ use std::path::Path;
 
 use log::info;
 
-use crate::engine::components::pipeline_components_for_presentation;
+use crate::engine::components::Composer;
 use crate::engine::pipeline::{run_pipeline_with_presentation_options, PipelineOptions};
 use crate::engine::preview::build_input_source;
 use crate::error::RetromountError;
@@ -60,18 +60,25 @@ pub fn prepare_mount_session_with_plugins(
     presentation_name: &str,
     plugin_registry: Option<&PluginRegistry>,
 ) -> Result<MountSession, RetromountError> {
-    let source = build_input_source(input)?;
-    let components = pipeline_components_for_presentation(presentation_name)?;
-
-    prepare_mount_session_from_presentation_with_normalization(
-        source.as_ref(),
-        components.identifier.as_ref(),
-        components.decoder.as_ref(),
-        &components.presentation,
-        &components.policy,
+    prepare_mount(
+        input,
+        presentation_name,
+        &Composer::default(),
         plugin_registry,
-        &components.normalization,
     )
+}
+
+pub fn prepare_mount(
+    input: &Path,
+    reference: &str,
+    composer: &Composer,
+    plugins: Option<&PluginRegistry>,
+) -> Result<MountSession, RetromountError> {
+    let source = build_input_source(input)?;
+    let trace = composer
+        .prepare(source.as_ref(), reference, plugins)
+        .map_err(|e| RetromountError::LoadError(e.to_string()))?;
+    Ok(MountSession::from_root(&trace.output_vfs))
 }
 
 pub fn prepare_mount_session_from_presentation(
@@ -120,12 +127,12 @@ fn prepare_mount_session_from_presentation_with_normalization(
 }
 
 #[cfg(target_os = "linux")]
-fn mount_session(session: MountSession, mountpoint: &Path) -> Result<(), RetromountError> {
+pub fn mount_session(session: MountSession, mountpoint: &Path) -> Result<(), RetromountError> {
     RetromountFuseFs::new(session).mount(mountpoint)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn mount_session(_session: MountSession, mountpoint: &Path) -> Result<(), RetromountError> {
+pub fn mount_session(_session: MountSession, mountpoint: &Path) -> Result<(), RetromountError> {
     Err(RetromountError::LoadError(format!(
         "mount is only supported on Linux (FUSE); cannot mount to {} on this platform. Try `retromount phase3-preview <path>` instead.",
         mountpoint.display()

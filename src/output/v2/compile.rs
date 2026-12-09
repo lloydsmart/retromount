@@ -110,6 +110,30 @@ impl Compiler<'_> {
                         None => {}
                     }
                 }
+                Rule::ItemParents { rules } => {
+                    use crate::core::content::ContentMeta;
+                    let id = s
+                        .item
+                        .expect("validated item scope")
+                        .id()
+                        .to_string()
+                        .replace('\\', "/");
+                    let mut children = vec![];
+                    self.expand(rules, s, &mut children)?;
+                    if let Some((parents, _)) = id.trim_matches('/').rsplit_once('/') {
+                        let parts = parents.split('/').filter(|p| !p.is_empty());
+                        if parts.clone().count() > 128 {
+                            return Err(io::Error::other(
+                                "item path exceeds 128 parent components",
+                            ));
+                        }
+                        for part in parts.rev() {
+                            children =
+                                vec![Draft::Dir(part.into(), DirectoryMode::Shared, children)];
+                        }
+                    }
+                    into.extend(children);
+                }
                 Rule::Directory {
                     name,
                     mode,
@@ -128,13 +152,16 @@ impl Compiler<'_> {
                 }
                 Rule::Emit {
                     shape,
+                    legacy,
                     contract,
                     stem,
                     set_directory,
                     suffix,
+                    suffix_mode,
                     input,
                     label,
                     guarantees,
+                    unique_per_part,
                 } => {
                     let id = self.outputs.len();
                     let input = match input {
@@ -176,8 +203,14 @@ impl Compiler<'_> {
                     if !component(&stem) {
                         return Err(io::Error::other(format!("invalid stem {stem:?}")));
                     }
-                    let primary =
-                        format!("{}.{}", stem, suffix.as_ref().unwrap_or(&def.suffixes[0]));
+                    let primary = if *suffix_mode == SuffixMode::None
+                        || (*suffix_mode == SuffixMode::IfMissing
+                            && std::path::Path::new(&stem).extension().is_some())
+                    {
+                        stem.clone()
+                    } else {
+                        format!("{}.{}", stem, suffix.as_ref().unwrap_or(&def.suffixes[0]))
+                    };
                     let directory = set_directory
                         .as_ref()
                         .map(|template| {
@@ -189,6 +222,8 @@ impl Compiler<'_> {
                     self.outputs.push(Occurrence {
                         id,
                         path: vec![],
+                        legacy: legacy.clone(),
+                        source: s.source().cloned(),
                         reservation: Reservation {
                             contract: contract.clone(),
                             shape: *shape,
@@ -200,6 +235,16 @@ impl Compiler<'_> {
                         guarantees: guarantees.union(&def.guarantees).copied().collect(),
                     });
                     if let Some(label) = label {
+                        if *unique_per_part
+                            && self
+                                .labels
+                                .contains_key(&(s.scope, s.part_index, label.clone()))
+                        {
+                            return Err(io::Error::other(format!(
+                                "ambiguous primary label {label:?} for item {:?} part {:?}",
+                                s.scope, s.part_index
+                            )));
+                        }
                         let mut index = |item, part| {
                             self.labels
                                 .entry((item, part, label.clone()))

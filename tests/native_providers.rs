@@ -1,4 +1,7 @@
 //! Exercise the host against an independently built native executable on Unix and Windows.
+#[path = "support/legacy_compile.rs"]
+mod legacy_compile;
+
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -534,3 +537,48 @@ mod brokered;
 
 #[path = "native_providers/typed.rs"]
 mod typed;
+
+#[test]
+fn configured_composer_selects_enabled_native_provider_and_enforces_a_pin() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let providers = root.join("providers");
+    let a = install(&providers, "first", "example.alpha", "serve-log");
+    let b = install(&providers, "second", "example.beta", "serve-log");
+    let cat = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/fixture-provider/catalog");
+    fs::write(root.join("source.dat"), b"123456789").unwrap();
+    fs::write(
+        root.join("external.yaml"),
+        fs::read(fixture.join("example-v2.yaml")).unwrap(),
+    )
+    .unwrap();
+    let mut config = json!([{"name":"native","source":"source.dat","mount":"mnt","presentation":"external.yaml",
+        "explicit_roots_only":true,"catalogue_roots":[cat,fixture],"provider_roots":["providers"],
+        "provider_policy":{"enabled":{"example.alpha":true,"example.beta":true},
+        "preferred":{"fixture.split-set":"example.beta","fixture.primary-list":"example.beta"}}}]);
+    let run = |cfg: &Value| {
+        fs::write(root.join("view.yml"), cfg.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_retromount"))
+            .args(["--config", "view.yml"])
+            .current_dir(root)
+            .env("RUST_LOG", "info")
+            .output()
+            .unwrap()
+    };
+    let output = run(&config);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(launches(&a).iter().all(|(mode, _)| mode != "--serve"));
+    assert!(launches(&b).iter().any(|(mode, _)| mode == "--serve"));
+    config[0]["provider_policy"]["pins"] = json!({"fixture.split-set@1":"example.alpha/wrap-set"});
+    assert!(run(&config).status.success());
+    assert!(launches(&a).iter().any(|(mode, _)| mode == "--serve"));
+    config[0]["provider_policy"]["enabled"]["example.alpha"] = json!(false);
+    let output = run(&config);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("UnsatisfiedPin"));
+}

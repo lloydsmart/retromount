@@ -1,5 +1,8 @@
+#[path = "support/legacy_compile.rs"]
+mod legacy_compile;
 #[cfg(test)]
 mod grouped_parity_tests {
+    use crate::legacy_compile::compile_presentation_spec;
     use retromount::core::content::{
         BytesContent, ContentId, DiscPart, GameContent, GamePart, NormalizedContent, Platform,
         RomPart, TextContent,
@@ -7,7 +10,6 @@ mod grouped_parity_tests {
     use retromount::core::source::SourceRef;
     use retromount::output::capabilities::{ContentType, Format};
     use retromount::output::plan::{PlanEntry, PresentationPlan};
-    use retromount::output::presentation_compile::compile_presentation_spec;
     use retromount::output::presentation_spec::{
         ArtifactSpec, FileRuleSpec, LayoutSpec, NamingSpec, PresentationSpec, SelectSpec,
     };

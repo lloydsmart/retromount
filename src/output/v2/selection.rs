@@ -102,8 +102,20 @@ impl<'a> Selection<'a> {
     }
     pub fn matches(self, p: &Predicate) -> io::Result<bool> {
         Ok(match p {
+            Predicate::Not { predicate } => !self.matches(predicate)?,
+            Predicate::SourceSuffix { extensions } => self
+                .source()
+                .and_then(|source| {
+                    std::path::Path::new(&source.file_name())
+                        .extension()?
+                        .to_str()
+                        .map(str::to_ascii_lowercase)
+                })
+                .is_some_and(|suffix| extensions.contains(&suffix)),
             Predicate::Kind { is } => self.kind() == Some(*is),
-            Predicate::Platform { is } => self.game().is_some_and(|g| g.platform == *is),
+            Predicate::Platform { is } => self
+                .game()
+                .is_some_and(|g| g.platform.catalogue_key() == *is),
             Predicate::Media { is } => self.disc().is_some_and(|d| {
                 d.logical_disc
                     .as_ref()
@@ -133,6 +145,14 @@ impl<'a> Selection<'a> {
                 }
                 all
             }
+            Predicate::Any { predicates } => {
+                for p in predicates {
+                    if self.matches(p)? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
             Predicate::All { predicates } => {
                 for p in predicates {
                     if !self.matches(p)? {
@@ -143,6 +163,17 @@ impl<'a> Selection<'a> {
             }
         })
     }
+    pub fn source(self) -> Option<&'a crate::core::source::SourceRef> {
+        if let Some(aux) = self.aux {
+            return Some(&aux.source);
+        }
+        match self.part {
+            Some(GamePart::Rom(r)) => Some(&r.source),
+            Some(GamePart::Disc(d)) => Some(&d.source),
+            None => self.item.map(ContentMeta::source),
+        }
+    }
+
     pub fn field(self, token: &Token, policy: &PolicySet) -> io::Result<String> {
         match token {
             Token::Title => self.game().map(|g| policy.naming().game_name(g)),
@@ -150,12 +181,23 @@ impl<'a> Selection<'a> {
                 .game()
                 .map(|g| policy.naming().platform_name(&g.platform)),
             Token::DiscNumber => self.disc().map(|d| d.disc_number.to_string()),
+            Token::GameTitle => self.game().map(|g| g.title.clone()),
+            Token::PlaylistName => self.game().map(|g| policy.naming().playlist_name(g)),
+            Token::SourceName => self.source().map(|s| s.file_name()),
+            Token::DisplayStem => {
+                let name = self.field(&Token::DisplayName, policy)?;
+                let stem = name
+                    .rsplit_once('.')
+                    .filter(|(stem, suffix)| !stem.is_empty() && !suffix.contains(['/', '\\']))
+                    .map_or(name.as_str(), |(stem, _)| stem);
+                Some(stem.to_owned())
+            }
             Token::DisplayName => match (self.game(), self.part, self.aux) {
                 (_, _, Some(s)) => Some(s.source.file_name()),
                 (Some(g), Some(p), _) => Some(policy.naming().part_name(g, p)),
                 _ => self.item.map(|i| i.source().file_name()),
             },
-            Token::Literal(_) => unreachable!(),
+            Token::Literal(_) | Token::StripSuffix(_) => unreachable!(),
         }
         .ok_or_else(|| {
             io::Error::other(format!(

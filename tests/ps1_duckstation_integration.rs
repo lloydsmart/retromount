@@ -1,20 +1,27 @@
+#[path = "support/legacy_compile.rs"]
+mod legacy_compile;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use retromount::core::content::{ContentId, NormalizedContent};
+use crate::legacy_compile::compile_presentation_spec;
+use retromount::core::content::{ContentId, DecodedContent, DecodedDiscContent, NormalizedContent};
+use retromount::core::source::SourceObject;
 use retromount::core::vfs::FileBacking;
 use retromount::core::vfs_reader::open_vfs_file;
 use retromount::engine::components::pipeline_components;
 use retromount::engine::mount::prepare_mount_session;
-use retromount::engine::pipeline::{run_pipeline_with_plan_builder, PipelineOptions};
+use retromount::engine::pipeline::{
+    run_pipeline_with_plan_builder, run_pipeline_with_presentation_options, PipelineOptions,
+};
 use retromount::input::directory_source::DirectoryInputSource;
+use retromount::input::{decode::InputDecoder, identify::InputIdentity};
 use retromount::output::capabilities::Format;
 use retromount::output::plan::{GeneratedArtifact, PlanEntry, PlannedArtifactKind};
-use retromount::output::presentation_compile::compile_presentation_spec;
 use retromount::output::presentation_spec::{LayoutSpec, PresentationSpec, SelectSpec};
 use zip::write::SimpleFileOptions;
+use zip::CompressionMethod::{self, Deflated, Stored};
 
 const SYNC: [u8; 12] = [
     0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
@@ -119,29 +126,60 @@ fn presents_mixed_mode_ps1_as_generated_cue_and_live_track_bins() {
     );
 }
 
-#[test]
-fn presents_stored_zip_cue_bin_through_the_same_duckstation_path() {
-    let archive = tempfile::NamedTempFile::new().unwrap();
-    let sector = mode1_sector(0x67);
-    let sbi_bytes = sbi_fixture(0x76);
-    {
-        let mut zip = zip::ZipWriter::new(archive.reopen().unwrap());
-        let stored =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        zip.start_file("Zip Game.cue", stored).unwrap();
-        zip.write_all(
-            b"FILE \"Zip Game.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+fn write_zip(path: &Path, entries: &[(&str, &[u8], CompressionMethod)]) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for &(name, bytes, method) in entries {
+        zip.start_file(
+            name,
+            SimpleFileOptions::default().compression_method(method),
         )
         .unwrap();
-        zip.start_file("Zip Game.bin", stored).unwrap();
-        zip.write_all(&sector).unwrap();
-        zip.start_file("Zip Game.sbi", stored).unwrap();
-        zip.write_all(&sbi_bytes).unwrap();
-        zip.finish().unwrap();
+        zip.write_all(bytes).unwrap();
     }
-    let zip_path = archive.path().with_extension("zip");
-    fs::copy(archive.path(), &zip_path).unwrap();
+    zip.finish().unwrap();
+}
 
+fn check_sbi_reads(
+    session: &retromount::mount::session::MountSession,
+    inode: u64,
+    expected: &[u8],
+) {
+    assert_eq!(read_file(session, inode), expected);
+    let mut reader = open_vfs_file(session.file(inode).unwrap()).unwrap();
+    for offset in [expected.len() - 4, 0, 6, expected.len() - 4, 1] {
+        let mut bytes = [0; 4];
+        assert_eq!(reader.read_at(offset as u64, &mut bytes).unwrap(), 4);
+        assert_eq!(bytes, expected[offset..offset + 4]);
+    }
+}
+
+#[test]
+fn presents_stored_zip_cue_bin_through_the_same_duckstation_path() {
+    check_zip_cue_bin(Stored);
+}
+
+#[test]
+fn duckstation_publishes_stored_cue_bin_with_deflated_sbi() {
+    check_zip_cue_bin(Deflated);
+}
+
+fn check_zip_cue_bin(sidecar_method: CompressionMethod) {
+    let directory = tempfile::tempdir().unwrap();
+    let zip_path = directory.path().join("discs.zip");
+    let sector = mode1_sector(0x67);
+    let sbi_bytes = sbi_fixture(0x76);
+    write_zip(
+        &zip_path,
+        &[
+            (
+                "Zip Game.cue",
+                b"FILE \"Zip Game.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+                Stored,
+            ),
+            ("Zip Game.bin", &sector, Stored),
+            ("Zip Game.sbi", &sbi_bytes, sidecar_method),
+        ],
+    );
     let session = prepare_mount_session(&zip_path, "duckstation").unwrap();
     let ps1 = session
         .lookup_child(session.root_inode(), "PS1")
@@ -156,8 +194,12 @@ fn presents_stored_zip_cue_bin_through_the_same_duckstation_path() {
         .lookup_child(game.inode, "Zip Game (Disc 1).sbi")
         .expect("stored ZIP SBI");
 
+    let primary = session
+        .lookup_child(game.inode, "Zip Game (Disc 1).cue")
+        .unwrap();
+    assert_eq!(read_file(&session, primary.inode), b"FILE \"Zip Game (Disc 1) (Track 01).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
     assert_eq!(read_file(&session, track.inode), sector);
-    assert_eq!(read_file(&session, sbi.inode), sbi_bytes);
+    check_sbi_reads(&session, sbi.inode, &sbi_bytes);
 }
 
 #[test]
@@ -378,8 +420,12 @@ fn independent_multi_disc_chd_rules_reference_their_own_sets() {
 
 fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
     let components = pipeline_components("duckstation").unwrap();
-    let rule = components
-        .presentation
+    let legacy = retromount::output::presentation_file::parse_presentation_yaml(include_str!(
+        "../presentations/duckstation.yaml"
+    ))
+    .unwrap()
+    .spec;
+    let rule = legacy
         .files
         .iter()
         .find(|rule| {
@@ -393,6 +439,37 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
             .map(|dir| rule.clone().in_directory([dir]))
             .to_vec(),
     );
+    let translated = run_pipeline_with_presentation_options(
+        &DirectoryInputSource::new(input),
+        components.identifier.as_ref(),
+        components.decoder.as_ref(),
+        &spec,
+        &components.policy,
+        &PipelineOptions {
+            normalization: components.normalization.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .output_vfs;
+    for dest in ["First", "Second"] {
+        let dir = translated.find_directory(dest).unwrap();
+        let [retromount::core::vfs::VfsNode::Directory(game)] = dir.children.as_slice() else {
+            panic!("expected one game")
+        };
+        let file = game.find_file(&format!("{}.m3u", game.name)).unwrap();
+        let FileBacking::Inline(bytes) = &file.backing else {
+            panic!("expected playlist")
+        };
+        let lines = std::str::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2);
+        for line in lines {
+            assert!(game.find_file(line).is_some(), "{dest}/{line}");
+        }
+    }
     let mut saved_plan = None;
     let root = run_pipeline_with_plan_builder(
         &DirectoryInputSource::new(input),
@@ -501,22 +578,26 @@ fn presents_a_ps1_chd_and_sbi_byte_exactly_without_reencoding() {
 
 #[test]
 fn presents_a_stored_zip_chd_and_sbi_byte_exactly_without_reencoding() {
-    let archive = tempfile::NamedTempFile::new().unwrap();
+    check_zip_chd(Stored);
+}
+
+#[test]
+fn duckstation_publishes_stored_chd_with_deflated_sbi() {
+    check_zip_chd(Deflated);
+}
+
+fn check_zip_chd(sidecar_method: CompressionMethod) {
+    let directory = tempfile::tempdir().unwrap();
+    let zip_path = directory.path().join("discs.zip");
     let chd_bytes = cd_chd_fixture(false);
     let sbi_bytes = sbi_fixture(0x68);
-    {
-        let mut zip = zip::ZipWriter::new(archive.reopen().unwrap());
-        let stored =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        zip.start_file("Zip CHD.chd", stored).unwrap();
-        zip.write_all(&chd_bytes).unwrap();
-        zip.start_file("Zip CHD.sbi", stored).unwrap();
-        zip.write_all(&sbi_bytes).unwrap();
-        zip.finish().unwrap();
-    }
-    let zip_path = archive.path().with_extension("zip");
-    fs::copy(archive.path(), &zip_path).unwrap();
-
+    write_zip(
+        &zip_path,
+        &[
+            ("Zip CHD.chd", &chd_bytes, Stored),
+            ("Zip CHD.sbi", &sbi_bytes, sidecar_method),
+        ],
+    );
     let session = prepare_mount_session(&zip_path, "duckstation").unwrap();
     let ps1 = session
         .lookup_child(session.root_inode(), "PS1")
@@ -532,7 +613,7 @@ fn presents_a_stored_zip_chd_and_sbi_byte_exactly_without_reencoding() {
         .expect("stored ZIP SBI");
 
     assert_eq!(read_file(&session, chd.inode), chd_bytes);
-    assert_eq!(read_file(&session, sbi.inode), sbi_bytes);
+    check_sbi_reads(&session, sbi.inode, &sbi_bytes);
 }
 
 #[test]
@@ -630,78 +711,86 @@ fn push_u64(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend_from_slice(&value.to_be_bytes());
 }
 
-#[test]
-fn validated_chd_binding_is_required_even_if_tracks_name_an_existing_chd() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("Original.chd");
-    fs::write(&path, cd_chd_fixture(true)).unwrap();
+struct ChangeDisc<F> {
+    decoder: Box<dyn InputDecoder>,
+    change: F,
+}
+
+impl<F: Fn(&mut DecodedDiscContent) + Send + Sync> InputDecoder for ChangeDisc<F> {
+    fn supports(&self, identity: &InputIdentity) -> bool {
+        self.decoder.supports(identity)
+    }
+
+    fn decode(
+        &self,
+        object: &SourceObject,
+        identity: &InputIdentity,
+    ) -> std::io::Result<Vec<DecodedContent>> {
+        let mut content = self.decoder.decode(object, identity)?;
+        for item in &mut content {
+            if let DecodedContent::Disc(disc) = item {
+                (self.change)(disc);
+            }
+        }
+        Ok(content)
+    }
+}
+
+fn present_changed_disc(
+    dir: &Path,
+    change: impl Fn(&mut DecodedDiscContent) + Send + Sync,
+) -> std::io::Result<retromount::engine::pipeline::PipelineTrace> {
     let components = pipeline_components("duckstation").unwrap();
-    let result = run_pipeline_with_plan_builder(
-        &DirectoryInputSource::new(dir.path()),
+    run_pipeline_with_presentation_options(
+        &DirectoryInputSource::new(dir),
         components.identifier.as_ref(),
-        components.decoder.as_ref(),
+        &ChangeDisc {
+            decoder: components.decoder,
+            change,
+        },
+        &components.presentation,
         &components.policy,
         &PipelineOptions {
             normalization: components.normalization,
             ..Default::default()
         },
-        |contents, policy| {
-            let mut contents = contents.to_vec();
-            let NormalizedContent::Game(game) = &mut contents[0] else {
-                panic!()
-            };
-            let retromount::core::content::GamePart::Disc(disc) = &mut game.parts[0] else {
-                panic!()
-            };
-            let native = disc.native_chd.take().unwrap();
-            assert_eq!(native.content().size, fs::metadata(&path).unwrap().len());
-            assert_eq!(
-                native.origin(),
-                &retromount::core::source::SourceOrigin::Filesystem(path.clone())
-            );
-            compile_presentation_spec(&components.presentation, &contents, policy)
-        },
+    )
+}
+
+#[test]
+fn validated_chd_binding_is_required_even_if_tracks_name_an_existing_chd() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Original.chd");
+    fs::write(&path, cd_chd_fixture(true)).unwrap();
+    let error = present_changed_disc(dir.path(), |disc| {
+        let native = disc.native_chd.take().unwrap();
+        assert_eq!(native.content().size, fs::metadata(&path).unwrap().len());
+        assert_eq!(
+            native.origin(),
+            &retromount::core::source::SourceOrigin::Filesystem(path.clone())
+        );
+    })
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("required view NativeChd"),
+        "{error}"
     );
-    assert!(result
-        .unwrap_err()
-        .to_string()
-        .contains("validated native CHD binding"));
 }
 
 #[test]
 fn native_chd_bytes_are_independent_of_track_provenance_and_decoded_views() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = cd_chd_fixture(true);
-    let path = dir.path().join("Disc.chd");
-    fs::write(&path, &bytes).unwrap();
-    let components = pipeline_components("duckstation").unwrap();
-    let root = run_pipeline_with_plan_builder(
-        &DirectoryInputSource::new(dir.path()),
-        components.identifier.as_ref(),
-        components.decoder.as_ref(),
-        &components.policy,
-        &PipelineOptions {
-            normalization: components.normalization,
-            ..Default::default()
-        },
-        |contents, policy| {
-            let mut contents = contents.to_vec();
-            let NormalizedContent::Game(game) = &mut contents[0] else {
-                panic!()
-            };
-            let retromount::core::content::GamePart::Disc(disc) = &mut game.parts[0] else {
-                panic!()
-            };
-            for track in &mut disc.cd_disc.as_mut().unwrap().tracks {
-                track.source = retromount::core::source::SourceRef::new("descriptive track origin");
-                track.encoded_content =
-                    retromount::core::reader_handle::ReaderHandle::new("unused", || {
-                        panic!("native passthrough opened a decoded track")
-                    });
-            }
-            compile_presentation_spec(&components.presentation, &contents, policy)
-        },
-    )
+    fs::write(dir.path().join("Disc.chd"), &bytes).unwrap();
+    let root = present_changed_disc(dir.path(), |disc| {
+        for track in &mut disc.cd_disc.as_mut().unwrap().tracks {
+            track.source = retromount::core::source::SourceRef::new("descriptive track origin");
+            track.encoded_content =
+                retromount::core::reader_handle::ReaderHandle::new("unused", || {
+                    panic!("native passthrough opened a decoded track")
+                });
+        }
+    })
     .unwrap()
     .output_vfs;
     let file = root.find_file("PS1/Disc/Disc (Disc 1).chd").unwrap();
@@ -820,4 +909,81 @@ fn selected_zip_cue_resolves_scoped_companions_and_bounds_nested_track_views() {
         .unwrap();
     assert!(reader.read_at(0, &mut pair).is_err());
     assert!(open_vfs_file(sidecar).is_err());
+}
+
+#[test]
+fn mixed_native_chd_and_cue_game_is_excluded_as_a_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("Mixed (Disc 1).chd"), cd_chd_fixture(true)).unwrap();
+    fs::write(
+        tmp.path().join("Mixed (Disc 2).cue"),
+        "FILE \"track.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    fs::write(tmp.path().join("track.bin"), vec![4; 2048]).unwrap();
+    let session = prepare_mount_session(tmp.path(), "duckstation").unwrap();
+    let ps1 = session.lookup_child(session.root_inode(), "PS1").unwrap();
+    assert!(session.children(ps1.inode).unwrap().is_empty());
+}
+
+#[test]
+fn duckstation_rejects_deflated_chd_and_track_data_during_decode() {
+    let directory = tempfile::tempdir().unwrap();
+    let chd = directory.path().join("chd.zip");
+    write_zip(&chd, &[("Game.chd", &cd_chd_fixture(false), Deflated)]);
+    let cue = directory.path().join("cue.zip");
+    write_zip(
+        &cue,
+        &[
+            (
+                "Game.cue",
+                b"FILE \"Game.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+                Stored,
+            ),
+            ("Game.bin", &mode1_sector(0x67), Deflated),
+        ],
+    );
+    for path in [chd, cue] {
+        let error = prepare_mount_session(&path, "duckstation")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("efficient random access"), "{error}");
+    }
+}
+
+#[test]
+fn duckstation_publishes_local_cue_larger_than_native_inline_budget() {
+    use std::fmt::Write;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large.zip");
+    let title = "Soundtrack".repeat(16);
+    let stem = format!("{title} (Disc 1)");
+    let mut source = String::from("FILE \"Tracks.bin\" BINARY\n");
+    let mut expected = String::new();
+    for sector in 0..90 {
+        let track = sector + 1;
+        writeln!(
+            source,
+            "  TRACK {track:02} AUDIO\n    INDEX 01 00:{:02}:{:02}",
+            sector / 75,
+            sector % 75
+        )
+        .unwrap();
+        writeln!(expected, "FILE \"{stem} (Track {track:02}).bin\" BINARY\n  TRACK {track:02} AUDIO\n    INDEX 01 00:00:00").unwrap();
+    }
+    assert!(expected.len() > retromount_protocol::native::artifact::MAX_INLINE);
+    write_zip(
+        &path,
+        &[
+            (&format!("{title}.cue"), source.as_bytes(), Stored),
+            ("Tracks.bin", &vec![0; 90 * 2352], Stored),
+        ],
+    );
+    let session = prepare_mount_session(&path, "duckstation").unwrap();
+    let root = session.lookup_child(session.root_inode(), "PS1").unwrap();
+    let game = session.lookup_child(root.inode, &title).unwrap();
+    let primary = session
+        .lookup_child(game.inode, &format!("{stem}.cue"))
+        .unwrap();
+    assert_eq!(read_file(&session, primary.inode), expected.as_bytes());
 }
