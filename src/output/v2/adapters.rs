@@ -59,11 +59,10 @@ pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapt
                         ("m3u", View::OrderedPrimaries {})
                     }
                     (ContentType::Disc, Format::Chd, false) => ("native-chd", View::NativeChd {}),
-                    (ContentType::Disc, Format::CueBin, false) => ("cue-bin", View::CdTracks {}),
                     (ContentType::Disc, Format::Chd, true) => ("encoded-chd", View::Bytes {}),
                     _ => continue,
                 };
-                let set = matches!(input, View::NativeChd {} | View::CdTracks {});
+                let set = matches!(input, View::NativeChd {});
                 let mut guarantees = BTreeSet::new();
                 if set
                     || capability
@@ -73,10 +72,7 @@ pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapt
                     guarantees.insert(Guarantee::Lossless);
                 }
                 if set {
-                    guarantees.insert(Guarantee::PreserveSbi);
-                }
-                if matches!(input, View::NativeChd {}) {
-                    guarantees.insert(Guarantee::PreserveSubchannel);
+                    guarantees.extend([Guarantee::PreserveSbi, Guarantee::PreserveSubchannel]);
                 }
                 let signature = Signature {
                     semantic_major: NonZeroU16::MIN,
@@ -201,15 +197,8 @@ impl Adapter {
                     // Adapt the trusted encoder's complete result to the same structural
                     // validator as native render. Identify a live extent by grant identity.
                     let mut descriptors = vec![];
-                    let mut tracks = vec![];
                     for file in &members {
                         let (role, backing) = match &file.artifact {
-                            MaterializedArtifact::Inline(bytes) => (
-                                "primary",
-                                Backing::Inline {
-                                    bytes: bytes.clone(),
-                                },
-                            ),
                             MaterializedArtifact::ReaderBacked { handle, size } => {
                                 let binding = handle
                                     .grant()
@@ -235,10 +224,6 @@ impl Adapter {
                                 let role = match role {
                                     ExtentRole::Content {} => "primary",
                                     ExtentRole::Sbi {} => "sbi",
-                                    ExtentRole::Track { .. } => {
-                                        tracks.push(file.name.clone());
-                                        "track"
-                                    }
                                     _ => {
                                         return Err(io::Error::other(
                                             "unsupported adapter member role",
@@ -254,7 +239,8 @@ impl Adapter {
                                     },
                                 )
                             }
-                            MaterializedArtifact::SourceBacked { .. } => {
+                            MaterializedArtifact::SourceBacked { .. }
+                            | MaterializedArtifact::Inline(_) => {
                                 return Err(io::Error::other("unbound set member"))
                             }
                         };
@@ -265,9 +251,6 @@ impl Adapter {
                             references: vec![],
                             backing,
                         });
-                    }
-                    if let Some(primary) = descriptors.iter_mut().find(|d| d.role == "primary") {
-                        primary.references = tracks;
                     }
                     crate::native::render::validate_structure(
                         &authority,

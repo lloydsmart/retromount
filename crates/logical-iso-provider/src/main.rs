@@ -1,12 +1,12 @@
 //! A render-only provider. Every offer is an index and a length, never a locator.
 use retromount_protocol::native::{
+    artifact::serve_renders,
     artifact::{Backing, Extent, ExtentRole, Member, Render},
     contracts::{Product, View},
-    read_frame,
-    serving::{invalid, Frame, Header, Kind, Mode, Reply, Request, HEADER},
-    write_frame, Advertisement, Control, Descriptor, Limits, Operation, RuntimeOp, PROTOCOL,
+    serving::{invalid, Mode, Reply},
+    write_frame, Advertisement, Control, Descriptor, Limits, Operation, RuntimeOp,
 };
-use std::io::{self, BufRead, Write};
+use std::io;
 
 fn render(artifact: Render, operations: &[Operation]) -> io::Result<Reply> {
     let op = operations
@@ -56,69 +56,6 @@ fn render(artifact: Render, operations: &[Operation]) -> io::Result<Reply> {
     })
 }
 
-fn serve(
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-    advertisement: Advertisement,
-) -> io::Result<()> {
-    let Control::Hello {
-        generation,
-        protocol: PROTOCOL,
-        limits,
-    } = read_frame(input)?
-    else {
-        return Err(invalid());
-    };
-    if generation == 0 {
-        return Err(invalid());
-    }
-    let limits = limits
-        .negotiate(advertisement.limits)
-        .map_err(io::Error::other)?;
-    let operations = advertisement.provider.operations.clone();
-    write_frame(
-        output,
-        &Control::Ready {
-            generation,
-            protocol: PROTOCOL,
-            limits,
-            advertisement,
-        },
-    )?;
-    let mut previous = 0;
-    let mut header = [0; HEADER];
-    while !input.fill_buf()?.is_empty() {
-        input.read_exact(&mut header)?;
-        let h = Header::decode(&header, generation, limits.control_bytes, true)?;
-        if h.kind == Kind::Cancel && h.request <= previous {
-            continue; // Stateless render has already settled.
-        }
-        if h.kind != Kind::Request || h.request <= previous {
-            return Err(invalid());
-        }
-        previous = h.request;
-        let mut body = vec![0; h.length as usize];
-        input.read_exact(&mut body)?;
-        let response = match serde_json::from_slice(&body)? {
-            Request::Render { artifact } => render(*artifact, &operations),
-            _ => Err(invalid()),
-        };
-        let (kind, payload) = match response {
-            Ok(reply) => {
-                let bytes = serde_json::to_vec(&reply)?;
-                if bytes.len() <= limits.control_bytes as usize {
-                    (Kind::Reply, bytes)
-                } else {
-                    (Kind::Failed, vec![])
-                }
-            }
-            Err(_) => (Kind::Failed, vec![]),
-        };
-        Frame::new(kind, generation, h.request, 0, payload).write(output)?;
-    }
-    Ok(())
-}
-
 fn main() -> io::Result<()> {
     let provider = Descriptor::parse(include_bytes!("../provider.json"))?.provider;
     let advertisement = Advertisement {
@@ -134,10 +71,11 @@ fn main() -> io::Result<()> {
             &mut io::stdout().lock(),
             &Control::Advertisement { advertisement },
         ),
-        Some("--serve") => serve(
+        Some("--serve") => serve_renders(
             &mut io::stdin().lock(),
             &mut io::stdout().lock(),
             advertisement,
+            render,
         ),
         _ => Err(io::Error::other("expected --probe or --serve")),
     }

@@ -5,8 +5,6 @@ mod basic_v1;
 mod iso_reads;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
-#[path = "support/publication_track.rs"]
-mod publication_track;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};

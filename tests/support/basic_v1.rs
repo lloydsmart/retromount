@@ -54,6 +54,14 @@ impl EncoderPluginClient for ReferenceClient {
                     },
                 ))
             }
+            ProtocolArtifactKind::Generated(_) if request.artifact_id == "test.unbound-result" => {
+                Ok(MaterializationResponse::SourceBacked(
+                    ProtocolMaterializedSourceFile {
+                        source: "unoffered".into(),
+                        size: 1,
+                    },
+                ))
+            }
             ProtocolArtifactKind::Generated(ProtocolGeneratedArtifact::Playlist(playlist)) => {
                 let mut bytes = Vec::new();
                 for entry in &playlist.entries {

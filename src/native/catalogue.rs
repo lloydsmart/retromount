@@ -38,6 +38,33 @@ pub struct MemberRole {
     /// Members with this role partition the sole canonical byte input.
     #[serde(default)]
     pub partitions_input: bool,
+    /// In a complete extent set every offer binds exactly one secondary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complete_extent: Option<CompleteExtent>,
+    /// Largest representable track-relative index or declared pregap, in sectors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_track_time_sectors: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_stem: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompleteExtent {
+    Track,
+    Sbi,
+}
+
+impl CompleteExtent {
+    pub(super) fn matches(self, role: &retromount_protocol::native::artifact::ExtentRole) -> bool {
+        use retromount_protocol::native::artifact::ExtentRole;
+        matches!(
+            (self, role),
+            (Self::Track, ExtentRole::Track { .. }) | (Self::Sbi, ExtentRole::Sbi {})
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +194,11 @@ trait Definition: DeserializeOwned + Eq {
 }
 
 impl Representation {
+    pub(super) fn complete_extent_set(&self) -> bool {
+        self.member_roles
+            .values()
+            .any(|r| r.complete_extent.is_some())
+    }
     // A complete logical-sector primary preserves efficient sector addressing.
     // Original byte files can also be published from replayable sources.
     pub(super) fn minimum_backing_access(&self) -> crate::core::content_broker::Access {
@@ -216,6 +248,20 @@ impl Definition for Representation {
         {
             return Err("invalid primary role");
         }
+        if self.complete_extent_set() {
+            let sources: BTreeSet<_> = self
+                .member_roles
+                .values()
+                .filter_map(|r| r.complete_extent)
+                .collect();
+            if self.shapes != BTreeSet::from([Shape::AtomicSet])
+                || self.inputs != BTreeSet::from([View::CdTracks {}])
+                || self.member_roles.len() != sources.len()
+                || self.member_roles.values().any(|r| r.partitions_input)
+            {
+                return Err("complete extent roles require distinct sources in a CD track set");
+            }
+        }
         if self.member_roles.iter().any(|(role, r)| {
             role == &self.primary_role
                 || role.is_empty()
@@ -225,6 +271,12 @@ impl Definition for Representation {
                 || (r.partitions_input
                     && (self.inputs != BTreeSet::from([View::Bytes {}])
                         || !r.referenced_by_primary))
+                || (r.max_track_time_sectors.is_some()
+                    && r.complete_extent != Some(CompleteExtent::Track))
+                || (r.same_stem && r.suffix.is_none())
+                || r.suffix
+                    .as_ref()
+                    .is_some_and(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric()))
                 || r.min > r.max
                 || r.max == 0
         }) {

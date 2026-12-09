@@ -1,0 +1,48 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-cue-bin-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.cue-bin",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.cue-bin/set",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "cd_tracks"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.cue-bin",
+              "major": 1
+            },
+            "shape": "atomic_set"
+          },
+          "access": "replay",
+          "requires": [
+            "complete_set",
+            "track_set_utf8"
+          ],
+          "guarantees": [
+            "lossless",
+            "preserve_sbi"
+          ],
+          "sbi": "optional"
+        }
+      }
+    ]
+  }
+}

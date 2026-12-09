@@ -1,11 +1,12 @@
+//! Frozen CUE/BIN renderer for the legacy plan reference tests.
 use std::io;
 
-use crate::core::cd::{CdSectorFormat, CdTrack};
-use crate::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
-use crate::output::encode::{
+use retromount::core::cd::{CdSectorFormat, CdTrack};
+use retromount::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
+use retromount::output::encode::{
     MaterializationContext, MaterializedArtifact, MaterializedNamedArtifact, OutputEncoder,
 };
-use crate::output::plan::{ArtifactRequest, ContentArtifact, PlannedArtifactKind};
+use retromount::output::plan::{ArtifactRequest, ContentArtifact, PlannedArtifactKind};
 
 pub struct CueBinEncoder;
 

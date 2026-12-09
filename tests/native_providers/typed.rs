@@ -699,3 +699,6 @@ fn check_input_remains_ineligible_for_a_complete_set() {
 
 #[path = "logical_iso.rs"]
 mod logical_iso;
+
+#[path = "cue_bin.rs"]
+mod cue_bin;

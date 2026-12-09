@@ -219,7 +219,10 @@ impl Serving {
             }
             _ => {
                 let body = serde_json::to_vec(&request)?;
-                if body.len() > self.limits.control_bytes as usize {
+                if body.len()
+                    > (self.limits.control_bytes as usize)
+                        .min(retromount_protocol::native::MAX_CONTROL_BYTES)
+                {
                     return Err(invalid());
                 }
                 body
@@ -291,6 +294,30 @@ fn retired() -> io::Error {
         io::ErrorKind::NotConnected,
         "native provider generation retired",
     )
+}
+
+// Internally tagged JSON enums may buffer values before checking their
+// schema. Bound the number of parser nodes independently of the long text
+// string. A full track set with slice descriptors uses under 4,000 delimiters.
+fn check_track_reply_complexity(body: &[u8]) -> io::Result<()> {
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut delimiters = 0;
+    for &byte in body {
+        if escaped {
+            escaped = false;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if quoted {
+            escaped = byte == b'\\';
+        } else if matches!(byte, b'[' | b'{' | b',' | b':') {
+            delimiters += 1;
+            if delimiters > 8192 {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
 }
 
 struct Outgoing {
@@ -407,7 +434,11 @@ impl Dispatcher {
     }
     fn check_header(&self, h: Header) -> io::Result<()> {
         let p = self.pending.get(&h.request).ok_or_else(invalid)?;
-        if matches!(p.expect, Expect::Render(limit) if h.length as usize > limit) {
+        let ceiling = match p.expect {
+            Expect::Render(limit) => limit,
+            _ => retromount_protocol::native::MAX_CONTROL_BYTES,
+        };
+        if matches!(h.kind, Kind::Reply | Kind::Upstream) && h.length as usize > ceiling {
             return Err(invalid());
         }
         if !p.sent || p.callback.is_some() {
@@ -449,6 +480,12 @@ impl Dispatcher {
         } else {
             let p = self.pending.get(&h.request).ok_or_else(invalid)?;
             if h.kind == Kind::Reply {
+                if matches!(
+                    p.expect,
+                    Expect::Render(retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL)
+                ) {
+                    check_track_reply_complexity(&frame.body)?;
+                }
                 let reply = serde_json::from_slice::<Reply>(&frame.body)?;
                 if !matches!(
                     (p.expect, reply),
@@ -587,6 +624,63 @@ impl Dispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_reply_complexity_counts_structure_outside_escaped_text() {
+        let text = serde_json::to_vec(&r#"{\"[,""#.repeat(10000)).unwrap();
+        assert!(check_track_reply_complexity(&text).is_ok());
+        assert!(check_track_reply_complexity(&[b'['; 8192]).is_ok());
+        assert!(check_track_reply_complexity(&[b'['; 8193]).is_err());
+    }
+
+    #[test]
+    fn reply_length_is_checked_against_the_outstanding_operation_before_allocation() {
+        use retromount_protocol::native::{
+            artifact::{MAX_RENDER_CONTROL, MAX_TRACK_SET_CONTROL},
+            MAX_CONTROL_BYTES,
+        };
+        let mut dispatcher = Dispatcher::new(
+            7,
+            Limits {
+                control_bytes: MAX_TRACK_SET_CONTROL as u32,
+                in_flight: 1,
+            },
+        );
+        for (expected, limit) in [
+            (Expect::Render(MAX_TRACK_SET_CONTROL), MAX_TRACK_SET_CONTROL),
+            (Expect::Render(MAX_CONTROL_BYTES), MAX_CONTROL_BYTES),
+            (Expect::Render(MAX_RENDER_CONTROL), MAX_RENDER_CONTROL),
+            (Expect::Release, MAX_CONTROL_BYTES),
+        ] {
+            dispatcher.pending.insert(
+                1,
+                Pending {
+                    events: mpsc::sync_channel(1).0,
+                    context: None,
+                    deadline: Instant::now(),
+                    cancel_sent: None,
+                    expect: expected,
+                    last_child: 0,
+                    callback: None,
+                    sent: true,
+                },
+            );
+            let header = Header {
+                kind: Kind::Reply,
+                generation: 7,
+                request: 1,
+                child: 0,
+                length: limit as u32,
+            };
+            assert!(dispatcher.check_header(header).is_ok());
+            assert!(dispatcher
+                .check_header(Header {
+                    length: header.length + 1,
+                    ..header
+                })
+                .is_err());
+        }
+    }
 
     #[test]
     fn terminal_discards_only_the_unsent_cancel_for_its_request() {

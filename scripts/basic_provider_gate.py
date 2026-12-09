@@ -60,10 +60,16 @@ def run(work):
             else:
                 require(result.returncode == 0, result.stderr)
                 bindings = json.loads(result.stdout)["native_bindings"]
-                for binding in bindings.values():
-                    require(binding["operation"]["id"] == f"{provider_id}/{op}" and binding["protocol"] == 2
+                if op == "m3u":
+                    stem = "PS1/Album/Album (Disc {})"
+                    wanted = {stem.format(n) + f"/Album (Disc {n}).cue": "retromount.cue-bin/set" for n in (2, 10)}
+                    wanted["PS1/Album/Album.m3u"] = "retromount.basic/m3u"
+                else:
+                    wanted = {path: f"{provider_id}/{op}" for path in bindings}
+                require(bool(bindings) and set(bindings) == set(wanted), str(bindings))
+                for path, binding in bindings.items():
+                    require(binding["operation"]["id"] == wanted[path] and binding["protocol"] == 2
                             and binding["generation"] > 0, str(binding))
-                require(bool(bindings), f"no binding for {op}")
                 print(state, {p: b["operation"]["id"] for p, b in bindings.items()}, flush=True)
 
         if state == "removed":
@@ -90,9 +96,9 @@ def run(work):
     check_mount(host, work, env, media, ["--presentation", "flat", "--platform", "ps1", "--media", "cd"], expected)
 
 
-def check_mount(host, work, env, media, options, expected):
+def check_mount(host, work, env, media, options, expected, traverse=None):
     mountpoint = work / "mnt"
-    mountpoint.mkdir()
+    mountpoint.mkdir(exist_ok=True)
     unmount = shutil.which("fusermount3") or shutil.which("fusermount")
     require(unmount, "missing FUSE unmount helper")
     command = [host, "mount", media, mountpoint, *options]
@@ -115,12 +121,14 @@ def check_mount(host, work, env, media, options, expected):
                 with path.open("rb") as a, path.open("rb") as b:
                     for stream in (a, b):
                         require(os.fstat(stream.fileno()).st_size == len(data), name)
-                    offsets = (2043, len(data) - 3, 7, 2047, 2043, len(data), len(data) + 5)
+                    offsets = (2043, len(data) - 3, 7, 2047, 2347, 2351, 2043, len(data), len(data) + 5)
                     for index, offset in enumerate(offsets):
                         fd = (a, b)[index % 2].fileno()
                         require(os.pread(fd, 17, offset) == data[offset:offset+17], f"{name} at {offset}")
                     require(a.read() == data and b.read() == data, name)
                 print("mounted", name, len(data), "bytes matched", flush=True)
+            if traverse:
+                traverse(mountpoint)
             subprocess.run([unmount, "-u", mountpoint], check=True, timeout=10)
             require(proc.wait(timeout=10) == 0, contents(err))
     finally:

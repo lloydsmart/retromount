@@ -21,11 +21,17 @@
     "sbi": {
       "min": 0,
       "max": 1,
+      "complete_extent": "sbi",
+      "suffix": "sbi",
+      "same_stem": true,
       "referenced_by_primary": false
     },
     "track": {
       "min": 1,
       "max": 99,
+      "complete_extent": "track",
+      "max_track_time_sectors": 449999,
+      "suffix": "bin",
       "referenced_by_primary": true
     }
   },

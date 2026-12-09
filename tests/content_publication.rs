@@ -2,8 +2,6 @@
 mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
-#[path = "support/publication_track.rs"]
-mod publication_track;
 use std::fs;
 use std::io;
 use std::sync::{Arc, Mutex, Weak};
@@ -145,11 +143,15 @@ fn failed_materialization_validation_or_late_adoption_reclaims_every_factory() {
                 "oversized output" => input.size = Some(1000),
                 "unbound locator" => input.original = None,
                 "late adoption" => {
-                    // The first file adopts successfully. The next materialized
-                    // projection advertises a larger extent than its grant.
-                    plan.entries[1] = publication_track::live_track(
-                        second.artifact.id.clone(),
-                        input.original.as_ref().unwrap().handle.clone(),
+                    // The first file adopts. The explicitly configured v1 client
+                    // then returns an unbound locator for a generated artifact.
+                    use retromount::output::{capabilities::*, plan::*};
+                    second.artifact = ArtifactRequest::new(
+                        ArtifactId::new("test.unbound-result"),
+                        PlannedArtifactKind::Generated(GeneratedArtifact::Playlist(
+                            PlaylistArtifact::new(vec![]),
+                        )),
+                        CapabilityRequirements::new(ContentType::Playlist).with_format(Format::M3u),
                     );
                 }
                 _ => unreachable!(),

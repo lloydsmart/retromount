@@ -87,7 +87,11 @@ impl Slot<'_> {
             .map_err(|_| io::Error::other("provider generations exhausted"))?;
         let offer = Limits {
             in_flight: runtime.budget.endpoint_slots.min(Limits::HOST.in_flight),
-            ..Limits::HOST
+            control_bytes: if probe.runtime_operations.contains(&RuntimeOp::TrackSetUtf8) {
+                retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL as u32
+            } else {
+                Limits::HOST.control_bytes
+            },
         };
         let limits = offer.negotiate(probe.limits).map_err(io::Error::other)?;
         let hello = Control::Hello {
@@ -210,6 +214,15 @@ impl<'a> Session<'a> {
             }
         }
         let ad = self.probe(id)?;
+        if signature.requires.contains(&RuntimeOp::TrackSetUtf8)
+            && ad.limits.control_bytes
+                < retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL as u32
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "track_set_utf8 control ceiling too small",
+            ));
+        }
         if let Some(missing) = signature.requires.difference(&ad.runtime_operations).next() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

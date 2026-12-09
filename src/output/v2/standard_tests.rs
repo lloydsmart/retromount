@@ -159,3 +159,57 @@ fn standard_flat_grouped_compare_every_file_extent_name_and_playlist_byte() {
         }
     }
 }
+
+#[test]
+fn published_bins_and_sidecars_retain_each_admitted_grants_access() {
+    use crate::{core::vfs::FileBacking, input::zip_source::ZipInputSource};
+    use std::{fs::File, io::Write};
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("disc.zip");
+    for (compression, access) in [
+        (CompressionMethod::Stored, Access::RandomAccess),
+        (CompressionMethod::Deflated, Access::Replay),
+    ] {
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        for (name, bytes, method) in [
+            (
+                "Demo.cue",
+                &b"FILE \"d.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n"[..],
+                CompressionMethod::Stored,
+            ),
+            ("d.bin", &[0x51; 2352], CompressionMethod::Stored),
+            ("Demo.sbi", b"SBI\0\x00\x02\x00\x01abcdefghij", compression),
+        ] {
+            zip.start_file(
+                name,
+                SimpleFileOptions::default().compression_method(method),
+            )
+            .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let trace = Composer::default()
+            .prepare(&ZipInputSource::new(&path), "duckstation", None)
+            .unwrap();
+        for (suffix, size, mode) in [
+            (" (Track 01).bin", 2352, Access::RandomAccess),
+            (".sbi", 18, access),
+        ] {
+            let file = trace
+                .output_vfs
+                .find_file(&format!("PS1/Demo/Demo (Disc 1){suffix}"))
+                .unwrap();
+            let FileBacking::Reader(handle) = &file.backing else {
+                panic!("expected a live member")
+            };
+            let (owner, grant) = handle.grant().unwrap().credentials();
+            let info = owner.describe(grant).unwrap();
+            assert_eq!(
+                (file.size, info.length, info.policy.access),
+                (size, size, mode)
+            );
+            assert!(info.policy.open && !info.policy.derive && !info.policy.delegate);
+        }
+    }
+}
