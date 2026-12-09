@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use crate::output::chd_passthrough_encoder::ChdPassthroughEncoder;
 use crate::output::encode::OutputEncoder;
 
 pub struct EncoderRegistry {
@@ -49,7 +48,5 @@ impl Default for EncoderRegistry {
 }
 
 pub fn default_encoder_registry() -> EncoderRegistry {
-    let mut registry = EncoderRegistry::new();
-    registry.register("chd-passthrough", || Box::new(ChdPassthroughEncoder::new()));
-    registry
+    EncoderRegistry::new()
 }

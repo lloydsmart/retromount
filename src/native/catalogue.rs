@@ -38,7 +38,7 @@ pub struct MemberRole {
     /// Members with this role partition the sole canonical byte input.
     #[serde(default)]
     pub partitions_input: bool,
-    /// In a complete extent set every offer binds exactly one secondary.
+    /// The member must retain one whole offered extent of the declared kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete_extent: Option<CompleteExtent>,
     /// Largest representable track-relative index or declared pregap, in sectors.
@@ -195,9 +195,11 @@ trait Definition: DeserializeOwned + Eq {
 
 impl Representation {
     pub(super) fn complete_extent_set(&self) -> bool {
-        self.member_roles
-            .values()
-            .any(|r| r.complete_extent.is_some())
+        self.primary_is_input && self.shapes.contains(&Shape::AtomicSet)
+            || self
+                .member_roles
+                .values()
+                .any(|r| r.complete_extent.is_some())
     }
     // A complete logical-sector primary preserves efficient sector addressing.
     // Original byte files can also be published from replayable sources.
@@ -228,17 +230,15 @@ impl Definition for Representation {
         {
             return Err("expected a canonical encoder input view");
         }
-        if self.primary_is_input
-            && (self.inputs.len() != 1
-                || !matches!(
-                    self.inputs.first(),
-                    Some(View::Bytes {} | View::LogicalSectors { .. })
-                )
-                || self.shapes != BTreeSet::from([Shape::File]))
-        {
-            return Err(
-                "primary_is_input requires one byte or logical-sector input and file shape",
-            );
+        if self.primary_is_input {
+            let shape = match self.inputs.first() {
+                Some(View::Bytes {} | View::LogicalSectors { .. }) => Shape::File,
+                Some(View::NativeChd {}) => Shape::AtomicSet,
+                _ => return Err("complete primary requires a canonical content extent"),
+            };
+            if self.inputs.len() != 1 || self.shapes != BTreeSet::from([shape]) {
+                return Err("invalid input or shape for a complete primary");
+            }
         }
         if self.primary_role.is_empty()
             || !self
@@ -255,11 +255,14 @@ impl Definition for Representation {
                 .filter_map(|r| r.complete_extent)
                 .collect();
             if self.shapes != BTreeSet::from([Shape::AtomicSet])
-                || self.inputs != BTreeSet::from([View::CdTracks {}])
+                || (!self.primary_is_input && self.inputs != BTreeSet::from([View::CdTracks {}]))
+                || (self.primary_is_input && sources.contains(&CompleteExtent::Track))
                 || self.member_roles.len() != sources.len()
                 || self.member_roles.values().any(|r| r.partitions_input)
             {
-                return Err("complete extent roles require distinct sources in a CD track set");
+                return Err(
+                    "complete extent roles require distinct sources available in the set view",
+                );
             }
         }
         if self.member_roles.iter().any(|(role, r)| {

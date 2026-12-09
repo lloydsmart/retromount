@@ -207,7 +207,7 @@ Retromount process exits.
 During development, invoke commands with `cargo run --locked --` as shown
 below. If you run an installed `retromount` binary, omit that prefix. The
 development Cargo configuration supplies the catalogue and staged provider roots.
-Rerun the staging command after changing either production provider. An installed host
+Rerun the staging command after changing a production provider. An installed host
 discovers both roots relative to its executable.
 
 ### `mount`
@@ -386,9 +386,10 @@ an encoder.
 
 For every planned artifact, typed resolution checks the representation major,
 shape, guarantees and authoritative bound input. Local policy ranks eligible
-native operations and adapters to the existing encoders. Materialization can preserve a
-source-backed file, generate inline content, or provide a reader-backed view, so
-it does not necessarily copy data into a separate output file.
+operations from the installed encoder bundles and explicitly configured IPC v1
+clients. All first-party production encoding runs in provider executables.
+The host still enumerates sources and decodes inputs. For a native CHD set,
+it publishes checked slices of the original CHD and its optional SBI.
 
 The materialized entries become a read-only VFS tree. Inspection and preview
 commands report that tree directly. On Linux, the mount path indexes the same

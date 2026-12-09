@@ -202,6 +202,16 @@ fn publication_access(
     let reader_export = *shape == Shape::File && !sig.requires.contains(&RuntimeOp::RenderFile);
     let definition = catalogue.representations.get(contract).ok()?;
     let extent_set = definition.complete_extent_set();
+    if definition.primary_is_input
+        && input
+            .extents
+            .iter()
+            .filter(|(role, _)| matches!(role, ExtentRole::Content {}))
+            .count()
+            != 1
+    {
+        return Some(Rejection::View);
+    }
     if extent_set {
         for rule in definition.member_roles.values() {
             let source = rule
@@ -226,10 +236,11 @@ fn publication_access(
             }
         }
         if input.extents.iter().any(|(role, _)| {
-            !definition
-                .member_roles
-                .values()
-                .any(|r| r.complete_extent.is_some_and(|source| source.matches(role)))
+            !(definition.primary_is_input && matches!(role, ExtentRole::Content {})
+                || definition
+                    .member_roles
+                    .values()
+                    .any(|r| r.complete_extent.is_some_and(|source| source.matches(role))))
         }) {
             return Some(Rejection::Auxiliary);
         }
@@ -324,7 +335,11 @@ impl Session<'_> {
         if let Some(reason) = entry.operation_errors.get(&op.id) {
             return Some(Rejection::Definition(reason.clone()));
         }
-        if let Product::Representation { contract, .. } = &op.signature.output {
+        if let Product::Representation {
+            contract,
+            shape: Shape::File,
+        } = &op.signature.output
+        {
             if self
                 .catalogue()
                 .representations
@@ -423,7 +438,7 @@ impl Session<'_> {
             report.candidates.push(Candidate {
                 provider: adapter.provider.clone(),
                 operation: op.clone(),
-                origin: "<migration adapter>".into(),
+                origin: "<IPC v1 adapter>".into(),
                 adapter: Some(index),
                 preferred_features: 0,
                 rejection,
@@ -452,19 +467,21 @@ impl Session<'_> {
                     ) {
                         features.insert(CapabilityFeature::MultiFile);
                     }
-                    // Complete track slices retain their actual media access; the
+                    // Complete media slices retain their actual access. The
                     // aggregate signature also admits an independently replayable SBI.
-                    let random_tracks = matches!(&sig.output, Product::Representation {contract, ..}
+                    let random_media = matches!(&sig.output, Product::Representation {contract, ..}
                         if self.catalogue().representations.get(contract).is_ok_and(|d| d.complete_extent_set()))
                         && input
                             .extents
                             .iter()
-                            .filter(|(r, _)| matches!(r, ExtentRole::Track { .. }))
+                            .filter(|(r, _)| {
+                                matches!(r, ExtentRole::Track { .. } | ExtentRole::Content {})
+                            })
                             .all(|(_, i)| {
                                 i.mode() == crate::core::content_broker::Access::RandomAccess
                             });
                     if sig.access == retromount_protocol::native::serving::Mode::RandomAccess
-                        || random_tracks
+                        || random_media
                     {
                         features.insert(CapabilityFeature::RandomAccess);
                     }

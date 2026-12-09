@@ -267,8 +267,9 @@ termination and reaping still depend on the operating system and a responsive
 installation filesystem.
 
 The explicit `--plugin-dir` encoder workflow continues to use v1. Production
-basic files, M3U, logical ISO and CUE/BIN use native rendering. Native CHD
-uses its migration adapter.
+basic files, M3U, logical ISO, CUE/BIN and native CHD sets use installed
+protocol 2 providers. The v1 single-file CHD capability maps to
+`retromount.encoded-chd@1`.
 
 ## Operational framing
 
@@ -530,10 +531,14 @@ Bootstrap, export, read callbacks, other complete sets and M3U keep their
 existing frame limits.
 
 A representation can declare a complete extent mapping through its secondary
-roles. In the current schema this requires the single `cd_tracks` input and
-`atomic_set` shape. Each secondary role declares a distinct `complete_extent`
-of `track` or `sbi`. The nonempty generated primary and these secondary roles exhaust
-the set. Every offered extent must have exactly one member of its designated
+roles on an `atomic_set`. Each secondary role declares a distinct
+`complete_extent` source. A `cd_tracks` set has a nonempty generated primary
+and maps `track` and optional `sbi` offers to secondaries. A `native_chd` set
+declares `primary_is_input: true`. Its reserved primary consumes the one
+`content` offer and the optional `sbi` role consumes the companion. The host
+obtains that content handle from the decoder's validated native binding.
+Embedded subchannels travel within the original object. Both sets use
+`complete_set`. Every offered extent must have exactly one member of its designated
 role with offset zero and the full offered length. A supplied subchannel has
 no matching role in the CUE/BIN definition and fails eligibility. The host
 checks cardinalities and offset-read support on the actual offers before

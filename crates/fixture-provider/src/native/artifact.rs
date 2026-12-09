@@ -33,6 +33,75 @@ pub(super) fn render(render: &Render, ops: &[Operation], case: &str) -> io::Resu
     };
     let mut members = vec![];
     match (&render.view, r.shape) {
+        (View::NativeChd {}, Shape::AtomicSet) => {
+            let slice = |offer, offset, length| Backing::Slice {
+                offer,
+                offset,
+                length,
+            };
+            let chd = render.extents[0].offer.length;
+            primary.backing = match case {
+                "inline-primary" => Backing::Inline { bytes: vec![42] },
+                "partial-primary" => slice(0, 0, chd - 1),
+                "offset-primary" => slice(0, 1, chd - 1),
+                "foreign-primary" => slice(99, 0, chd),
+                "sbi-primary" => slice(1, 0, render.extents[1].offer.length),
+                _ => slice(0, 0, chd),
+            };
+            if case == "primary-reference" {
+                primary.references.push("sidecar".into());
+            }
+            if case == "wrong-primary" {
+                primary.name = "other.chd".into();
+            }
+            if render.extents.len() == 2 || case == "unexpected-sbi" {
+                let mut sidecar = Member {
+                    key: "sidecar".into(),
+                    name: format!("{}.sbi", r.stem),
+                    role: "sbi".into(),
+                    references: vec![],
+                    backing: match case {
+                        "unexpected-sbi" | "content-as-sbi" => slice(0, 0, chd),
+                        "partial-sbi" => slice(1, 0, 1),
+                        "inline-sbi" => Backing::Inline { bytes: vec![42] },
+                        _ => slice(1, 0, render.extents[1].offer.length),
+                    },
+                };
+                match case {
+                    "undeclared-role" => sidecar.role = "cover".into(),
+                    "wrong-sbi-name" => sidecar.name = "other.sbi".into(),
+                    "invalid-name" => sidecar.name = "../other.sbi".into(),
+                    "duplicate-name" => sidecar.name = primary.name.clone(),
+                    "duplicate-key" => sidecar.key = primary.key.clone(),
+                    "multiple-primaries" => {
+                        sidecar.role = primary.role.clone();
+                        sidecar.name = primary.name.clone();
+                    }
+                    "secondary-reference" => sidecar.references.push(primary.key.clone()),
+                    _ => {}
+                }
+                if matches!(case, "duplicate-sbi" | "extra-member") {
+                    members.push(Member {
+                        key: "extra".into(),
+                        name: sidecar.name.clone(),
+                        role: if case == "duplicate-sbi" {
+                            "sbi"
+                        } else {
+                            "cover"
+                        }
+                        .into(),
+                        references: vec![],
+                        backing: slice(1, 0, render.extents[1].offer.length),
+                    });
+                }
+                if case != "missing-sbi" {
+                    members.push(sidecar);
+                }
+            }
+            if case == "missing-primary" {
+                return Ok(Reply::Rendered { members });
+            }
+        }
         (View::CdTracks {}, Shape::AtomicSet) => {
             let mut cue = String::new();
             for (i, e) in render.extents.iter().enumerate() {

@@ -1,0 +1,48 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-native-chd-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.native-chd",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.native-chd/set",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "native_chd"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.native-chd",
+              "major": 1
+            },
+            "shape": "atomic_set"
+          },
+          "access": "replay",
+          "requires": [
+            "complete_set"
+          ],
+          "guarantees": [
+            "lossless",
+            "preserve_sbi",
+            "preserve_subchannel"
+          ],
+          "sbi": "optional"
+        }
+      }
+    ]
+  }
+}
