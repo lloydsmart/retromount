@@ -96,7 +96,7 @@ def run(work):
     check_mount(host, work, env, media, ["--presentation", "flat", "--platform", "ps1", "--media", "cd"], expected)
 
 
-def check_mount(host, work, env, media, options, expected, traverse=None):
+def check_mount(host, work, env, media, options, expected, traverse=None, *, retained=(), inspect_children=None):
     mountpoint = work / "mnt"
     mountpoint.mkdir(exist_ok=True)
     unmount = shutil.which("fusermount3") or shutil.which("fusermount")
@@ -110,8 +110,10 @@ def check_mount(host, work, env, media, options, expected, traverse=None):
                     raise RuntimeError(contents(err))
                 require(time.monotonic() < deadline, "mount readiness timed out")
                 time.sleep(0.02)
-            require(all(not f.read_text().strip() for f in Path(f"/proc/{proc.pid}/task").glob("*/children")),
-                    "encoder still running after publication")
+            children = [int(pid) for f in Path(f"/proc/{proc.pid}/task").glob("*/children")
+                        for pid in f.read_text().split()]
+            names = sorted(Path(f"/proc/{pid}/exe").resolve().name for pid in children)
+            require(names == sorted(retained), f"unexpected serving providers {names}")
             wanted = {Path(name) for name in expected}
             wanted.update(parent for name in expected for parent in Path(name).parents if parent != Path("."))
             actual = {p.relative_to(mountpoint) for p in mountpoint.rglob("*")}
@@ -127,10 +129,13 @@ def check_mount(host, work, env, media, options, expected, traverse=None):
                         require(os.pread(fd, 17, offset) == data[offset:offset+17], f"{name} at {offset}")
                     require(a.read() == data and b.read() == data, name)
                 print("mounted", name, len(data), "bytes matched", flush=True)
+            if inspect_children:
+                inspect_children(mountpoint, children)
             if traverse:
                 traverse(mountpoint)
             subprocess.run([unmount, "-u", mountpoint], check=True, timeout=10)
             require(proc.wait(timeout=10) == 0, contents(err))
+            return contents(err)
     finally:
         if mountpoint.is_mount():
             subprocess.run([unmount, "-uz", mountpoint], check=True, timeout=10)

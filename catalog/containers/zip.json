@@ -4,5 +4,6 @@
     "id": "retromount.zip",
     "major": 1
   },
-  "name": "zip"
+  "name": "zip",
+  "extension": "zip"
 }

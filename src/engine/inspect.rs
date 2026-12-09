@@ -69,6 +69,13 @@ pub fn write_inspect_report<W: Write>(
     writeln!(writer, "Input:")?;
     writeln!(writer, "  Path: {}", path.display())?;
     writeln!(writer, "  Type: {}", input_kind)?;
+    if let Some(binding) = &trace.source_binding {
+        writeln!(
+            writer,
+            "  Operation: {} (generation {})",
+            binding.operation.id, binding.generation
+        )?;
+    }
     writeln!(writer, "  Objects: {}", trace.objects.len())?;
     writeln!(writer)?;
 

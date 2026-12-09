@@ -1,4 +1,6 @@
 pub mod basic_decoder;
+mod container_source;
+pub(crate) use container_source::ContainerInputSource;
 pub mod basic_identifier;
 pub mod chd_disc_decoder;
 pub mod cue_disc_decoder;

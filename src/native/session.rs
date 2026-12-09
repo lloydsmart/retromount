@@ -133,6 +133,7 @@ impl Slot<'_> {
 /// slots. Exports can retain an instance after preparation drops the session.
 pub struct Session<'a> {
     pub(super) inventory: &'a Inventory,
+    pub(crate) container_policy: super::resolution::Policy,
     pub(crate) source_policy: super::resolution::Policy,
     pub(crate) adapters: Vec<crate::output::v2::adapters::Adapter>,
     runtime: Arc<Runtime>,
@@ -165,6 +166,7 @@ impl<'a> Session<'a> {
         Self {
             inventory,
             adapters: vec![],
+            container_policy: Default::default(),
             source_policy: Default::default(),
             slots,
             runtime: Runtime::new(budget),

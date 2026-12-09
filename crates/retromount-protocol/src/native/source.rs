@@ -199,6 +199,7 @@ fn drive_prefix(name: &str) -> bool {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceErrorKind {
+    InvalidData,
     NotFound,
     PermissionDenied,
     InvalidInput,
@@ -219,6 +220,7 @@ impl From<io::ErrorKind> for SourceErrorKind {
 impl From<SourceErrorKind> for io::ErrorKind {
     fn from(kind: SourceErrorKind) -> Self {
         match kind {
+            SourceErrorKind::InvalidData => Self::InvalidData,
             SourceErrorKind::NotFound => Self::NotFound,
             SourceErrorKind::PermissionDenied => Self::PermissionDenied,
             SourceErrorKind::InvalidInput => Self::InvalidInput,

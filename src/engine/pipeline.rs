@@ -219,7 +219,15 @@ fn enumerate(
     session: &crate::native::Session<'_>,
     preparation: &std::sync::Arc<Preparation>,
 ) -> io::Result<(Vec<SourceObject>, Option<crate::native::Binding>)> {
-    if let Some(path) = source.filesystem_path() {
+    if let Some((path, contract)) = source.container() {
+        let (objects, binding) = crate::core::source_resolver::namespace::container::enumerate(
+            path,
+            contract.clone(),
+            session,
+            Some(preparation),
+        )?;
+        Ok((objects, Some(binding)))
+    } else if let Some(path) = source.filesystem_path() {
         let (objects, binding) = crate::core::source_resolver::namespace::filesystem::enumerate(
             path,
             source.kind() == crate::input::source::InputSourceKind::Directory,

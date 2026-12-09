@@ -1,6 +1,7 @@
 //! The host assigns each resource the identity of its successful creating
 //! request. Wire replies cannot select another lease, export or generation.
 //! Retained dependencies hold immutable content snapshots, never accounts.
+pub(crate) mod archive;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{
@@ -81,11 +82,16 @@ impl BoundOperation {
     }
     pub fn export(&self, recipient: &Recipient, spec: ExportSpec) -> io::Result<InputContent> {
         use retromount_protocol::native::contracts::{Product, RuntimeOp, Shape};
-        if !self
+        if self
             .operation
             .signature
             .requires
-            .contains(&RuntimeOp::BrokeredReads)
+            .contains(&RuntimeOp::ContainerNamespace)
+            || !self
+                .operation
+                .signature
+                .requires
+                .contains(&RuntimeOp::BrokeredReads)
             || matches!(
                 self.operation.signature.output,
                 Product::Representation {
@@ -181,7 +187,8 @@ impl BoundOperation {
                     }
                 }
                 let export = Arc::new(RemoteExport {
-                    owned,
+                    owned: Arc::new(owned),
+                    member: None,
                     length,
                     access,
                     plan,
@@ -199,7 +206,8 @@ impl BoundOperation {
 }
 
 pub(crate) struct RemoteExport {
-    owned: Owned,
+    owned: Arc<Owned>,
+    member: Option<u32>,
     pub length: u64,
     pub access: Access,
     plan: Plan,
@@ -246,20 +254,31 @@ impl RemoteExport {
                 ctx.check()?;
                 readers.insert(key, d.open()?);
             }
-            let (id, _) = i.process.call(
-                ctx,
-                Request::Open {
+            let request = match export.member {
+                Some(member) => Request::OpenMember {
+                    namespace: export.owned.id,
+                    member,
+                    mode: access.into(),
+                },
+                None => Request::Open {
                     export: export.owned.id,
                     mode: access.into(),
                 },
-                |_| Err(invalid()),
-            )?;
+            };
+            let (id, frame) = i.process.call(ctx, request, |_| Err(invalid()))?;
             let owned = Owned {
                 instance: i.clone(),
                 id,
                 lease: true,
                 _charge: charge,
             };
+            if let Some(selector) = export.member {
+                if !matches!(serde_json::from_slice(&frame.body)?, Reply::MemberOpened { namespace, member, length, mode } if namespace == export.owned.id && member == selector && length == export.length && mode == access.into())
+                {
+                    i.process.stop();
+                    return Err(invalid());
+                }
+            }
             let state = Arc::new(Lease {
                 owned,
                 readers: Mutex::new(readers),
@@ -330,21 +349,25 @@ impl Lease {
     fn upstream(&self, up: Upstream) -> io::Result<Vec<u8>> {
         let mut readers = self.readers()?;
         let reader = readers.get_mut(&up.dependency).ok_or_else(invalid)?;
-        if up.count as usize > MAX_READ {
-            return Err(invalid());
-        }
-        let count = u64::from(up.count).min(reader.len().saturating_sub(up.offset)) as usize;
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        let mut buf = vec![0; count];
-        let n = reader.read_at(up.offset, &mut buf)?;
-        if n == 0 || n > count {
-            return Err(invalid());
-        }
-        buf.truncate(n);
-        Ok(buf)
+        upstream_read(reader.as_mut(), up)
     }
+}
+
+fn upstream_read(reader: &mut dyn Reader, up: Upstream) -> io::Result<Vec<u8>> {
+    if up.count as usize > MAX_READ {
+        return Err(invalid());
+    }
+    let count = u64::from(up.count).min(reader.len().saturating_sub(up.offset)) as usize;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut buf = vec![0; count];
+    let n = reader.read_at(up.offset, &mut buf)?;
+    if n == 0 || n > count {
+        return Err(invalid());
+    }
+    buf.truncate(n);
+    Ok(buf)
 }
 struct RemoteReader {
     interrupted: bool,
@@ -380,6 +403,7 @@ impl Reader for RemoteReader {
         }
         let data = self.state.run(move |state, ctx| {
             state.check_stable(ctx)?;
+            let mut invalid_archive_callback = false;
             let (_, frame) = state.owned.instance.process.call(
                 ctx,
                 Request::Read {
@@ -387,8 +411,20 @@ impl Reader for RemoteReader {
                     offset,
                     count,
                 },
-                |up| state.upstream(up),
+                |up| {
+                    if state.export.member.is_some()
+                        && (up.dependency != 0 || up.count == 0 || up.count as usize > MAX_READ)
+                    {
+                        invalid_archive_callback = true;
+                        return Err(invalid());
+                    }
+                    state.upstream(up)
+                },
             )?;
+            if invalid_archive_callback {
+                state.owned.instance.process.stop();
+                return Err(invalid());
+            }
             // The provider's cursor advanced even if this final check fails.
             Ok(state.check_stable(ctx).map(|()| frame.body))
         });

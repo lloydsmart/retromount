@@ -94,9 +94,12 @@ fn install(root: &Path, name: &str, id: &str, case: &str) -> PathBuf {
 
 // Add only the production filesystem operation to an otherwise isolated install.
 fn install_filesystem(root: &Path) {
-    let source =
-        PathBuf::from(std::env::var_os("RETROMOUNT_PROVIDER_ROOT").unwrap()).join("filesystem");
-    let bundle = root.join("filesystem");
+    install_production_bundle(root, "filesystem");
+}
+
+fn install_production_bundle(root: &Path, name: &str) {
+    let source = PathBuf::from(std::env::var_os("RETROMOUNT_PROVIDER_ROOT").unwrap()).join(name);
+    let bundle = root.join(name);
     fs::create_dir_all(&bundle).unwrap();
     for file in fs::read_dir(source).unwrap() {
         let file = file.unwrap();
@@ -608,5 +611,7 @@ fn configured_composer_selects_enabled_native_provider_and_enforces_a_pin() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("UnsatisfiedPin"));
 }
 
+#[path = "native_providers/container.rs"]
+mod container;
 #[path = "native_providers/filesystem.rs"]
 mod filesystem;

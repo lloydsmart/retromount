@@ -78,6 +78,14 @@ pub fn prepare_mount(
     let trace = composer
         .prepare(source.as_ref(), reference, plugins)
         .map_err(|e| RetromountError::LoadError(e.to_string()))?;
+    if let Some(source) = &trace.source_binding {
+        log::debug!(
+            "mount source {} generation={} pid={}",
+            source.operation.id,
+            source.generation,
+            source.pid
+        );
+    }
     Ok(MountSession::from_root(&trace.output_vfs))
 }
 
@@ -128,7 +136,19 @@ fn prepare_mount_session_from_presentation_with_normalization(
 
 #[cfg(target_os = "linux")]
 pub fn mount_session(session: MountSession, mountpoint: &Path) -> Result<(), RetromountError> {
-    RetromountFuseFs::new(session).mount(mountpoint)
+    RetromountFuseFs::new(session).mount(mountpoint)?;
+    if log::log_enabled!(log::Level::Debug) {
+        let usage = crate::native::host_usage();
+        log::debug!(
+            "unmounted native resources leases={} exports={} slots={} bytes={} generations={}",
+            usage.leases,
+            usage.exports,
+            usage.slots,
+            usage.bytes,
+            usage.management_slots
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]

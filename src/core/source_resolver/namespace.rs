@@ -2,42 +2,36 @@
 use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
 use std::fs;
+pub(crate) mod container;
+use container::Container;
 pub(crate) mod filesystem;
 use filesystem::Filesystem;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use super::zip_content;
 use crate::core::content_broker::{ContentBroker, OwnedAccount};
-use crate::core::input_content::{InputAccess, InputContent};
+use crate::core::input_content::InputContent;
 use crate::core::source::{SourceObject, SourceOrigin, SourceRef};
-use crate::readers::stable_file::FileIdentity;
-use crate::readers::zip_entry::ambiguous_name;
 use retromount_protocol::native::source::relative_member;
 
 #[derive(Clone, Debug)]
 pub struct SourceNamespace {
     root: Arc<Root>,
-    owner: Option<Arc<Filesystem>>,
+    owner: Option<Owner>,
     admission: Option<Weak<Preparation>>,
 }
 
 #[derive(Debug)]
 enum Root {
     Filesystem(Weak<Filesystem>),
-    Zip {
-        path: PathBuf,
-        identity: Arc<FileIdentity>,
-        members: BTreeMap<String, ZipMember>,
-    },
+    Container(Weak<Container>),
 }
 
-#[derive(Debug)]
-struct ZipMember {
-    decoded: String,
-    size: u64,
-    access: InputAccess,
+#[derive(Clone, Debug)]
+enum Owner {
+    Filesystem(Arc<Filesystem>),
+    Container(Arc<Container>),
 }
 
 fn invalid(reason: &str) -> io::Error {
@@ -61,63 +55,18 @@ impl SourceNamespace {
                 fs.upgrade()
                     .ok_or_else(|| invalid("source preparation ended"))?,
             )),
-            Root::Zip { .. } => Ok(None),
+            Root::Container(_) => Ok(None),
         }
     }
 
-    pub(crate) fn zip(path: &Path) -> io::Result<Self> {
-        let identity = Arc::new(FileIdentity::capture(path)?);
-        let mut archive = zip::ZipArchive::new(identity.open()?)?;
-        let mut members = BTreeMap::new();
-        for i in 0..archive.len() {
-            let entry = archive.by_index(i)?;
-            if entry.is_dir() {
-                continue;
-            }
-            let name = entry
-                .name()
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?
-                .into_owned();
-            let key = portable_name(&relative_member(PathBuf::new(), &name)?);
-            let access = if entry.compression() == zip::CompressionMethod::Stored {
-                InputAccess::RandomAccess
-            } else {
-                InputAccess::Sequential
-            };
-            if members.contains_key(&key) {
-                return Err(ambiguous_name(&key));
-            }
-            members.insert(
-                key,
-                ZipMember {
-                    decoded: name,
-                    size: entry.size(),
-                    access,
-                },
-            );
+    fn container(&self) -> io::Result<Arc<Container>> {
+        self.preparation()?;
+        match self.root.as_ref() {
+            Root::Container(weak) => weak
+                .upgrade()
+                .ok_or_else(|| invalid("source preparation ended")),
+            _ => Err(invalid("expected archive")),
         }
-        identity.check()?;
-        Ok(Self {
-            root: Arc::new(Root::Zip {
-                path: path.to_owned(),
-                identity,
-                members,
-            }),
-            owner: None,
-            admission: None,
-        })
-    }
-
-    pub(crate) fn zip_objects(&self) -> io::Result<Vec<SourceObject>> {
-        let Root::Zip { members, .. } = self.root.as_ref() else {
-            return Err(invalid("expected archive"));
-        };
-        let mut objects = members
-            .keys()
-            .map(|key| self.object(Path::new(key)))
-            .collect::<io::Result<Vec<_>>>()?;
-        objects.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(objects)
     }
 
     fn preparation(&self) -> io::Result<Option<Arc<Preparation>>> {
@@ -129,55 +78,6 @@ impl SourceNamespace {
                 })
             })
             .transpose()
-    }
-
-    pub(crate) fn object(&self, member: &Path) -> io::Result<SourceObject> {
-        let preparation = self.preparation()?;
-        if !member
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-            || member.as_os_str().is_empty()
-        {
-            return Err(invalid("expected relative member name"));
-        }
-        let (source, origin, content, name) = match self.root.as_ref() {
-            Root::Filesystem(_) => return Err(invalid("expected ZIP authority")),
-            Root::Zip {
-                path,
-                identity,
-                members,
-            } => {
-                let name = portable_name(member);
-                let member = members.get(&name).ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("missing ZIP member '{name}'"),
-                    )
-                })?;
-                let name = member.decoded.clone();
-                let content = zip_content(identity.clone(), &name, member.size, member.access);
-                (
-                    SourceRef::new(format!("zip:{}#{name}", path.display())),
-                    SourceOrigin::ZipEntry {
-                        archive_path: path.clone(),
-                        entry_name: name.clone(),
-                    },
-                    content,
-                    name,
-                )
-            }
-        };
-        let mut object = SourceObject {
-            name,
-            source,
-            origin,
-            content,
-            namespace: self.clone(),
-        };
-        if let Some(preparation) = preparation {
-            preparation.admit(&mut object)?;
-        }
-        Ok(object)
     }
 
     fn origin<'a>(&self, object: &'a SourceObject) -> io::Result<&'a SourceOrigin> {
@@ -192,23 +92,9 @@ impl SourceNamespace {
         let object = self.origin(object)?;
         match (self.root.as_ref(), object) {
             (Root::Filesystem(_), _) => self.filesystem()?.unwrap().member(object),
-            (
-                Root::Zip { path, members, .. },
-                SourceOrigin::ZipEntry {
-                    archive_path,
-                    entry_name,
-                },
-            ) if path == archive_path => {
-                let member = relative_member(PathBuf::new(), entry_name)?;
-                if members
-                    .get(&portable_name(&member))
-                    .is_none_or(|m| &m.decoded != entry_name)
-                {
-                    return Err(invalid("foreign ZIP member"));
-                }
-                Ok(member)
+            (Root::Container(_), origin) => {
+                Ok(PathBuf::from(&self.container()?.member(origin)?.key))
             }
-            _ => Err(invalid("foreign source object")),
         }
     }
 
@@ -219,9 +105,8 @@ impl SourceNamespace {
         if let Some(fs) = self.filesystem()? {
             return fs.resolve(self, self.origin(object)?, reference);
         }
-        let mut member = self.member(object)?;
-        member.pop();
-        self.object(&relative_member(member, reference)?)
+        self.container()?
+            .resolve(self, self.origin(object)?, reference)
     }
 
     /// Open an enumerated leaf name using its native spelling.
@@ -232,7 +117,7 @@ impl SourceNamespace {
         if let Some(fs) = self.filesystem()? {
             return fs.sibling(self, self.origin(object)?, name);
         }
-        self.object(&self.member(object)?.with_file_name(name))
+        self.resolve(object, name)
     }
 
     /// List leaf names only. Content is admitted when the decoder resolves a match.
@@ -240,17 +125,7 @@ impl SourceNamespace {
         if let Some(fs) = self.filesystem()? {
             return fs.siblings(self.origin(object)?);
         }
-        let mut parent = self.member(object)?;
-        parent.pop();
-        let Root::Zip { members, .. } = self.root.as_ref() else {
-            return Err(invalid("expected archive"));
-        };
-        Ok(members
-            .keys()
-            .map(Path::new)
-            .filter(|path| path.parent() == Some(&parent))
-            .filter_map(|path| path.file_name().map(PathBuf::from))
-            .collect())
+        self.container()?.siblings(self.origin(object)?)
     }
 }
 
@@ -281,6 +156,7 @@ impl std::hash::Hash for NamespaceId {
 /// the same structured source object. Traces hold only a weak lookup context.
 pub(crate) struct Preparation {
     pub(crate) account: OwnedAccount,
+    containers: Mutex<Vec<Arc<Container>>>,
     sources: Mutex<BTreeMap<u64, Arc<Filesystem>>>,
     admitted: Mutex<HashMap<(NamespaceId, SourceOrigin), InputContent>>,
 }
@@ -289,6 +165,7 @@ impl Preparation {
     pub(crate) fn new() -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             account: OwnedAccount::new(Arc::new(ContentBroker::default()))?,
+            containers: Mutex::default(),
             sources: Mutex::default(),
             admitted: Mutex::default(),
         }))
@@ -303,6 +180,9 @@ impl Preparation {
     }
 
     pub(crate) fn check_sources(&self) -> io::Result<()> {
+        for container in self.containers.lock().unwrap().clone() {
+            container.check()?;
+        }
         for source in self.sources.lock().unwrap().values() {
             source.client.check()?;
         }
@@ -312,7 +192,10 @@ impl Preparation {
     pub(crate) fn admit(self: &Arc<Self>, object: &mut SourceObject) -> io::Result<()> {
         use std::collections::hash_map::Entry;
         if let Some(owner) = object.namespace.owner.take() {
-            self.retain(owner);
+            match owner {
+                Owner::Filesystem(fs) => self.retain(fs),
+                Owner::Container(c) => self.containers.lock().unwrap().push(c),
+            }
         }
         let mut admitted = self.admitted.lock().expect("preparation poisoned");
         let content = match admitted.entry((

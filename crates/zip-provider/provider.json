@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-zip-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.zip",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.zip/namespace",
+        "role": "container",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "archive",
+            "contract": {
+              "id": "retromount.zip",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "collection"
+            }
+          },
+          "access": "random_access",
+          "requires": [
+            "brokered_reads",
+            "container_namespace"
+          ]
+        }
+      }
+    ]
+  }
+}

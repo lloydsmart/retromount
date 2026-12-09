@@ -58,7 +58,7 @@ def run(work):
     for source in (collection, cue):
         rejected(source, "MissingImplementation")
     zipped = inspect(archive, "flat")
-    require(zipped.returncode == 0 and "source_binding" not in json.loads(zipped.stdout), zipped.stderr)
+    require(zipped.returncode == 0 and json.loads(zipped.stdout)["source_binding"]["operation"]["id"] == "retromount.zip/namespace", zipped.stderr)
     (work / "removed").rename(bundle)
     for source in (collection, cue):
         rejected(source, "NoEligibleImplementation", "--disable-provider", PROVIDER)

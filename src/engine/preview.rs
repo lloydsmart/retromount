@@ -7,7 +7,7 @@ use crate::error::RetromountError;
 use crate::input::directory_source::DirectoryInputSource;
 use crate::input::file_source::FileInputSource;
 use crate::input::source::InputSource;
-use crate::input::zip_source::ZipInputSource;
+use crate::input::ContainerInputSource;
 use crate::output::plugin_registry::PluginRegistry;
 
 pub fn run_phase3_preview(path: &Path) -> Result<(), RetromountError> {
@@ -44,12 +44,8 @@ pub fn build_input_source(path: &Path) -> Result<Box<dyn InputSource>, Retromoun
     }
 
     if path.is_file() {
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        {
-            return Ok(Box::new(ZipInputSource::new(path)));
+        if let Some(container) = ContainerInputSource::selected(path) {
+            return Ok(Box::new(container));
         }
 
         return Ok(Box::new(FileInputSource::new(path)));

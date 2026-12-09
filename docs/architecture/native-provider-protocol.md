@@ -52,6 +52,9 @@ place. Definitions confer no authority to discover or execute programs.
 Each directory defines its own typed identity domain. A key comprises a
 namespaced ID and a positive 16-bit contract major. An identity definition
 contains `schema_version: 1`, `contract` and a nonempty display `name`.
+A container definition may also give an alphanumeric `extension`. The host
+recognizes the standard selected-archive extensions case-insensitively and
+resolves their contracts in the active catalogue. The display name is independent.
 Representation definitions use the following schema instead.
 
 ```json
@@ -726,3 +729,45 @@ reads without a live namespace. Installed executables have the host user's
 OS permissions. Broker checks govern which bytes the host grants. An
 adversarial mutation racing OS pathname resolution remains outside the
 stable-backing assumption.
+
+## Brokered archive namespaces
+
+A schema 2 container operation takes the typed view
+`{"kind":"archive","contract":{"id":"retromount.zip","major":1}}` and produces
+the semantic `collection` view. It requires `container_namespace` and
+`brokered_reads`, semantic major 1 and random access to the archive.
+Local selection uses ordinary catalogue, capability, policy and handshake checks.
+
+| Request | Success reply and authority |
+| --- | --- |
+| `bind_archive(operation, archive)` | The sole offer gives the archive length and mode. Correlated upstream reads may use dependency 0. `archive_bound(namespace,total,dependency)` must echo the creating request ID and dependency 0. |
+| `archive_page(namespace,query,offset)` | `archive_page(page)` echoes namespace and offset. Each page gives a total, ordered entries and either the exact next offset or null. Queries are `all`, `resolve(from,reference)` and `siblings(from)`. Member selectors are numeric IDs scoped to the immutable namespace. |
+| `open_member(namespace,member,mode)` | `member_opened(namespace,member,length,mode)` confirms the exact selected replay binding and requested mode. The open request ID becomes the lease. |
+| `read`, `release_lease`, `release_export` | The existing read and release frames operate on the member lease and archive export. Each lease has a private upstream reader. The last owner releases the archive export. |
+
+An archive binding is scoped to its serving generation and the actual
+admitted dependency. Names and provenance convey no read authority. Each
+enumerated row carries an ordinal ID, the exact decoded spelling, a canonical
+relative key, a length, a mode, dependency 0 and either a slice offset or a
+reader binding. Archive names travel as Unicode JSON strings. Relative lookup
+accepts both separator conventions, resolves against the referring member's
+parent and rejects absolute or escaping references. The host checks lookup
+results against admitted membership, including the returned backing.
+
+The first page starts at offset zero. The host repeats the same query with
+its returned offset against the same namespace. The total must stay fixed.
+The provider indexes an immutable listing, so continuation requires no
+additional provider cursor resource. The protocol allows 64 rows per page,
+131,072 objects, 64 MiB of combined decoded and canonical name bytes and a
+65,536-byte control frame. A member which cannot fit in a page fails explicitly.
+Ordinary lookup errors carry a source error kind. Invalid archive data can
+return `invalid_data` on this negotiated operation.
+
+Binding reserves a charged export and an application lane before dispatch.
+The archive comes from a checked local OS grant. The only callback target
+during binding is that grant, which needs no downstream execution lane.
+The provider parses the index during binding. Page exchange and lease open
+use the retained index and need no callbacks. Reads use the ordinary bounded
+remote dependency plan, one outstanding correlated callback and the existing
+settlement deadline. Late successful bind and open replies create RAII owners
+on the settling worker so cancellation releases the allocated resource.

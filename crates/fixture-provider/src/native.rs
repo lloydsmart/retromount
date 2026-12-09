@@ -38,6 +38,7 @@ pub fn run(mode: &str) -> io::Result<()> {
         // Independent test installations can provide a synthetic encoder contract.
         // The descriptor remains a separate input checked by both handshakes.
         for (filename, suffix) in [
+            ("fixture-container-signature", "/source"),
             ("fixture-source-signature", "/source"),
             ("fixture-wrap-signature", "/wrap"),
             ("fixture-set-signature", "/wrap-set"),
@@ -49,6 +50,9 @@ pub fn run(mode: &str) -> io::Result<()> {
                     .iter_mut()
                     .find(|op| op.id.ends_with(suffix))
                     .unwrap();
+                if filename == "fixture-container-signature" {
+                    op.role = retromount_protocol::native::Role::Container;
+                }
                 op.signature = serde_json::from_slice(&fs::read(signature)?)?;
             }
         }
@@ -107,6 +111,11 @@ pub fn run(mode: &str) -> io::Result<()> {
             in_flight: 4,
         },
     };
+    if bundle.join("fixture-container-signature").exists() && case != "no-container" {
+        advertisement
+            .runtime_operations
+            .insert(retromount_protocol::native::RuntimeOp::ContainerNamespace);
+    }
     if bundle.join("fixture-source-signature").exists() {
         advertisement
             .runtime_operations

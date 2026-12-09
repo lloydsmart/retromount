@@ -156,7 +156,7 @@ dependency audit. [Encoder cutover evidence](phase7f4-native-chd-encoder.md)
 | Package | Depends on | Acceptance |
 | --- | --- | --- |
 | [G1. Source enumeration and namespace access](phase7g1-filesystem-source.md) | F1–F4 | Traverse filesystem files and directories via the source contract. Give existing decoders brokered objects, relative lookup and sibling enumeration. Preserve provenance and deterministic ambiguity reporting. The host may retain generic OS file access used to grant a root. |
-| G2. ZIP container operation | G1 | Migrate ZIP enumeration, decoded entry names and access characteristics. Compare stored ZIP and loose-file ISO/CUE/CHD/SBI outputs, CP437 lookup and member bounds. Preserve the diagnostic for a compressed member lacking required random access. Remove the host ZIP-specific source dispatch and migrated codec dependency. |
+| [G2. ZIP container operation](phase7g2-zip-container.md) | G1 | Migrate ZIP enumeration, decoded entry names and access characteristics. Compare stored ZIP and loose-file ISO/CUE/CHD/SBI outputs, CP437 lookup and member bounds. Preserve the diagnostic for a compressed member lacking required random access. Remove the host ZIP-specific source dispatch and migrated codec dependency. |
 
 G1 completed local Linux acceptance. The installed filesystem provider now
 enumerates selected files and directories and resolves companions. The host
@@ -164,11 +164,11 @@ checks member authority and publishes checked local readers. Removal,
 disablement, restoration and both directory and selected-CUE mounts passed.
 Native Windows execution awaits hosted CI. [G1 acceptance report](phase7g1-filesystem-source.md)
 
-The current [ZIP name](../../tests/zip_cp437_integration.rs) and
-[live-content](../../tests/zip_live_content_integration.rs) fixtures exercise
-namespace and byte behaviour independently. Container operations can consume a
-granted source while the remaining identification/decoder roles are still
-local. Apply the cutover rule to each source and container operation.
+G2 completed local Linux acceptance and closes the 7G source and container
+cutover. The installed ZIP operation supplies checked stored slices and
+replay leases to local decoders. All six production bundles staged, all
+eight live gates passed and the host production dependency audit cleared
+ZIP. [G2 acceptance and platform results](phase7g2-zip-container.md)
 
 ## 7H. Extract identification and decoder roles
 

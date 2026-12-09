@@ -233,6 +233,20 @@ pub(crate) struct Dependency {
 }
 
 impl Dependency {
+    // Container slices currently derive only from the selected local archive.
+    pub(crate) fn slice_input(&self, offset: u64, length: u64) -> io::Result<InputContent> {
+        if self.remote()?.is_some() || self.access != Access::RandomAccess {
+            return Err(denied());
+        }
+        let slice = Arc::new(self.content.slice(offset, length)?);
+        Ok(InputContent::with_mode(
+            length,
+            self.access,
+            ReaderHandle::new(format!("archive-slice:{offset}:{length}"), move || {
+                Ok(Box::new(slice.open()?))
+            }),
+        ))
+    }
     pub fn length(&self) -> u64 {
         self.content.length
     }

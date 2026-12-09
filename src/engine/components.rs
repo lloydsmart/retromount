@@ -52,6 +52,8 @@ pub struct PipelineComponents {
 pub struct ProviderPolicy {
     pub enabled: BTreeMap<String, bool>,
     pub preferred: BTreeMap<String, String>,
+    pub preferred_container: Option<String>,
+    pub container_pin: Option<String>,
     pub preferred_source: Option<String>,
     pub source_pin: Option<String>,
     pub pins: BTreeMap<String, String>,
@@ -131,13 +133,6 @@ impl Composer {
         plugins: Option<&PluginRegistry>,
     ) -> io::Result<PipelineTrace> {
         let inventory = self.inventory()?;
-        if source.kind() == crate::input::source::InputSourceKind::Zip {
-            inventory
-                .catalogue()
-                .containers
-                .get(&key("zip")?)
-                .map_err(|e| io::Error::other(format!("{e:?} container retromount.zip@1")))?;
-        }
         let components = self.components(inventory.catalogue(), reference)?;
         let policies = self.providers.by_contract(inventory.catalogue())?;
         let session = self.session(&inventory, plugins)?;
@@ -163,6 +158,8 @@ impl Composer {
     ) -> io::Result<Session<'a>> {
         let mut session = Session::with_budget(inventory, self.budget);
         session.source_policy.preferred_provider = self.providers.preferred_source.clone();
+        session.container_policy.pin = self.providers.container_pin.clone();
+        session.container_policy.preferred_provider = self.providers.preferred_container.clone();
         session.source_policy.pin = self.providers.source_pin.clone();
         session.adapters = adapters(plugins)?;
         for adapter in &mut session.adapters {

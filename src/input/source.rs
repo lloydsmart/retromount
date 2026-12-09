@@ -19,6 +19,14 @@ impl InputSourceKind {
 }
 
 pub trait InputSource: Send + Sync {
+    fn container(
+        &self,
+    ) -> Option<(
+        &std::path::Path,
+        &retromount_protocol::native::Contract<retromount_protocol::native::contracts::ContainerId>,
+    )> {
+        None
+    }
     fn filesystem_path(&self) -> Option<&std::path::Path> {
         None
     }

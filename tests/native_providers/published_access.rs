@@ -262,7 +262,12 @@ fn replay_slices_and_reader_export_support_repeated_noncontiguous_reads() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("providers");
     install(&root, "renderer", ID, "serve-log");
-    let inv = discovery(&root).scan().unwrap();
+    install_production_bundle(&root, "zip");
+    let mut discovery = discovery(&root);
+    discovery
+        .catalogue_roots
+        .push(Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog"));
+    let inv = discovery.scan().unwrap();
     let s = Session::new(&inv);
     let remote = remote_source(tmp.path(), &s, &inv, Access::Replay, 9);
     let zip_path = tmp.path().join("source.zip");
