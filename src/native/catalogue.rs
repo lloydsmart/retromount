@@ -17,7 +17,7 @@ pub struct Representation {
     pub contract: Contract<RepresentationId>,
     pub shapes: BTreeSet<Shape>,
     pub primary_role: String,
-    /// The file is the entire granted byte input, including an empty extent.
+    /// The primary file retains the single canonical content extent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub primary_is_input: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -166,6 +166,20 @@ trait Definition: DeserializeOwned + Eq {
     fn validate(&self) -> Result<&Contract<Self::Id>, &'static str>;
 }
 
+impl Representation {
+    // A complete logical-sector primary preserves efficient sector addressing.
+    // Original byte files can also be published from replayable sources.
+    pub(super) fn minimum_backing_access(&self) -> crate::core::content_broker::Access {
+        use crate::core::content_broker::Access;
+        if self.primary_is_input && matches!(self.inputs.first(), Some(View::LogicalSectors { .. }))
+        {
+            Access::RandomAccess
+        } else {
+            Access::Replay
+        }
+    }
+}
+
 impl Definition for Representation {
     type Id = RepresentationId;
     fn validate(&self) -> Result<&Contract<Self::Id>, &'static str> {
@@ -183,10 +197,16 @@ impl Definition for Representation {
             return Err("expected a canonical encoder input view");
         }
         if self.primary_is_input
-            && (self.inputs != BTreeSet::from([View::Bytes {}])
+            && (self.inputs.len() != 1
+                || !matches!(
+                    self.inputs.first(),
+                    Some(View::Bytes {} | View::LogicalSectors { .. })
+                )
                 || self.shapes != BTreeSet::from([Shape::File]))
         {
-            return Err("primary_is_input requires a byte input and file shape");
+            return Err(
+                "primary_is_input requires one byte or logical-sector input and file shape",
+            );
         }
         if self.primary_role.is_empty()
             || !self

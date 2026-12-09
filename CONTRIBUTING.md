@@ -30,6 +30,7 @@ host. All members use the root `Cargo.lock` and release profile.
 | `retromount` (root) | CLI, process management, host/wire conversions, presentation, readers and VFS |
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
 | `crates/basic-provider` | Production native encoder for source bytes, ROM, text, source-backed discs and M3U. |
+| `crates/logical-iso-provider` | Production native encoder for the complete 2048-byte logical-sector view used by OPL. |
 | `crates/fixture-provider` | Non-publishable test executable. The v1 byte marker exercises materialization. Native probe and serve modes advertise synthetic source, decoder and encoder roles. |
 
 Build the executables independently.
@@ -37,6 +38,7 @@ Build the executables independently.
 ```bash
 cargo build --locked -p retromount --bin retromount
 cargo build --locked -p retromount-basic-provider
+cargo build --locked -p retromount-logical-iso-provider
 cargo build --locked -p retromount-fixture-provider
 ```
 
@@ -90,8 +92,8 @@ just stage-dev "$work/prefix"
 python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
-The stage contains the host under `bin/`, the production bundle under
-`lib/retromount/providers/basic-files/`, the test-only fixture bundle under
+The stage contains the host under `bin/`, the production bundles under
+`lib/retromount/providers/basic-files/` and `lib/retromount/providers/logical-iso/`, the test-only fixture bundle under
 `lib/retromount/providers/inline-fixture/`, and the standard data under
 `share/retromount/catalog/`. Executables have mode 0755 and data files 0644.
 The stager lists every asset explicitly and requires a fresh prefix.
@@ -102,10 +104,14 @@ empty PATH and isolated user data. It checks each presentation by alias, ID
 and file, removes the profiles from a copy to test the diagnostic, verifies
 the native serving generation and checks the exact IPC v1 fixture bytes.
 Cargo sets absolute catalogue and provider roots for the checkout. Run
-`just dev-provider` after provider changes. `just test` stages it before
+`just dev-provider` after provider changes. `just test` stages both bundles before
 testing. Direct host invocations can select both roots with `--catalogue-root`
 and `--provider-root` or run from an installed prefix.
 [Native provider contract](docs/architecture/native-provider-protocol.md)
+
+Run `python3 -B scripts/logical_iso_gate.py` on Linux with FUSE to check
+provider removal, disablement, restoration and mounted OPL reads.
+[Phase 7F2 acceptance](docs/roadmap/phase7f2-logical-iso-encoder.md)
 
 ## Submitting changes
 

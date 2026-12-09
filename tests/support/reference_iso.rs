@@ -1,22 +1,11 @@
+//! Frozen encoder for the pre-E3 compiler reference tests.
 use std::io;
 
-use crate::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
-use crate::output::encode::{MaterializationContext, MaterializedArtifact, OutputEncoder};
-use crate::output::plan::{ArtifactRequest, PlannedArtifactKind};
+use retromount::output::capabilities::{CapabilityFeature, ContentType, EncoderCapability, Format};
+use retromount::output::encode::{MaterializationContext, MaterializedArtifact, OutputEncoder};
+use retromount::output::plan::{ArtifactRequest, PlannedArtifactKind};
 
 pub struct LogicalDiscIsoEncoder;
-
-impl LogicalDiscIsoEncoder {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for LogicalDiscIsoEncoder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 impl OutputEncoder for LogicalDiscIsoEncoder {
     fn plugin_id(&self) -> &str {
@@ -52,7 +41,7 @@ impl OutputEncoder for LogicalDiscIsoEncoder {
                 "logical ISO encoding requires a content-backed artifact",
             ));
         };
-        let crate::output::plan::ContentArtifact::LogicalDisc(disc) = content else {
+        let retromount::output::plan::ContentArtifact::LogicalDisc(disc) = content else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "logical ISO encoding requires logical disc content",

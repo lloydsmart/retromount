@@ -474,11 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn materializes_logical_dvd_as_live_random_access_iso() {
-        let mut bytes = vec![0; 4096];
-        bytes[32..36].copy_from_slice(b"head");
-        bytes[3000..3004].copy_from_slice(b"tail");
-        let reader_bytes = bytes.clone();
+    fn legacy_registry_has_no_logical_iso_fallback() {
         let plan = PresentationPlan::new(vec![PlanEntry::File(PlanFile::new(
             "Game.iso",
             ArtifactRequest::new(
@@ -487,8 +483,8 @@ mod tests {
                     media: DiscMedia::Dvd,
                     sector_size: 2048,
                     sector_count: 2,
-                    content: ReaderHandle::new("test:logical-dvd", move || {
-                        Ok(Box::new(InlineReader::new(reader_bytes.clone())))
+                    content: ReaderHandle::new("test:logical-dvd", || {
+                        Ok(Box::new(InlineReader::new(vec![0; 4096])))
                     }),
                 })),
                 CapabilityRequirements::new(ContentType::Disc)
@@ -498,18 +494,9 @@ mod tests {
             ),
         ))]);
 
-        let root = materialize_plan(&plan).unwrap();
-        let file = root.find_file("Game.iso").unwrap();
-        assert_eq!(file.size, 4096);
-
-        let mut reader = open_vfs_file(file).unwrap();
-        let mut tail = [0; 4];
-        let mut head = [0; 4];
-        reader.read_at(3000, &mut tail).unwrap();
-        reader.read_at(32, &mut head).unwrap();
-
-        assert_eq!(&tail, b"tail");
-        assert_eq!(&head, b"head");
+        let error = materialize_plan(&plan).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("no encoder"));
     }
 
     #[test]

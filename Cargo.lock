@@ -951,6 +951,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "retromount-logical-iso-provider"
+version = "0.1.0"
+dependencies = [
+ "retromount-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "retromount-protocol"
 version = "0.1.0"
 dependencies = [

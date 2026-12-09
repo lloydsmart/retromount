@@ -1,3 +1,6 @@
+#[path = "support/logical_iso.rs"]
+mod logical_iso;
+
 use std::fs;
 
 use retromount::core::content::{DecodedContent, GamePart, NormalizedContent, Platform};
@@ -70,7 +73,10 @@ fn presents_a_dvd_chd_as_a_live_opl_iso() {
         .output_vfs
         .find_file("DVD/Test Game.iso")
         .expect("OPL ISO should be present");
-    assert_eq!(file.size, LOGICAL_SIZE as u64);
+    logical_iso::assert_iso(
+        file,
+        &(0..LOGICAL_SIZE).map(fixture_byte).collect::<Vec<_>>(),
+    );
 
     let mut reader = open_file(&trace.output_vfs, "DVD/Test Game.iso").unwrap();
     let mut across_hunks = [0; 20];
@@ -314,4 +320,30 @@ fn typed_native_chd_view_uses_the_decoders_original_broker_grant() {
     assert_ne!(facts.length, disc.logical_disc.unwrap().byte_len().unwrap());
     r.revoke(g).unwrap();
     assert!(BoundInput::Disc(&native).describe().is_err());
+}
+
+#[test]
+fn stored_dvd_chd_retains_its_logical_hunk_reader() {
+    use retromount::engine::{components::Composer, preview::build_input_source};
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("discs.zip");
+    let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    archive
+        .start_file(
+            "ps2/Test Game.chd",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+    archive.write_all(&dvd_chd_fixture()).unwrap();
+    archive.finish().unwrap();
+    let source = build_input_source(&path).unwrap();
+    let trace = Composer::default()
+        .prepare(source.as_ref(), "opl", None)
+        .unwrap();
+    logical_iso::assert_iso(
+        trace.output_vfs.find_file("DVD/Test Game.iso").unwrap(),
+        &(0..LOGICAL_SIZE).map(fixture_byte).collect::<Vec<_>>(),
+    );
 }

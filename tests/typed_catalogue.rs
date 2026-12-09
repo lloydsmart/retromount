@@ -198,3 +198,29 @@ fn cli_shares_prefix_and_user_rules_and_isolates_catalogue_roots() {
     assert_eq!(run(&[]), 3);
     assert_eq!(run(&["--explicit-roots-only"]), 1);
 }
+
+#[test]
+fn complete_input_files_require_one_byte_or_logical_view() {
+    let tmp = tempdir().unwrap();
+    let logical = json!({"kind":"logical_sectors","sector_size":2048});
+    for (views, shapes, valid) in [
+        (json!([{"kind":"bytes"}]), json!(["file"]), true),
+        (json!([logical]), json!(["file"]), true),
+        (json!([logical, {"kind":"bytes"}]), json!(["file"]), false),
+        (json!([logical]), json!(["file", "atomic_set"]), false),
+        (json!([{"kind":"native_chd"}]), json!(["file"]), false),
+        (json!([{"kind":"cd_tracks"}]), json!(["file"]), false),
+        (
+            json!([{"kind":"ordered_primaries"}]),
+            json!(["file"]),
+            false,
+        ),
+    ] {
+        let mut def = definition();
+        def["primary_is_input"] = json!(true);
+        def["inputs"] = views;
+        def["shapes"] = shapes;
+        put(tmp.path(), "representations/image.json", def);
+        assert_eq!(!isolated(&[tmp.path()]).scan().unwrap().has_errors(), valid);
+    }
+}

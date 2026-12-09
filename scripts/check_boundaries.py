@@ -8,8 +8,8 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "retromount"
 PROTOCOL = "retromount-protocol"
-BASIC = "retromount-basic-provider"
-FIXTURE = "retromount-fixture-provider"
+INVENTORY = tomllib.loads((ROOT / "scripts/dependency-inventory.toml").read_text())
+PROVIDERS = INVENTORY["providers"]
 
 
 def production_tree(root, package):
@@ -39,12 +39,12 @@ def violations(tree, policy, protocol_dir):
             continue
         member = path[0]
         branch = path[1]
-        if (member in (HOST, FIXTURE, BASIC) and depth == 1 and name == PROTOCOL
+        if (member in (HOST, *PROVIDERS) and depth == 1 and name == PROTOCOL
                 and source == f"({protocol_dir})"):
             continue
         if member == PROTOCOL or branch == PROTOCOL:
             allowed = policy["protocol"]
-        elif member in (FIXTURE, BASIC):
+        elif member in PROVIDERS:
             allowed = policy["provider"]
         elif member == HOST and branch in migrations:
             allowed = policy["host"] | migrations[branch]
@@ -60,11 +60,10 @@ def violations(tree, policy, protocol_dir):
 
 
 def main():
-    inventory = tomllib.loads((ROOT / "scripts/dependency-inventory.toml").read_text())
-    policy = {k: set(inventory[k].split()) for k in ("host", "provider", "protocol")}
-    policy["migration"] = {k: set(v.split()) for k, v in inventory["migration"].items()}
+    policy = {k: set(INVENTORY[k].split()) for k in ("host", "provider", "protocol")}
+    policy["migration"] = {k: set(v.split()) for k, v in INVENTORY["migration"].items()}
     errors = []
-    for package in (HOST, PROTOCOL, FIXTURE, BASIC):
+    for package in (HOST, PROTOCOL, *PROVIDERS):
         errors.extend(violations(production_tree(ROOT, package), policy, ROOT / "crates" / PROTOCOL))
     if errors:
         sys.exit("Dependency boundary violations:\n" + "\n".join(errors))

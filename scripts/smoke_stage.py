@@ -9,7 +9,7 @@ from pathlib import Path
 from stat import S_IMODE, S_ISDIR, S_ISREG
 from tempfile import TemporaryDirectory
 
-from stage_dev import BASIC, PROVIDERS, ROOT, STANDARD_ASSETS, stage
+from stage_dev import PROVIDERS, ROOT, STANDARD_ASSETS, stage
 
 
 def verify(prefix, work):
@@ -18,7 +18,9 @@ def verify(prefix, work):
     executable = "retromount-fixture-provider"
     expected = {
         Path("bin/retromount"): 0o755,
-        PROVIDERS / "basic-files" / BASIC: 0o755,
+        PROVIDERS / "logical-iso/retromount-logical-iso-provider": 0o755,
+        PROVIDERS / "logical-iso/provider.json": 0o644,
+        PROVIDERS / "basic-files/retromount-basic-provider": 0o755,
         PROVIDERS / "basic-files/provider.json": 0o644,
         bundle / executable: 0o755,
         bundle / "provider.json": 0o644,
@@ -61,25 +63,27 @@ def verify(prefix, work):
     env["PATH"] = ""
     command = [prefix / "bin/retromount", "providers"]
     inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
-    basic_id = "retromount.basic"
+    bundles = {"retromount.basic": ("basic-files", ["source-bytes", "source-rom", "source-text", "source-disc", "m3u"]),
+               "retromount.logical-iso": ("logical-iso", ["iso"])}
     entries = {e["descriptor"]["provider"]["id"]: e for e in inventory["entries"]}
-    if set(entries) != {basic_id, provider_id} or len(inventory["entries"]) != 2:
+    if set(entries) != {*bundles, provider_id} or len(inventory["entries"]) != len(entries):
         raise ValueError(f"Incorrect staged provider inventory: {entries}")
-    basic = entries[basic_id]
-    if (basic["status"] != "eligible" or basic["operation_errors"] or basic["descriptor"]["test_only"]
-            or Path(basic["origin"]) != prefix / PROVIDERS / "basic-files"):
-        raise ValueError(f"Incorrect production bundle: {basic}")
+    for identity, (directory, _) in bundles.items():
+        entry = entries[identity]
+        if (entry["status"] != "eligible" or entry["operation_errors"] or entry["descriptor"]["test_only"]
+                or Path(entry["origin"]) != prefix / PROVIDERS / directory):
+            raise ValueError(f"Incorrect production bundle: {entry}")
     entry = entries[provider_id]
     if entry["status"] != "disabled" or Path(entry["origin"]) != prefix / bundle:
         raise ValueError(f"Expected a disabled development fixture: {entry}")
     verified = json.loads(subprocess.check_output(
         [*command, "verify", "--include-test"], cwd=work, env=env, timeout=15,
     ))["verified"]
-    production, = [p for p in verified if p["id"] == basic_id]
-    ops = {b["operation"]["id"] for b in production["bindings"] if b["protocol"] == 2}
-    expected_ops = {basic_id + "/" + name for name in ("source-bytes", "source-rom", "source-text", "source-disc", "m3u")}
-    if ops != expected_ops:
-        raise ValueError(f"Incomplete production inventory: {production}")
+    for identity, (_, names) in bundles.items():
+        production, = [p for p in verified if p["id"] == identity]
+        ops = {b["operation"]["id"] for b in production["bindings"] if b["protocol"] == 2}
+        if ops != {f"{identity}/{name}" for name in names}:
+            raise ValueError(f"Incomplete production inventory: {production}")
     provider, = [p for p in verified if p["id"] == provider_id]
     bindings = provider["bindings"]
     if (provider["id"] != provider_id or len(bindings) != 5

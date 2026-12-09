@@ -87,11 +87,15 @@ def run(work):
     require({p: b["operation"]["id"] for p, b in bindings.items()} ==
             {p: provider_id + ("/m3u" if p.endswith(".m3u") else "/source-disc") for p in expected},
             str(bindings))
+    check_mount(host, work, env, media, ["--presentation", "flat", "--platform", "ps1", "--media", "cd"], expected)
+
+
+def check_mount(host, work, env, media, options, expected):
     mountpoint = work / "mnt"
     mountpoint.mkdir()
     unmount = shutil.which("fusermount3") or shutil.which("fusermount")
     require(unmount, "missing FUSE unmount helper")
-    command = [host, "mount", media, mountpoint, "--presentation", "flat", "--platform", "ps1", "--media", "cd"]
+    command = [host, "mount", media, mountpoint, *options]
     try:
         with host_process(command, work, env) as (proc, _, err):
             deadline = time.monotonic() + 15
@@ -102,13 +106,20 @@ def run(work):
                 time.sleep(0.02)
             require(all(not f.read_text().strip() for f in Path(f"/proc/{proc.pid}/task").glob("*/children")),
                     "encoder still running after publication")
-            require({p.name for p in mountpoint.iterdir()} == set(expected), "unexpected mounted names")
+            wanted = {Path(name) for name in expected}
+            wanted.update(parent for name in expected for parent in Path(name).parents if parent != Path("."))
+            actual = {p.relative_to(mountpoint) for p in mountpoint.rglob("*")}
+            require(actual == wanted, f"unexpected mounted names: {actual}")
             for name, data in expected.items():
                 path = mountpoint / name
                 with path.open("rb") as a, path.open("rb") as b:
-                    require(os.fstat(a.fileno()).st_size == len(data) and a.read() == data, name)
-                    for offset in (7, len(data) - 3, 1, 7, len(data) + 5):
-                        require(os.pread(b.fileno(), 17, offset) == data[offset:offset+17], name)
+                    for stream in (a, b):
+                        require(os.fstat(stream.fileno()).st_size == len(data), name)
+                    offsets = (2043, len(data) - 3, 7, 2047, 2043, len(data), len(data) + 5)
+                    for index, offset in enumerate(offsets):
+                        fd = (a, b)[index % 2].fileno()
+                        require(os.pread(fd, 17, offset) == data[offset:offset+17], f"{name} at {offset}")
+                    require(a.read() == data and b.read() == data, name)
                 print("mounted", name, len(data), "bytes matched", flush=True)
             subprocess.run([unmount, "-u", mountpoint], check=True, timeout=10)
             require(proc.wait(timeout=10) == 0, contents(err))

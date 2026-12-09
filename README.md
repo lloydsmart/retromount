@@ -207,7 +207,7 @@ Retromount process exits.
 During development, invoke commands with `cargo run --locked --` as shown
 below. If you run an installed `retromount` binary, omit that prefix. The
 development Cargo configuration supplies the catalogue and staged provider roots.
-Rerun the staging command after changing the provider. An installed host
+Rerun the staging command after changing either production provider. An installed host
 discovers both roots relative to its executable.
 
 ### `mount`

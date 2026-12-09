@@ -3,7 +3,6 @@ pub mod chd_passthrough_encoder;
 pub mod cue_bin_encoder;
 pub mod encode;
 pub mod encoder_registry;
-pub mod logical_disc_iso_encoder;
 pub mod materialize;
 pub mod name_allocator;
 pub mod plan;

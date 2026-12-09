@@ -3,7 +3,6 @@ use super::bound_view::Authority;
 pub use super::bound_view::{BoundInput, BoundView};
 use super::catalogue::{Catalogue, DefinitionError};
 use super::{Binding, Session, Status};
-use crate::core::content_broker::Access;
 use crate::output::{capabilities::CapabilityFeature, presentation_spec::ArtifactSpec};
 use retromount_protocol::native::{artifact::ExtentRole, contracts::*, Operation, Role};
 use serde::Serialize;
@@ -219,7 +218,10 @@ fn publication_access(
             }
             ExtentRole::Track { .. } => false,
         };
-        if required_live && binding.size != 0 && binding.mode() < Access::Replay {
+        if required_live
+            && binding.size != 0
+            && binding.mode() < definition.minimum_backing_access()
+        {
             return Some(Rejection::Access);
         }
     }

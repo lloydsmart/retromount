@@ -1,3 +1,6 @@
+#[path = "support/logical_iso.rs"]
+mod logical_iso;
+
 use std::fs;
 
 use retromount::core::content::{DecodedContent, DiscMedia, GamePart, NormalizedContent, Platform};
@@ -46,7 +49,7 @@ fn presents_a_filesystem_iso_through_the_live_opl_dvd_path() {
         .output_vfs
         .find_file("DVD/Test Game.iso")
         .expect("OPL ISO should be present");
-    assert_eq!(file.size, LOGICAL_SIZE as u64);
+    logical_iso::assert_iso(file, &iso_fixture());
 
     let mut reader = open_file(&trace.output_vfs, "DVD/Test Game.iso").unwrap();
     assert_read(&mut *reader, 3, 19);

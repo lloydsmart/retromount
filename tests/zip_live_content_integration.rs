@@ -1,3 +1,6 @@
+#[path = "support/logical_iso.rs"]
+mod logical_iso;
+
 use std::fs::File;
 use std::io::Write;
 
@@ -24,7 +27,10 @@ fn presents_a_stored_zip_iso_through_the_live_opl_path() {
         .output_vfs
         .find_file("DVD/Test Game.iso")
         .expect("stored ZIP ISO should be present");
-    assert_eq!(file.size, LOGICAL_SIZE as u64);
+    logical_iso::assert_iso(
+        file,
+        &(0..LOGICAL_SIZE).map(fixture_byte).collect::<Vec<_>>(),
+    );
 
     let mut reader = open_file(&trace.output_vfs, "DVD/Test Game.iso").unwrap();
     let mut bytes = [0; 31];

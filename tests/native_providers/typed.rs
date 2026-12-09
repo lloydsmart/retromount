@@ -696,3 +696,6 @@ fn check_input_remains_ineligible_for_a_complete_set() {
     ));
     assert!(launches(&bundle).is_empty());
 }
+
+#[path = "logical_iso.rs"]
+mod logical_iso;

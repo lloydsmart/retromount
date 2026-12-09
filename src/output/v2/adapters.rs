@@ -58,24 +58,14 @@ pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapt
                     (ContentType::Playlist, Format::M3u, true) => {
                         ("m3u", View::OrderedPrimaries {})
                     }
-                    (ContentType::Disc, Format::Iso, false) => (
-                        "logical-iso",
-                        View::LogicalSectors {
-                            sector_size: 2048u32.try_into().unwrap(),
-                        },
-                    ),
                     (ContentType::Disc, Format::Chd, false) => ("native-chd", View::NativeChd {}),
                     (ContentType::Disc, Format::CueBin, false) => ("cue-bin", View::CdTracks {}),
                     (ContentType::Disc, Format::Chd, true) => ("encoded-chd", View::Bytes {}),
                     _ => continue,
                 };
-                let optical = matches!(
-                    input,
-                    View::NativeChd {} | View::CdTracks {} | View::LogicalSectors { .. }
-                );
                 let set = matches!(input, View::NativeChd {} | View::CdTracks {});
                 let mut guarantees = BTreeSet::new();
-                if optical
+                if set
                     || capability
                         .features
                         .contains(&crate::output::capabilities::CapabilityFeature::Lossless)
@@ -106,11 +96,7 @@ pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapt
                     }]),
                     // Set encoders publish admitted handles. The least capable
                     // extent can be a replay-backed SBI beside random-access media.
-                    access: if matches!(input, View::LogicalSectors { .. }) {
-                        Mode::RandomAccess
-                    } else {
-                        Mode::Replay
-                    },
+                    access: Mode::Replay,
                     min_length: 0,
                     sbi: if set { Sbi::Optional } else { Sbi::Absent },
                     guarantees,
