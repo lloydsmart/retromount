@@ -935,6 +935,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "retromount-basic-provider"
+version = "0.1.0"
+dependencies = [
+ "retromount-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "retromount-fixture-provider"
 version = "0.1.0"
 dependencies = [

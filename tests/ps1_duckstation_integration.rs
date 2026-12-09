@@ -1,3 +1,5 @@
+#[path = "support/basic_v1.rs"]
+mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
 use std::collections::HashSet;
@@ -478,7 +480,7 @@ fn assert_independent_multi_disc_rules(input: &Path, format: Format) {
         &components.policy,
         &PipelineOptions {
             normalization: components.normalization,
-            ..Default::default()
+            plugin_registry: Some(&basic_v1::registry()),
         },
         |items, policy| {
             let [NormalizedContent::Game(game)] = items else {

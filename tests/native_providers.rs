@@ -1,4 +1,6 @@
 //! Exercise the host against an independently built native executable on Unix and Windows.
+#[path = "support/basic_v1.rs"]
+mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
 
@@ -149,11 +151,17 @@ fn reaped(bundle: &Path) {
                 "unreaped {pid}"
             );
             let monitor = format!("provider-{pid}");
-            assert!(!fs::read_dir("/proc/self/task")
-                .unwrap()
-                .flatten()
-                .any(|e| fs::read_to_string(e.path().join("comm"))
-                    .is_ok_and(|s| s.trim() == monitor)));
+            // Linux can still list a task briefly after pthread_join returns.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while fs::read_dir("/proc/self/task").unwrap().flatten().any(|e| {
+                fs::read_to_string(e.path().join("comm")).is_ok_and(|s| s.trim() == monitor)
+            }) {
+                assert!(
+                    Instant::now() < deadline,
+                    "monitor still present: {monitor}"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }

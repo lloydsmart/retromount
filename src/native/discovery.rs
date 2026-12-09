@@ -150,11 +150,22 @@ impl Discovery {
     }
 
     pub fn scan(&self) -> io::Result<Inventory> {
-        let roots = self.roots(
+        let mut roots = self.roots(
             "lib/retromount/providers",
             "retromount/providers",
             &self.extra_roots,
         )?;
+        if !self.explicit_only && self.system_prefix.is_none() {
+            if let Some(root) = env::var_os("RETROMOUNT_PROVIDER_ROOT") {
+                let path = PathBuf::from(root);
+                if !path.is_absolute() {
+                    return Err(io::Error::other(
+                        "RETROMOUNT_PROVIDER_ROOT must be absolute",
+                    ));
+                }
+                roots.insert(path, true);
+            }
+        }
         let catalogue = self.catalogue()?;
         let mut inventory = Inventory {
             catalogue,

@@ -83,6 +83,7 @@ fn standard_flat_grouped_compare_every_file_extent_name_and_playlist_byte() {
     let composer = Composer {
         discovery: Discovery {
             explicit_only: true,
+            extra_roots: vec![std::env::var_os("RETROMOUNT_PROVIDER_ROOT").unwrap().into()],
             catalogue_roots: vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog")],
             ..Default::default()
         },
@@ -141,6 +142,15 @@ fn standard_flat_grouped_compare_every_file_extent_name_and_playlist_byte() {
             expected.keys().cloned().collect()
         );
         for (path, bytes) in expected {
+            if let crate::core::vfs::FileBacking::Reader(handle) =
+                &tree.find_file(&path).unwrap().backing
+            {
+                let (owner, grant) = handle.grant().unwrap().credentials();
+                let info = owner.describe(grant).unwrap();
+                assert_eq!(info.length, bytes.len() as u64);
+                assert_eq!(info.policy.access, Access::Replay);
+                assert!(info.policy.open && !info.policy.derive && !info.policy.delegate);
+            }
             let mut actual = vec![];
             ReaderCursor::new(open_file(&tree, &path).unwrap())
                 .read_to_end(&mut actual)

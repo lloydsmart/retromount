@@ -20,6 +20,7 @@ retromount providers verify --explicit-roots-only --provider-root /opt/dev/provi
 | Installation | `<prefix>/lib/retromount/providers`. The default prefix is the parent of the installed host's binary directory. `--system-prefix DIR` selects a prefix explicitly. |
 | Per user | `$XDG_DATA_HOME/retromount/providers` with an absolute data home. The fallback is `$HOME/.local/share/retromount/providers` on Unix or `%LOCALAPPDATA%\retromount\providers` on Windows, with an absolute base. |
 | Additional installation | Each explicit `--provider-root DIR` names a directory of bundles. Relative arguments resolve against the caller's working directory. |
+| Development | An explicitly configured absolute `RETROMOUNT_PROVIDER_ROOT` adds a bundle root when using default discovery. Cargo sets it to its development staging tree. |
 | Isolation | `--explicit-roots-only` searches exclusively the supplied provider roots. With zero supplied roots, inventory is empty. |
 
 Roots and their immediate bundle directories are visited in path order.
@@ -266,7 +267,8 @@ termination and reaping still depend on the operating system and a responsive
 installation filesystem.
 
 The explicit `--plugin-dir` encoder workflow continues to use v1. Production
-format implementations still run through their existing paths.
+basic files and M3U use native rendering. Logical ISO, CUE/BIN and native
+CHD use their migration adapters.
 
 ## Operational framing
 
@@ -455,6 +457,11 @@ full extent for that input. Other semantic encoding promises are checked
 through signature eligibility and provider conformance. The host validates
 structure and grants without interpreting document syntax.
 
+A file definition with `primary_is_input: true` requires the sole canonical
+byte input. Native implementations must use `render_file`. The primary
+must select offer zero at offset zero for its entire granted length.
+A nonempty sequential offer is ineligible.
+
 A slice inherits its offered grant's access mode. When a partition or a
 preservation guarantee requires live slices, the resolver checks each
 required nonempty extent for at least `replay` before ranking candidates.
@@ -476,11 +483,23 @@ beginning of each offered extent.
 
 | Limit | Bound |
 | --- | --- |
-| Structured control request or reply | Smaller of the negotiated control size and 32 KiB, including JSON syntax |
+| Structured control request or reply | Smaller of the negotiated control size and 32 KiB, including JSON syntax. A negotiated `inline_utf8` render can use up to 64 KiB. |
 | Extents | 199 positional offers, enough for 99 tracks, 99 subchannels and one SBI |
 | Members | 201 per reply |
 | References | 256 per list, with a 16 KiB total UTF-8 path budget for ordered primaries |
-| Inline payload | 16 KiB across the result, also subject to the encoded frame ceiling |
+| Inline payload | 16 KiB of byte arrays across the result. A single negotiated UTF-8 primary admits up to 16,640 bytes. Both encodings must fit the control frame. |
+
+The optional `inline_utf8` runtime operation accompanies `render_file` on
+an `ordered_primaries` file signature. The host requires probe and ready
+agreement and sets `inline_utf8: true` on that render request. Its single
+member can use `{"kind":"inline_utf8","text":"one.cue\ntwo.cue\n"}` as
+backing. The host publishes the decoded UTF-8 bytes verbatim. This fits
+16 KiB of path bytes plus one LF for each of 256 references. JSON strings
+avoid the expansion of a numeric byte array. The larger negotiated frame
+also accommodates escaped quotes in paths. Dispatch checks the ceiling for
+the outstanding request before allocating a reply. Its existing admission
+lane already charges for 64 KiB controls. Older operations keep the 32 KiB
+ceiling and byte-array encoding.
 | Generated names and keys | Single virtual components up to 255 UTF-8 bytes |
 
 Rendering occupies one admitted application visit, one request/reply lane

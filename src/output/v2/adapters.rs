@@ -51,11 +51,13 @@ pub(crate) fn adapters(plugins: Option<&PluginRegistry>) -> io::Result<Vec<Adapt
         for capability in encoder.capabilities() {
             for &format in &capability.formats {
                 let (representation, input) = match (capability.content_type, format, ipc) {
-                    (ContentType::Bytes, Format::Bin, _) => ("source-bytes", View::Bytes {}),
-                    (ContentType::Text, Format::Text, _) => ("source-text", View::Bytes {}),
-                    (ContentType::Rom, Format::Bin, _) => ("source-rom", View::Bytes {}),
-                    (ContentType::Disc, Format::Bin, _) => ("source-disc", View::Bytes {}),
-                    (ContentType::Playlist, Format::M3u, _) => ("m3u", View::OrderedPrimaries {}),
+                    (ContentType::Bytes, Format::Bin, true) => ("source-bytes", View::Bytes {}),
+                    (ContentType::Text, Format::Text, true) => ("source-text", View::Bytes {}),
+                    (ContentType::Rom, Format::Bin, true) => ("source-rom", View::Bytes {}),
+                    (ContentType::Disc, Format::Bin, true) => ("source-disc", View::Bytes {}),
+                    (ContentType::Playlist, Format::M3u, true) => {
+                        ("m3u", View::OrderedPrimaries {})
+                    }
                     (ContentType::Disc, Format::Iso, false) => (
                         "logical-iso",
                         View::LogicalSectors {

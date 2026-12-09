@@ -1,0 +1,131 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-basic-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.basic",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.basic/source-bytes",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "bytes"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.source-bytes",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "sequential",
+          "requires": [
+            "render_file"
+          ]
+        }
+      },
+      {
+        "id": "retromount.basic/source-rom",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "bytes"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.source-rom",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "sequential",
+          "requires": [
+            "render_file"
+          ]
+        }
+      },
+      {
+        "id": "retromount.basic/source-disc",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "bytes"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.source-disc",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "sequential",
+          "requires": [
+            "render_file"
+          ]
+        }
+      },
+      {
+        "id": "retromount.basic/source-text",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "bytes"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.source-text",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "sequential",
+          "requires": [
+            "render_file"
+          ]
+        }
+      },
+      {
+        "id": "retromount.basic/m3u",
+        "role": "encoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "ordered_primaries"
+          },
+          "output": {
+            "kind": "representation",
+            "contract": {
+              "id": "retromount.m3u",
+              "major": 1
+            },
+            "shape": "file"
+          },
+          "access": "sequential",
+          "requires": [
+            "render_file",
+            "inline_utf8"
+          ]
+        }
+      }
+    ]
+  }
+}

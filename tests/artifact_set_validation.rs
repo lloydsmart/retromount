@@ -1,3 +1,5 @@
+#[path = "support/basic_v1.rs"]
+mod basic_v1;
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -5,7 +7,6 @@ use retromount::core::reader_handle::ReaderHandle;
 use retromount::core::source::SourceRef;
 use retromount::core::vfs::FileBacking;
 use retromount::core::vfs_reader::open_vfs_file;
-use retromount::output::basic_encoder::BasicEncoder;
 use retromount::output::capabilities::{
     CapabilityRequirements, ContentType, EncoderCapability, Format,
 };
@@ -226,7 +227,7 @@ fn resolves_ordered_file_and_set_targets_from_the_playlists_parent() {
         ],
     )]);
     let mut encoders = encoders(vec![vec![inline("disc.cue")]]);
-    encoders.push(Box::new(BasicEncoder::new()));
+    encoders.extend(basic_v1::registry().build_encoders().unwrap());
     let root = materialize_plan_with_encoders(&plan, &encoders).unwrap();
     let list = root.find_file("library/lists/nested/list.m3u").unwrap();
     assert_eq!(

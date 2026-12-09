@@ -128,7 +128,7 @@ system). On Debian or Ubuntu, install the required system packages with:
 
 ```bash
 sudo apt-get update
-sudo apt-get install build-essential fuse3 git
+sudo apt-get install build-essential fuse3 git python3
 ```
 
 Other distributions need equivalent packages providing Git, a system linker,
@@ -142,7 +142,7 @@ with `sudo modprobe fuse`.
 ```bash
 git clone https://github.com/lloydsmart/retromount.git
 cd retromount
-cargo build --locked
+python3 -B scripts/stage_dev.py --cargo-provider
 ```
 
 Rustup reads `rust-toolchain.toml` and installs stable Rust if necessary.
@@ -206,8 +206,9 @@ Retromount process exits.
 
 During development, invoke commands with `cargo run --locked --` as shown
 below. If you run an installed `retromount` binary, omit that prefix. The
-development Cargo configuration supplies the checkout's catalogue root. A staged
-host discovers the installed catalogue relative to its executable.
+development Cargo configuration supplies the catalogue and staged provider roots.
+Rerun the staging command after changing the provider. An installed host
+discovers both roots relative to its executable.
 
 ### `mount`
 

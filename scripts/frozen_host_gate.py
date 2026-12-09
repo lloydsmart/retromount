@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 import time
 import zipapp
 
-from stage_dev import ROOT, build_binary, stage
+from stage_dev import PROVIDERS, ROOT, build_binary, stage
 
 FIXTURES = ROOT / "tests/fixtures/e4"
 REP = "fixture.e4.two-sides"
@@ -123,6 +123,7 @@ class Gate:
             directory.mkdir()
         self.env = {"HOME": str(work / "home"), "XDG_DATA_HOME": str(work / "home/data"),
                     "XDG_CONFIG_HOME": str(work / "home/config"), "PATH": os.defpath, "LC_ALL": "C"}
+        shutil.copytree(prefix / PROVIDERS / "basic-files", self.providers / "basic-files")
         self.standard = prefix / "share/retromount/catalog"
         self.roots = ["--explicit-roots-only", "--catalogue-root", self.standard,
                       "--catalogue-root", self.catalogue, "--provider-root", self.providers]
@@ -199,7 +200,7 @@ class Gate:
                     f"unexpected discovery roots: {roots}")
         require(not inventory["catalogue"]["diagnostics"], f"invalid catalogue: {inventory['catalogue']['diagnostics']}")
         entries = inventory["entries"]
-        require({entry["descriptor"]["provider"]["id"] for entry in entries} == set(self.installed)
+        require({entry["descriptor"]["provider"]["id"] for entry in entries} == set(self.installed) | {"retromount.basic"}
                 and all(e["status"] == "eligible" and not e["operation_errors"] for e in entries),
                 f"unexpected provider inventory: {entries}")
         return inventory
@@ -227,7 +228,7 @@ class Gate:
         document = self.definition(inventory, "presentations", "document", DOCUMENT, PRESENTATION)
         record("catalogue", definition=definition, document=document["document"], executable_entries=inventory["entries"])
         self.command(*self.prepare("inspect"), "--json", error=[REP + "@1", "MissingImplementation"])
-        require(not list(self.providers.iterdir()), "provider root changed during data-only preparation")
+        require(set(self.providers.iterdir()) == {self.providers / "basic-files"}, "provider root changed during data-only preparation")
         self.processes("data only")
 
     def install(self, provider):
@@ -254,7 +255,11 @@ class Gate:
         return [*args, *policy]
 
     def inspect(self, label, selected, *policy, error=None):
-        self.command(*self.prepare("inspect", *policy), "--json", error=error)
+        trace = self.command(*self.prepare("inspect", *policy), "--json", error=error)
+        if trace is not None:
+            outer = trace["native_bindings"]["Library/Lists/Listen.m3u"]
+            require(outer["operation"]["id"] == "retromount.basic/m3u", f"wrong outer playlist: {outer}")
+            record("outer playlist", operation=outer["operation"]["id"], generation=outer["generation"])
         self.processes(label, served=[selected] if selected else [], rendered=selected)
 
     def mounted(self):

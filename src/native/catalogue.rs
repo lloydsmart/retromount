@@ -17,6 +17,9 @@ pub struct Representation {
     pub contract: Contract<RepresentationId>,
     pub shapes: BTreeSet<Shape>,
     pub primary_role: String,
+    /// The file is the entire granted byte input, including an empty extent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub primary_is_input: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub member_roles: BTreeMap<String, MemberRole>,
     /// Preferred suffix first. Unlike shape and guarantee sets, order matters.
@@ -178,6 +181,12 @@ impl Definition for Representation {
             .any(|v| !v.is_content() && !matches!(v, View::OrderedPrimaries {}))
         {
             return Err("expected a canonical encoder input view");
+        }
+        if self.primary_is_input
+            && (self.inputs != BTreeSet::from([View::Bytes {}])
+                || self.shapes != BTreeSet::from([Shape::File]))
+        {
+            return Err("primary_is_input requires a byte input and file shape");
         }
         if self.primary_role.is_empty()
             || !self

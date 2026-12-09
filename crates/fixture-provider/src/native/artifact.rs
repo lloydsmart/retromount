@@ -97,8 +97,23 @@ pub(super) fn render(render: &Render, ops: &[Operation], case: &str) -> io::Resu
             let [extent] = render.extents.as_slice() else {
                 return Err(invalid());
             };
-            primary.backing = Backing::Inline {
-                bytes: extent.offer.length.to_string().into_bytes(),
+            primary.backing = match case {
+                "partial-file" => Backing::Slice {
+                    offer: 0,
+                    offset: 0,
+                    length: extent.offer.length.saturating_sub(1),
+                },
+                "foreign-file" => Backing::Slice {
+                    offer: 1,
+                    offset: 0,
+                    length: extent.offer.length,
+                },
+                "unsolicited-text" => Backing::InlineUtf8 {
+                    text: "unnegotiated".into(),
+                },
+                _ => Backing::Inline {
+                    bytes: extent.offer.length.to_string().into_bytes(),
+                },
             };
         }
         (View::OrderedPrimaries {}, Shape::File) => {

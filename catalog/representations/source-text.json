@@ -9,6 +9,7 @@
     "file"
   ],
   "primary_role": "primary",
+  "primary_is_input": true,
   "suffixes": [
     "txt"
   ],

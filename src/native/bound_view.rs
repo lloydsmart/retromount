@@ -6,7 +6,9 @@ use crate::core::{
     reader_handle::ReaderHandle,
 };
 use crate::output::plan::ContentArtifact;
-use retromount_protocol::native::artifact::{ExtentRole, SectorFormat, MAX_REFERENCES};
+use retromount_protocol::native::artifact::{
+    ExtentRole, SectorFormat, MAX_REFERENCES, MAX_REFERENCE_BYTES,
+};
 use retromount_protocol::native::{contracts::View, serving::Mode};
 use serde::Serialize;
 use std::num::NonZeroU32;
@@ -188,7 +190,7 @@ impl BoundInput<'_> {
             Self::OrderedPrimaries(paths) => {
                 if paths.is_empty()
                     || paths.len() > MAX_REFERENCES
-                    || paths.iter().map(|p| p.len()).sum::<usize>() > 16 * 1024
+                    || paths.iter().map(|p| p.len()).sum::<usize>() > MAX_REFERENCE_BYTES
                 {
                     return Err(
                         "ordered primary references exceed contract bounds or are empty".into(),

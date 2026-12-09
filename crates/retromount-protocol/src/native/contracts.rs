@@ -96,6 +96,7 @@ pub enum RuntimeOp {
     CompleteSet,
     CheckInput,
     RenderFile,
+    InlineUtf8,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -138,6 +139,20 @@ pub struct Signature {
 impl Signature {
     pub(super) fn validate(&self, role: super::Role) -> Result<(), &'static str> {
         use super::Role;
+        if self.requires.contains(&RuntimeOp::InlineUtf8)
+            && !(role == Role::Encoder
+                && matches!(self.input, View::OrderedPrimaries {})
+                && matches!(
+                    self.output,
+                    Product::Representation {
+                        shape: Shape::File,
+                        ..
+                    }
+                )
+                && self.requires.contains(&RuntimeOp::RenderFile))
+        {
+            return Err("inline_utf8 requires an ordered-primary file render");
+        }
         match (&self.output, role) {
             (Product::Representation { shape, .. }, Role::Encoder) => {
                 let required = match shape {

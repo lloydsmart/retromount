@@ -201,15 +201,18 @@ fn publication_access(
         return None;
     };
     let reader_export = *shape == Shape::File && !sig.requires.contains(&RuntimeOp::RenderFile);
+    let definition = catalogue.representations.get(contract).ok()?;
     let partitions_input = *shape == Shape::AtomicSet
-        && catalogue
-            .representations
-            .get(contract)
-            .is_ok_and(|def| def.member_roles.values().any(|role| role.partitions_input));
+        && definition
+            .member_roles
+            .values()
+            .any(|role| role.partitions_input);
     for (role, binding) in &input.extents {
         let required_live = match role {
             // The reader export request caps the result mode by this offered input.
-            ExtentRole::Content {} => reader_export || partitions_input,
+            ExtentRole::Content {} => {
+                reader_export || partitions_input || definition.primary_is_input
+            }
             ExtentRole::Sbi {} => sig.guarantees.contains(&Guarantee::PreserveSbi),
             ExtentRole::Subchannel { .. } => {
                 sig.guarantees.contains(&Guarantee::PreserveSubchannel)
@@ -285,6 +288,19 @@ impl Session<'_> {
         }
         if let Some(reason) = entry.operation_errors.get(&op.id) {
             return Some(Rejection::Definition(reason.clone()));
+        }
+        if let Product::Representation { contract, .. } = &op.signature.output {
+            if self
+                .catalogue()
+                .representations
+                .get(contract)
+                .is_ok_and(|d| d.primary_is_input)
+                && !op.signature.requires.contains(&RuntimeOp::RenderFile)
+            {
+                return Some(Rejection::Runtime(
+                    "original input requires a checked render slice".into(),
+                ));
+            }
         }
         if let Some(reason) = ineligible(&report.request, &input.facts, &op.signature)
             .or_else(|| publication_access(input, &op.signature, self.catalogue()))

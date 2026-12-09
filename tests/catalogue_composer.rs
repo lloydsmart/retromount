@@ -18,11 +18,15 @@ use std::{
 fn standard() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog")
 }
+fn provider_root() -> PathBuf {
+    std::env::var_os("RETROMOUNT_PROVIDER_ROOT").unwrap().into()
+}
 fn composer() -> Composer {
     Composer {
         discovery: Discovery {
             explicit_only: true,
             catalogue_roots: vec![standard()],
+            extra_roots: vec![provider_root()],
             ..Default::default()
         },
         ..Default::default()
@@ -112,6 +116,8 @@ fn standard_references_across_preview_inspect_configured_and_mount() {
                 "--explicit-roots-only",
                 "--catalogue-root",
                 standard().to_str().unwrap_or_default(),
+                "--provider-root",
+                provider_root().to_str().unwrap(),
                 "--presentation",
                 &reference,
             ]
@@ -125,7 +131,7 @@ fn standard_references_across_preview_inspect_configured_and_mount() {
             let report = run(&["inspect", source]);
             assert_eq!(preview, report.split_once("Output VFS:\n").unwrap().1);
             let config = json!([{"name":"stage","source":source,"mount":"mnt","presentation":reference,
-                "catalogue_roots":[standard()],"explicit_roots_only":true}]);
+                "catalogue_roots":[standard()],"provider_roots":[provider_root()],"explicit_roots_only":true}]);
             fs::write(base.join("view.yaml"), config.to_string()).unwrap();
             let out = cli(tmp.path(), &["--config", "config/view.yaml"]);
             let log = String::from_utf8(out.stderr).unwrap();
@@ -262,6 +268,8 @@ fn catalogue_coalescing_alias_ambiguity_conflicts_and_partial_installation() {
                 data.to_str().unwrap(),
                 "--catalogue-root",
                 root.to_str().unwrap(),
+                "--provider-root",
+                provider_root().to_str().unwrap(),
                 "--presentation",
                 reference,
             ],
@@ -487,6 +495,8 @@ fn context_and_policy_diagnostics_precede_input_preparation() {
             "--catalogue-root",
             root.to_str().unwrap(),
         ];
+        let root = provider_root();
+        args.extend(["--provider-root", root.to_str().unwrap()]);
         args.extend_from_slice(flags);
         cli(tmp.path(), &args)
     };

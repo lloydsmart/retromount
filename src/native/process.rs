@@ -302,9 +302,6 @@ pub(super) use dispatch::Serving;
 mod tests {
     use super::*;
 
-    // These two unit tests inspect the host-wide permit pool in this test binary.
-    static SUPERVISOR_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn full_stdin_cannot_extend_the_write_deadline() {
         const PEER: &str = "RETROMOUNT_TEST_UNREAD_STDIN";
@@ -312,7 +309,6 @@ mod tests {
             thread::sleep(Duration::from_secs(8));
             return;
         }
-        let _lock = SUPERVISOR_TEST.lock().unwrap();
         let permit = Permit::acquire().unwrap();
         // Run this test as a real child that never reads stdin. Even a broken
         // blocking implementation will return when that short-lived peer exits.
@@ -346,7 +342,21 @@ mod tests {
 
     #[test]
     fn process_budget_is_shared_and_released() {
-        let _lock = SUPERVISOR_TEST.lock().unwrap();
+        // Other presentation tests now launch real providers in the unit-test process.
+        const ISOLATED: &str = "RETROMOUNT_TEST_PROCESS_BUDGET";
+        if std::env::var_os(ISOLATED).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "native::process::tests::process_budget_is_shared_and_released",
+                ])
+                .env(ISOLATED, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
         let permits: Vec<_> = (0..MAX_CHILDREN)
             .map(|_| Permit::acquire().unwrap())
             .collect();

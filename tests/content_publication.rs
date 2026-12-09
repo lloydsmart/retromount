@@ -1,3 +1,5 @@
+#[path = "support/basic_v1.rs"]
+mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
 use std::fs;
@@ -45,7 +47,10 @@ impl TrackedCollection {
             components.identifier.as_ref(),
             components.decoder.as_ref(),
             &components.policy,
-            &PipelineOptions::default(),
+            &PipelineOptions {
+                plugin_registry: Some(&basic_v1::registry()),
+                ..Default::default()
+            },
             |items: &[NormalizedContent], policy: &PolicySet| {
                 plan(compile_presentation_spec(
                     &retromount::output::presentation_file::parse_presentation_yaml(include_str!(

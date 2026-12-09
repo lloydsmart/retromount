@@ -11,6 +11,9 @@ pub const MAX_RENDER_CONTROL: usize = 32 * 1024;
 pub const MAX_MEMBERS: usize = 201;
 pub const MAX_OFFERS: usize = 199; // 99 tracks, 99 subchannels, one SBI.
 pub const MAX_REFERENCES: usize = 256;
+pub const MAX_REFERENCE_BYTES: usize = 16 * 1024;
+// One LF per ordered primary in addition to the admitted path bytes.
+pub const MAX_INLINE_TEXT: usize = MAX_REFERENCE_BYTES + MAX_REFERENCES;
 pub const MAX_INLINE: usize = 16 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,12 +66,24 @@ pub struct Extent {
 #[serde(deny_unknown_fields)]
 pub struct Render {
     pub operation: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline_utf8: bool,
     pub reservation: Reservation,
     pub view: View,
     #[serde(deserialize_with = "bounded::<_, _, MAX_OFFERS>")]
     pub extents: Vec<Extent>,
     #[serde(deserialize_with = "bounded::<_, _, MAX_REFERENCES>")]
     pub references: Vec<String>,
+}
+
+impl Render {
+    pub fn control_ceiling(&self) -> usize {
+        if self.inline_utf8 {
+            super::MAX_CONTROL_BYTES
+        } else {
+            MAX_RENDER_CONTROL
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -85,6 +100,10 @@ pub struct Member {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Backing {
+    /// UTF-8 file contents in a negotiated ordered-primary render.
+    InlineUtf8 {
+        text: String,
+    },
     Inline {
         #[serde(deserialize_with = "bounded::<_, _, MAX_INLINE>")]
         bytes: Vec<u8>,

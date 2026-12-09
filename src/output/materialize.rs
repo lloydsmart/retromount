@@ -257,7 +257,10 @@ mod tests {
     use crate::core::reader_handle::ReaderHandle;
     use crate::core::source::SourceRef;
     use crate::core::vfs_reader::open_vfs_file;
-    use crate::output::basic_encoder::BasicEncoder;
+    mod basic_v1 {
+        use crate as retromount;
+        include!("../../tests/support/basic_v1.rs");
+    }
     use crate::output::capabilities::{
         CapabilityFeature, CapabilityRequirements, ContentType, Format,
     };
@@ -333,7 +336,7 @@ mod tests {
                     CapabilityRequirements::new(ContentType::Bytes).with_format(Format::Bin),
                 ),
             ))]);
-            let root = materialize_plan(&plan).unwrap();
+            let root = materialize_plan_with_plugins(&plan, &basic_v1::registry()).unwrap();
             let file = root.find_file("slice.bin").unwrap();
             assert_eq!(file.size, extent);
             let mut reader = open_vfs_file(file).unwrap();
@@ -357,7 +360,7 @@ mod tests {
             ),
         ))]);
 
-        let root = materialize_plan(&plan).unwrap();
+        let root = materialize_plan_with_plugins(&plan, &basic_v1::registry()).unwrap();
 
         assert_eq!(root.children().len(), 1);
         assert_eq!(root.children()[0].name(), "game.bin");
@@ -406,7 +409,7 @@ mod tests {
             )),
         ]);
 
-        let root = materialize_plan(&plan).unwrap();
+        let root = materialize_plan_with_plugins(&plan, &basic_v1::registry()).unwrap();
 
         let playlist = match &root.children()[2] {
             VfsNode::File(file) => file,
@@ -443,8 +446,9 @@ mod tests {
             ),
         ))]);
 
-        let error = materialize_plan(&plan).unwrap_err();
+        let error = materialize_plan_with_plugins(&plan, &basic_v1::registry()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("MultiSourceNotSupported"));
     }
 
     #[test]
@@ -461,7 +465,7 @@ mod tests {
             ),
         ))]);
 
-        let encoders: Vec<Box<dyn OutputEncoder>> = vec![Box::new(BasicEncoder::new())];
+        let encoders: Vec<Box<dyn OutputEncoder>> = basic_v1::registry().build_encoders().unwrap();
 
         let root = materialize_plan_with_encoders(&plan, &encoders).unwrap();
 

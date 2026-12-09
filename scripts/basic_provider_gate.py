@@ -1,0 +1,122 @@
+"""Exercise F1 cutover and mounted bytes with a fresh, ordinary Linux installation."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+
+from frozen_host_gate import contents, host_process, require
+from stage_dev import PROVIDERS, stage
+
+
+def run(work):
+    prefix = work / "prefix"
+    stage(prefix, timeout=600)
+    host = prefix / "bin/retromount"
+    provider_id = "retromount.basic"
+    bundle = prefix / PROVIDERS / "basic-files"
+    env = {"HOME": str(work), "XDG_DATA_HOME": str(work / "user"), "PATH": os.defpath}
+    media = work / "discs"
+    media.mkdir()
+    expected = {}
+    for number in (10, 2):
+        stem = f"Album (Disc {number})"
+        data = bytes((i + number) % 251 for i in range(6144))
+        (media / (stem + ".iso")).write_bytes(data)
+        expected[stem + ".cue"] = data
+    expected["Album.m3u"] = b"Album (Disc 2).cue\nAlbum (Disc 10).cue\n"
+    for name in ("Game.nes", "Readme.txt", "data.odd"):
+        (work / name).write_bytes(name.encode())
+    cases = [
+        ("source-bytes", "data.odd", "flat"),
+        ("source-rom", "Game.nes", "flat"),
+        ("source-text", "Readme.txt", "flat"),
+        ("source-disc", "discs/Album (Disc 2).iso", "flat"),
+        ("m3u", "discs", "duckstation"),
+    ]
+
+    def inspect(source, layout, *options):
+        return subprocess.run(
+            [host, "inspect", source, "--presentation", layout, "--platform", "ps1", "--media", "cd",
+             "--json", *options], cwd=work, env=env, capture_output=True, text=True, timeout=30,
+        )
+
+    for state in ("removed", "disabled", "restored"):
+        if state == "removed":
+            bundle.rename(work / "uninstalled")
+        elif state == "disabled":
+            (work / "uninstalled").rename(bundle)
+        for op, source, layout in cases:
+            options = ["--disable-provider", provider_id] if state == "disabled" else []
+            result = inspect(source, layout, *options)
+            if state != "restored":
+                reason = "MissingImplementation" if state == "removed" else "NoEligibleImplementation"
+                require(result.returncode > 0 and not result.stdout and reason in result.stderr
+                        and f"retromount.{op}@1" in result.stderr, result.stderr)
+                print(state, op, reason, flush=True)
+            else:
+                require(result.returncode == 0, result.stderr)
+                bindings = json.loads(result.stdout)["native_bindings"]
+                for binding in bindings.values():
+                    require(binding["operation"]["id"] == f"{provider_id}/{op}" and binding["protocol"] == 2
+                            and binding["generation"] > 0, str(binding))
+                require(bool(bindings), f"no binding for {op}")
+                print(state, {p: b["operation"]["id"] for p, b in bindings.items()}, flush=True)
+
+        if state == "removed":
+            # Keep a functioning, explicitly installed bytes-only IPC v1 encoder.
+            # Each other representation still has to resolve independently.
+            plugin = ["--plugin-dir", prefix / PROVIDERS / "inline-fixture"]
+            for op, source, layout in cases:
+                result = inspect(source, layout, *plugin)
+                if op == "source-bytes":
+                    require(result.returncode == 0, result.stderr)
+                    child, = json.loads(result.stdout)["output_vfs"]["children"]
+                    require(bytes(child["File"]["backing"]["Inline"]) == b"B5 fixture", str(child))
+                else:
+                    require(result.returncode > 0 and "MissingImplementation" in result.stderr
+                            and f"retromount.{op}@1" in result.stderr, result.stderr)
+            print("bytes-only IPC v1 produced its marker; four other contracts unresolved", flush=True)
+
+    trace = inspect(media, "flat")
+    require(trace.returncode == 0, trace.stderr)
+    bindings = json.loads(trace.stdout)["native_bindings"]
+    require({p: b["operation"]["id"] for p, b in bindings.items()} ==
+            {p: provider_id + ("/m3u" if p.endswith(".m3u") else "/source-disc") for p in expected},
+            str(bindings))
+    mountpoint = work / "mnt"
+    mountpoint.mkdir()
+    unmount = shutil.which("fusermount3") or shutil.which("fusermount")
+    require(unmount, "missing FUSE unmount helper")
+    command = [host, "mount", media, mountpoint, "--presentation", "flat", "--platform", "ps1", "--media", "cd"]
+    try:
+        with host_process(command, work, env) as (proc, _, err):
+            deadline = time.monotonic() + 15
+            while not mountpoint.is_mount():
+                if proc.poll() is not None:
+                    raise RuntimeError(contents(err))
+                require(time.monotonic() < deadline, "mount readiness timed out")
+                time.sleep(0.02)
+            require(all(not f.read_text().strip() for f in Path(f"/proc/{proc.pid}/task").glob("*/children")),
+                    "encoder still running after publication")
+            require({p.name for p in mountpoint.iterdir()} == set(expected), "unexpected mounted names")
+            for name, data in expected.items():
+                path = mountpoint / name
+                with path.open("rb") as a, path.open("rb") as b:
+                    require(os.fstat(a.fileno()).st_size == len(data) and a.read() == data, name)
+                    for offset in (7, len(data) - 3, 1, 7, len(data) + 5):
+                        require(os.pread(b.fileno(), 17, offset) == data[offset:offset+17], name)
+                print("mounted", name, len(data), "bytes matched", flush=True)
+            subprocess.run([unmount, "-u", mountpoint], check=True, timeout=10)
+            require(proc.wait(timeout=10) == 0, contents(err))
+    finally:
+        if mountpoint.is_mount():
+            subprocess.run([unmount, "-uz", mountpoint], check=True, timeout=10)
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="retromount-f1-", dir="/tmp") as directory:
+        run(Path(directory))
