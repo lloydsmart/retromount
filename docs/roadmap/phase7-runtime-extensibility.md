@@ -145,8 +145,9 @@ below to **each** package.
 | [F3. Track-aware CUE/BIN set](phase7f3-cue-bin-encoder.md) | F1 | A mixed-mode PS1 fixture preserves track bytes, indexes, declared and file-backed pregaps, sibling names and optional SBI. Compare filesystem and stored-ZIP input. Inspect and read a multi-disc playlist and its targets. |
 | [F4. Native CHD set](phase7f4-native-chd-encoder.md) | F3 | CHD and SBI bytes agree with the original bound objects, including embedded subchannel data. Check ordered multi-disc references and mixed CHD/CUE exclusion. Removing the native operation yields a missing capability for eligible native input. |
 
-The four production encoder families now run in installed executables.
-The host retains the explicit IPC v1 client and the production input roles.
+At the F4 cutover all four production encoder families ran in installed
+executables. The host retained the explicit IPC v1 client and the production
+input roles.
 The F4 report records mounted parity, missing-operation diagnostics and the
 dependency audit. [Encoder cutover evidence](phase7f4-native-chd-encoder.md)
 
@@ -154,8 +155,14 @@ dependency audit. [Encoder cutover evidence](phase7f4-native-chd-encoder.md)
 
 | Package | Depends on | Acceptance |
 | --- | --- | --- |
-| G1. Source enumeration and namespace access | F1–F4 | Traverse filesystem files and directories via the source contract. Give existing decoders brokered objects, relative lookup and sibling enumeration. Preserve provenance and deterministic ambiguity reporting. The host may retain generic OS file access used to grant a root. |
+| [G1. Source enumeration and namespace access](phase7g1-filesystem-source.md) | F1–F4 | Traverse filesystem files and directories via the source contract. Give existing decoders brokered objects, relative lookup and sibling enumeration. Preserve provenance and deterministic ambiguity reporting. The host may retain generic OS file access used to grant a root. |
 | G2. ZIP container operation | G1 | Migrate ZIP enumeration, decoded entry names and access characteristics. Compare stored ZIP and loose-file ISO/CUE/CHD/SBI outputs, CP437 lookup and member bounds. Preserve the diagnostic for a compressed member lacking required random access. Remove the host ZIP-specific source dispatch and migrated codec dependency. |
+
+G1 completed local Linux acceptance. The installed filesystem provider now
+enumerates selected files and directories and resolves companions. The host
+checks member authority and publishes checked local readers. Removal,
+disablement, restoration and both directory and selected-CUE mounts passed.
+Native Windows execution awaits hosted CI. [G1 acceptance report](phase7g1-filesystem-source.md)
 
 The current [ZIP name](../../tests/zip_cp437_integration.rs) and
 [live-content](../../tests/zip_live_content_integration.rs) fixtures exercise

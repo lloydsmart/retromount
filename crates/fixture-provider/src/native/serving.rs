@@ -100,6 +100,110 @@ impl Peer {
     }
     fn work(&self, id: u64, request: Request, cancel: &AtomicBool) -> io::Result<(Kind, Vec<u8>)> {
         let reply = match request {
+            Request::Namespace {
+                operation,
+                namespace,
+                query,
+            } => {
+                use retromount_protocol::native::source::{Cursor, Entry, NativePath, Page, Query};
+                if !self.operations.iter().any(|op| {
+                    op.id == operation
+                        && op
+                            .signature
+                            .requires
+                            .contains(&retromount_protocol::native::RuntimeOp::FilesystemNamespace)
+                }) {
+                    return Err(invalid());
+                }
+                let (root, member) = match query {
+                    Query::Enumerate { root, selected } => (
+                        root,
+                        selected.unwrap_or_else(|| NativePath::encode(Path::new("sample.dat"))),
+                    ),
+                    Query::Continue { .. } => {
+                        self.wait("continuation", id, cancel)?;
+                        return Err(invalid());
+                    }
+                    _ => {
+                        self.mark("lookup", id)?;
+                        if self.case == "exit-lookup" {
+                            std::process::exit(17);
+                        }
+                        return Err(invalid());
+                    }
+                };
+                self.mark("enumerate", id)?;
+                let mut page = Page {
+                    namespace,
+                    next: None,
+                    entries: vec![Entry {
+                        member,
+                        backing: Some(retromount_protocol::native::serving::Offer {
+                            length: if self.case == "exit-lookup" {
+                                b"FILE \"x.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n"
+                                    .len() as u64
+                            } else {
+                                9
+                            },
+                            mode: Mode::RandomAccess,
+                        }),
+                    }],
+                };
+                let entry = &mut page.entries[0];
+                match self.case.as_str() {
+                    "foreign-namespace" => page.namespace += 1,
+                    "parent-member" => entry.member = NativePath::encode(Path::new("../outside")),
+                    // Even an existing file under the root must use a relative key.
+                    "absolute-member" => {
+                        entry.member = NativePath::encode(&root.decode()?.join("sample.dat"))
+                    }
+                    "symlink-escape" => {
+                        entry.member = NativePath::encode(Path::new("outside-link.dat"))
+                    }
+                    "wrong-member" => entry.member = NativePath::encode(Path::new("other.dat")),
+                    "missing-backing" => entry.backing = None,
+                    "wrong-length" => entry.backing.as_mut().unwrap().length += 1,
+                    "wrong-access" => entry.backing.as_mut().unwrap().mode = Mode::Replay,
+                    "duplicate-member" => page.entries.push(page.entries[0].clone()),
+                    "too-many-members" => {
+                        let backing = entry.backing.clone();
+                        page.entries = (0..65)
+                            .map(|i| Entry {
+                                member: NativePath::encode(Path::new(&format!("entry-{i:02}.dat"))),
+                                backing: backing.clone(),
+                            })
+                            .collect();
+                    }
+                    "bad-cursor" => {
+                        page.next = Some(Cursor {
+                            first: id + 1,
+                            offset: 1,
+                        })
+                    }
+                    "stale-offset" => {
+                        page.next = Some(Cursor {
+                            first: id,
+                            offset: 0,
+                        })
+                    }
+                    "empty-page" => {
+                        page.entries.clear();
+                        page.next = Some(Cursor {
+                            first: id,
+                            offset: 0,
+                        });
+                    }
+                    "cancel-continuation" => {
+                        page.next = Some(Cursor {
+                            first: id,
+                            offset: 1,
+                        })
+                    }
+                    "exit-enumeration" => std::process::exit(17),
+                    _ => {}
+                }
+                Reply::SourcePage { page }
+            }
             Request::Render { artifact } => {
                 self.wait("render", id, cancel)?;
                 if self.case == "exit-render" {
@@ -377,6 +481,9 @@ impl Peer {
                             } else {
                                 Frame::new(kind, peer.generation, id, 0, body)
                             };
+                            if peer.case == "foreign-source-generation" {
+                                reply.header.generation += 1;
+                            }
                             if kind == Kind::Bytes {
                                 match peer.case.as_str() {
                                     "wrong-generation" => reply.header.generation += 1,

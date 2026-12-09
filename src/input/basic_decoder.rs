@@ -105,10 +105,7 @@ fn consumed_sources_for_disc_image(object: &SourceObject) -> Result<Vec<SourceRe
     let mut consumed = Vec::new();
 
     for file_entry in parsed {
-        let source = object
-            .namespace
-            .resolve(&object.origin, &file_entry.path)?
-            .source;
+        let source = object.namespace.resolve(object, &file_entry.path)?.source;
         consumed.push(source);
     }
 

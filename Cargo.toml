@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/retromount-protocol", "crates/fixture-provider", "crates/basic-provider", "crates/logical-iso-provider", "crates/cue-bin-provider", "crates/native-chd-provider"]
+members = ["crates/retromount-protocol", "crates/fixture-provider", "crates/basic-provider", "crates/logical-iso-provider", "crates/cue-bin-provider", "crates/native-chd-provider", "crates/filesystem-provider"]
 default-members = ["."]
 resolver = "2"
 

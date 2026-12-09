@@ -769,7 +769,7 @@ fn selected_zip_cue_resolves_scoped_companions_and_bounds_nested_track_views() {
     struct CheckLiveLookup<'a>(&'a dyn InputIdentifier);
     impl InputIdentifier for CheckLiveLookup<'_> {
         fn identify(&self, cue: &SourceObject) -> io::Result<InputIdentity> {
-            let lookup = |reference: &str| cue.namespace.resolve(&cue.origin, Path::new(reference));
+            let lookup = |reference: &str| cue.namespace.resolve(cue, Path::new(reference));
             for reference in ["../tracks/audio.bin", r"..\tracks\audio.bin"] {
                 assert_eq!(lookup(reference)?.name, "tracks/audio.bin");
             }
@@ -827,7 +827,7 @@ fn selected_zip_cue_resolves_scoped_companions_and_bounds_nested_track_views() {
     let cue = &trace.objects[0].object;
     assert_eq!(
         cue.namespace
-            .resolve(&cue.origin, Path::new("../tracks/audio.bin"))
+            .resolve(cue, Path::new("../tracks/audio.bin"))
             .unwrap_err()
             .kind(),
         ErrorKind::PermissionDenied

@@ -19,6 +19,8 @@ def verify(prefix, work):
     expected = {
         Path("bin/retromount"): 0o755,
         PROVIDERS / "logical-iso/retromount-logical-iso-provider": 0o755,
+        PROVIDERS / "filesystem/provider.json": 0o644,
+        PROVIDERS / "filesystem/retromount-filesystem-provider": 0o755,
         PROVIDERS / "native-chd/provider.json": 0o644,
         PROVIDERS / "native-chd/retromount-native-chd-provider": 0o755,
         PROVIDERS / "cue-bin/provider.json": 0o644,
@@ -67,7 +69,8 @@ def verify(prefix, work):
     env["PATH"] = ""
     command = [prefix / "bin/retromount", "providers"]
     inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
-    bundles = {"retromount.basic": ("basic-files", ["source-bytes", "source-rom", "source-text", "source-disc", "m3u"]),
+    bundles = {"retromount.filesystem": ("filesystem", ["namespace"]),
+               "retromount.basic": ("basic-files", ["source-bytes", "source-rom", "source-text", "source-disc", "m3u"]),
                "retromount.logical-iso": ("logical-iso", ["iso"]),
                "retromount.cue-bin": ("cue-bin", ["set"]),
                "retromount.native-chd": ("native-chd", ["set"])}

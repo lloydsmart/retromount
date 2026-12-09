@@ -2,7 +2,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::core::source::SourceObject;
-use crate::core::source_resolver::namespace::SourceNamespace;
 use crate::input::source::{InputSource, InputSourceKind};
 
 #[derive(Debug, Clone)]
@@ -25,15 +24,12 @@ impl InputSource for FileInputSource {
         InputSourceKind::File
     }
 
-    fn enumerate(&self) -> Result<Vec<SourceObject>, io::Error> {
-        let parent = self.path.parent().unwrap_or(Path::new("."));
-        let name = self
-            .path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a file name"))?;
-        Ok(vec![
-            SourceNamespace::directory(parent)?.object(Path::new(name))?
-        ])
+    fn filesystem_path(&self) -> Option<&Path> {
+        Some(&self.path)
+    }
+
+    fn enumerate(&self) -> io::Result<Vec<SourceObject>> {
+        super::source::enumerate_filesystem(&self.path, false)
     }
 }
 

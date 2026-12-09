@@ -104,6 +104,8 @@ fn run_command(command: &OsString, input: &Path, args: &[OsString]) -> Result<()
                     .enabled
                     .insert(string(value()?)?, flag == "--enable-provider");
             }
+            "--prefer-source" => composer.providers.preferred_source = Some(string(value()?)?),
+            "--pin-source" => composer.providers.source_pin = Some(string(value()?)?),
             "--prefer-provider" | "--pin-operation" => {
                 let v = string(value()?)?;
                 let (id, op) = v.split_once('=').ok_or_else(|| {

@@ -951,6 +951,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "retromount-filesystem-provider"
+version = "0.1.0"
+dependencies = [
+ "retromount-protocol",
+]
+
+[[package]]
 name = "retromount-fixture-provider"
 version = "0.1.0"
 dependencies = [

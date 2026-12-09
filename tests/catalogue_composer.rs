@@ -406,6 +406,8 @@ fn projection_is_required_before_grouping_even_with_a_renamed_document() {
             &[
                 "inspect",
                 "game",
+                "--provider-root",
+                provider_root().to_str().unwrap(),
                 "--catalogue-root",
                 standard().to_str().unwrap(),
                 "--explicit-roots-only",

@@ -5,9 +5,8 @@ use super::{
     serving::Offer,
 };
 use super::{
-    read_frame,
-    serving::{invalid, Frame, Header, Kind, Reply, Request, HEADER},
-    write_frame, Advertisement, Control, Operation, RuntimeOp, PROTOCOL,
+    serving::{invalid, serve_metadata, Reply, Request},
+    Advertisement, Operation, RuntimeOp,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
@@ -165,51 +164,16 @@ pub fn serve_renders(
     advertisement: Advertisement,
     render: impl Fn(Render, &[Operation]) -> io::Result<Reply>,
 ) -> io::Result<()> {
-    let Control::Hello {
-        generation,
-        protocol: PROTOCOL,
-        limits,
-    } = read_frame(input)?
-    else {
-        return Err(invalid());
-    };
-    if generation == 0 {
-        return Err(invalid());
-    }
-    let limits = limits
-        .negotiate(advertisement.limits)
-        .map_err(io::Error::other)?;
-    let features = advertisement.runtime_operations.clone();
-    let operations = advertisement.provider.operations.clone();
-    write_frame(
+    serve_metadata(
+        input,
         output,
-        &Control::Ready {
-            generation,
-            protocol: PROTOCOL,
-            limits,
-            advertisement,
-        },
-    )?;
-    let mut previous = 0;
-    let mut header = [0; HEADER];
-    while !input.fill_buf()?.is_empty() {
-        input.read_exact(&mut header)?;
-        let h = Header::decode(&header, generation, limits.control_bytes, true)?;
-        if h.kind == Kind::Cancel && h.request <= previous {
-            continue; // Stateless render has already settled.
-        }
-        if h.kind != Kind::Request || h.request <= previous {
-            return Err(invalid());
-        }
-        previous = h.request;
-        let mut body = vec![0; h.length as usize];
-        input.read_exact(&mut body)?;
-        let response = match serde_json::from_slice(&body)? {
+        advertisement,
+        |request, header, limits, ad| match request {
             Request::Render { artifact }
-                if body.len() <= artifact.control_ceiling()
-                    && operations.iter().any(|op| {
+                if header.length as usize <= artifact.control_ceiling()
+                    && ad.provider.operations.iter().any(|op| {
                         op.id == artifact.operation
-                            && op.signature.requires.is_subset(&features)
+                            && op.signature.requires.is_subset(&ad.runtime_operations)
                             && op.signature.requires.contains(&RuntimeOp::TrackSetUtf8)
                                 == artifact.track_set_utf8
                             && op.signature.requires.contains(&RuntimeOp::InlineUtf8)
@@ -221,27 +185,11 @@ pub fn serve_renders(
                 let ceiling = artifact
                     .control_ceiling()
                     .min(limits.control_bytes as usize);
-                render(*artifact, &operations).map(|reply| (reply, ceiling))
+                render(*artifact, &ad.provider.operations).map(|reply| (reply, ceiling))
             }
             _ => Err(invalid()),
-        };
-        let (kind, payload) = match response {
-            Ok((reply, ceiling)) => {
-                let mut bytes = vec![0; ceiling];
-                let mut writer = io::Cursor::new(bytes.as_mut_slice());
-                if serde_json::to_writer(&mut writer, &reply).is_ok() {
-                    let used = writer.position() as usize;
-                    bytes.truncate(used);
-                    (Kind::Reply, bytes)
-                } else {
-                    (Kind::Failed, vec![])
-                }
-            }
-            Err(_) => (Kind::Failed, vec![]),
-        };
-        Frame::new(kind, generation, h.request, 0, payload).write(output)?;
-    }
-    Ok(())
+        },
+    )
 }
 
 #[cfg(test)]

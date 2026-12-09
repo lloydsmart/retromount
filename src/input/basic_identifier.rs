@@ -50,8 +50,7 @@ mod tests {
         SourceObject {
             source: SourceRef::new(path.to_string_lossy()),
             name: name.to_string(),
-            namespace: crate::core::source_resolver::namespace::SourceNamespace::directory(&root)
-                .unwrap(),
+            namespace: crate::core::source_resolver::namespace::SourceNamespace::detached(),
             origin: SourceOrigin::Filesystem(path),
             content: InputContent::new(
                 0,

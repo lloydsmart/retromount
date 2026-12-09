@@ -18,6 +18,7 @@ pub struct Request {
 
 #[derive(Clone, Debug, Serialize)]
 pub enum Target {
+    FilesystemNamespace,
     Representation {
         contract: Contract<RepresentationId>,
         shape: Shape,
@@ -31,6 +32,7 @@ pub enum Target {
 impl Target {
     fn unsupported(&self, catalogue: &Catalogue) -> Option<Outcome> {
         match self {
+            Self::FilesystemNamespace => (),
             Self::Representation { contract, shape } => {
                 let def = match catalogue.representations.get(contract) {
                     Ok(def) => def,
@@ -58,6 +60,16 @@ impl Target {
 
     fn matches(&self, op: &Operation) -> Result<(), Rejection> {
         match (self, op.role, &op.signature.output) {
+            (
+                Self::FilesystemNamespace,
+                Role::Source,
+                Product::Semantic {
+                    view: View::SourceObject {},
+                },
+            ) if op
+                .signature
+                .requires
+                .contains(&RuntimeOp::FilesystemNamespace) => {}
             (
                 Self::Representation { contract, shape },
                 Role::Encoder,

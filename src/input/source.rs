@@ -19,6 +19,24 @@ impl InputSourceKind {
 }
 
 pub trait InputSource: Send + Sync {
+    fn filesystem_path(&self) -> Option<&std::path::Path> {
+        None
+    }
     fn kind(&self) -> InputSourceKind;
     fn enumerate(&self) -> Result<Vec<SourceObject>, std::io::Error>;
+}
+
+pub(crate) fn enumerate_filesystem(
+    path: &std::path::Path,
+    directory: bool,
+) -> std::io::Result<Vec<SourceObject>> {
+    let composer = crate::engine::components::Composer::default();
+    let inventory = composer.inventory()?;
+    let session = composer.session(&inventory, None)?;
+    Ok(
+        crate::core::source_resolver::namespace::filesystem::enumerate(
+            path, directory, &session, None,
+        )?
+        .0,
+    )
 }

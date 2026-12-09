@@ -1,6 +1,9 @@
-//! Local lookup authority supplied by the host to each enumerated object.
+//! Scoped namespace authority for admitted filesystem and ZIP objects.
 use std::collections::{BTreeMap, HashMap};
+#[cfg(test)]
 use std::fs;
+pub(crate) mod filesystem;
+use filesystem::Filesystem;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -11,19 +14,18 @@ use crate::core::input_content::{InputAccess, InputContent};
 use crate::core::source::{SourceObject, SourceOrigin, SourceRef};
 use crate::readers::stable_file::FileIdentity;
 use crate::readers::zip_entry::ambiguous_name;
+use retromount_protocol::native::source::relative_member;
 
 #[derive(Clone, Debug)]
 pub struct SourceNamespace {
     root: Arc<Root>,
+    owner: Option<Arc<Filesystem>>,
     admission: Option<Weak<Preparation>>,
 }
 
 #[derive(Debug)]
 enum Root {
-    Filesystem {
-        path: PathBuf,
-        canonical: PathBuf,
-    },
+    Filesystem(Weak<Filesystem>),
     Zip {
         path: PathBuf,
         identity: Arc<FileIdentity>,
@@ -43,15 +45,24 @@ fn invalid(reason: &str) -> io::Error {
 }
 
 impl SourceNamespace {
-    pub fn directory(path: &Path) -> io::Result<Self> {
-        let canonical = Path::new(".").join(path).canonicalize()?;
-        Ok(Self {
-            root: Arc::new(Root::Filesystem {
-                path: path.to_owned(),
-                canonical,
-            }),
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        Self {
+            root: Arc::new(Root::Filesystem(Weak::new())),
+            owner: None,
             admission: None,
-        })
+        }
+    }
+
+    fn filesystem(&self) -> io::Result<Option<Arc<Filesystem>>> {
+        self.preparation()?;
+        match self.root.as_ref() {
+            Root::Filesystem(fs) => Ok(Some(
+                fs.upgrade()
+                    .ok_or_else(|| invalid("source preparation ended"))?,
+            )),
+            Root::Zip { .. } => Ok(None),
+        }
     }
 
     pub(crate) fn zip(path: &Path) -> io::Result<Self> {
@@ -92,6 +103,7 @@ impl SourceNamespace {
                 identity,
                 members,
             }),
+            owner: None,
             admission: None,
         })
     }
@@ -129,26 +141,7 @@ impl SourceNamespace {
             return Err(invalid("expected relative member name"));
         }
         let (source, origin, content, name) = match self.root.as_ref() {
-            Root::Filesystem {
-                path: root,
-                canonical: admitted_root,
-            } => {
-                let path = root.join(member);
-                let canonical = path.canonicalize()?;
-                if !canonical.starts_with(admitted_root) {
-                    return Err(invalid("filesystem member escapes admitted root"));
-                }
-                let content = super::scoped_filesystem_content(&path, &canonical)?;
-                if path.canonicalize()? != canonical {
-                    return Err(invalid("filesystem member changed during admission"));
-                }
-                (
-                    SourceRef::new(path.to_string_lossy()),
-                    SourceOrigin::Filesystem(path),
-                    content,
-                    portable_name(member),
-                )
-            }
+            Root::Filesystem(_) => return Err(invalid("expected ZIP authority")),
             Root::Zip {
                 path,
                 identity,
@@ -187,12 +180,18 @@ impl SourceNamespace {
         Ok(object)
     }
 
-    pub(crate) fn member(&self, object: &SourceOrigin) -> io::Result<PathBuf> {
+    fn origin<'a>(&self, object: &'a SourceObject) -> io::Result<&'a SourceOrigin> {
+        if !Arc::ptr_eq(&self.root, &object.namespace.root) {
+            return Err(invalid("foreign source namespace"));
+        }
+        self.preparation()?;
+        Ok(&object.origin)
+    }
+
+    pub(crate) fn member(&self, object: &SourceObject) -> io::Result<PathBuf> {
+        let object = self.origin(object)?;
         match (self.root.as_ref(), object) {
-            (Root::Filesystem { path: root, .. }, SourceOrigin::Filesystem(path)) => path
-                .strip_prefix(root)
-                .map(Path::to_owned)
-                .map_err(|_| invalid("foreign filesystem object")),
+            (Root::Filesystem(_), _) => self.filesystem()?.unwrap().member(object),
             (
                 Root::Zip { path, members, .. },
                 SourceOrigin::ZipEntry {
@@ -213,74 +212,46 @@ impl SourceNamespace {
         }
     }
 
-    pub fn resolve(&self, origin: &SourceOrigin, reference: &Path) -> io::Result<SourceObject> {
-        let mut member = self.member(origin)?;
-        member.pop();
+    pub fn resolve(&self, object: &SourceObject, reference: &Path) -> io::Result<SourceObject> {
         let reference = reference
             .to_str()
             .ok_or_else(|| invalid("invalid companion name"))?;
+        if let Some(fs) = self.filesystem()? {
+            return fs.resolve(self, self.origin(object)?, reference);
+        }
+        let mut member = self.member(object)?;
+        member.pop();
         self.object(&relative_member(member, reference)?)
     }
 
     /// Open an enumerated leaf name using its native spelling.
-    pub(crate) fn sibling(&self, origin: &SourceOrigin, name: &Path) -> io::Result<SourceObject> {
+    pub(crate) fn sibling(&self, object: &SourceObject, name: &Path) -> io::Result<SourceObject> {
         if name.file_name() != Some(name.as_os_str()) {
             return Err(invalid("expected a single sibling filename"));
         }
-        self.object(&self.member(origin)?.with_file_name(name))
+        if let Some(fs) = self.filesystem()? {
+            return fs.sibling(self, self.origin(object)?, name);
+        }
+        self.object(&self.member(object)?.with_file_name(name))
     }
 
     /// List leaf names only. Content is admitted when the decoder resolves a match.
-    pub fn siblings(&self, origin: &SourceOrigin) -> io::Result<Vec<PathBuf>> {
-        let _preparation = self.preparation()?;
-        let mut parent = self.member(origin)?;
+    pub fn siblings(&self, object: &SourceObject) -> io::Result<Vec<PathBuf>> {
+        if let Some(fs) = self.filesystem()? {
+            return fs.siblings(self.origin(object)?);
+        }
+        let mut parent = self.member(object)?;
         parent.pop();
-        match self.root.as_ref() {
-            Root::Filesystem {
-                path: root,
-                canonical,
-            } => {
-                let directory = Path::new(".").join(root).join(parent).canonicalize()?;
-                if !directory.starts_with(canonical) {
-                    return Err(invalid("sibling directory escapes admitted root"));
-                }
-                let mut names = Vec::new();
-                for entry in fs::read_dir(directory)? {
-                    let entry = entry?;
-                    if entry.path().is_file() {
-                        names.push(PathBuf::from(entry.file_name()));
-                    }
-                }
-                Ok(names)
-            }
-            Root::Zip { members, .. } => Ok(members
-                .keys()
-                .map(Path::new)
-                .filter(|path| path.parent() == Some(&parent))
-                .filter_map(|path| path.file_name().map(PathBuf::from))
-                .collect()),
-        }
+        let Root::Zip { members, .. } = self.root.as_ref() else {
+            return Err(invalid("expected archive"));
+        };
+        Ok(members
+            .keys()
+            .map(Path::new)
+            .filter(|path| path.parent() == Some(&parent))
+            .filter_map(|path| path.file_name().map(PathBuf::from))
+            .collect())
     }
-}
-
-/// Resolve both CUE separator conventions against a namespace-relative parent.
-fn relative_member(mut parent: PathBuf, reference: &str) -> io::Result<PathBuf> {
-    if reference.is_empty() || reference.starts_with(['/', '\\']) {
-        return Err(invalid("expected relative member name"));
-    }
-    for part in reference.split(['/', '\\']) {
-        match part {
-            "" | "." => (),
-            ".." if parent.pop() => (),
-            ".." => return Err(invalid("member reference escapes admitted namespace")),
-            name if drive_prefix(name) => return Err(invalid("drive-qualified member reference")),
-            name => parent.push(name),
-        }
-    }
-    if parent.as_os_str().is_empty() {
-        return Err(invalid("reference names the namespace root"));
-    }
-    Ok(parent)
 }
 
 fn portable_name(path: &Path) -> String {
@@ -288,11 +259,6 @@ fn portable_name(path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn drive_prefix(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 // Two independent admissions of the same locator can describe different
@@ -315,6 +281,7 @@ impl std::hash::Hash for NamespaceId {
 /// the same structured source object. Traces hold only a weak lookup context.
 pub(crate) struct Preparation {
     pub(crate) account: OwnedAccount,
+    sources: Mutex<BTreeMap<u64, Arc<Filesystem>>>,
     admitted: Mutex<HashMap<(NamespaceId, SourceOrigin), InputContent>>,
 }
 
@@ -322,12 +289,31 @@ impl Preparation {
     pub(crate) fn new() -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             account: OwnedAccount::new(Arc::new(ContentBroker::default()))?,
+            sources: Mutex::default(),
             admitted: Mutex::default(),
         }))
     }
 
+    fn retain(&self, fs: Arc<Filesystem>) {
+        self.sources
+            .lock()
+            .unwrap()
+            .entry(fs.client.namespace)
+            .or_insert(fs);
+    }
+
+    pub(crate) fn check_sources(&self) -> io::Result<()> {
+        for source in self.sources.lock().unwrap().values() {
+            source.client.check()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn admit(self: &Arc<Self>, object: &mut SourceObject) -> io::Result<()> {
         use std::collections::hash_map::Entry;
+        if let Some(owner) = object.namespace.owner.take() {
+            self.retain(owner);
+        }
         let mut admitted = self.admitted.lock().expect("preparation poisoned");
         let content = match admitted.entry((
             NamespaceId(object.namespace.root.clone()),
@@ -376,7 +362,7 @@ mod tests {
         let cue = objects.iter().find(|o| o.name.ends_with(".cue")).unwrap();
         let track = cue
             .namespace
-            .resolve(&cue.origin, Path::new(".././track.bin"))
+            .resolve(cue, Path::new(".././track.bin"))
             .unwrap();
         assert_eq!(
             track.origin,
@@ -392,10 +378,7 @@ mod tests {
             r"C:\track.bin",
             r"\\other\track.bin",
         ] {
-            assert!(cue
-                .namespace
-                .resolve(&cue.origin, Path::new(reference))
-                .is_err());
+            assert!(cue.namespace.resolve(&cue, Path::new(reference)).is_err());
         }
     }
 
@@ -419,7 +402,7 @@ mod tests {
         let cue = objects.iter().find(|o| o.name.ends_with(".cue")).unwrap();
         let track = cue
             .namespace
-            .resolve(&cue.origin, Path::new("../data/track.bin"))
+            .resolve(cue, Path::new("../data/track.bin"))
             .unwrap();
         assert_eq!(track.name, "./data/track.bin");
         assert_eq!(track.content.open().unwrap().len(), 6);
@@ -446,16 +429,13 @@ mod tests {
             .enumerate()
             .unwrap()
             .remove(0);
-        assert!(cue
-            .namespace
-            .resolve(&cue.origin, Path::new("track.bin"))
-            .is_err());
+        assert!(cue.namespace.resolve(&cue, Path::new("track.bin")).is_err());
         assert!(DirectoryInputSource::new(&admitted).enumerate().is_err());
         fs::remove_file(admitted.join("track.bin")).unwrap();
         symlink(temp.path(), admitted.join("outside")).unwrap();
         assert!(cue
             .namespace
-            .resolve(&cue.origin, Path::new("outside/outside.bin"))
+            .resolve(&cue, Path::new("outside/outside.bin"))
             .is_err());
         assert!(DirectoryInputSource::new(&admitted).enumerate().is_err());
     }

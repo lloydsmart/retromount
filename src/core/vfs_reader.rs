@@ -125,11 +125,7 @@ mod tests {
         let path = temp_dir.path().join("readme.txt");
         fs::write(&path, b"hello world").unwrap();
 
-        let file = VfsFile::source_backed(
-            "readme.txt",
-            11,
-            SourceRef::new(path.to_string_lossy().into_owned()),
-        );
+        let file = VfsFile::source_backed("readme.txt", 11, SourceRef::new(path.to_string_lossy()));
 
         let mut reader = open_vfs_file(&file).unwrap();
         let mut buf = vec![0; 11];

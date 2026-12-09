@@ -79,8 +79,8 @@ mod tests {
         let names: Vec<&str> = objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(names, vec!["docs/readme.txt", "roms/sonic.bin"]);
 
-        assert!(objects[0].source.0.starts_with("zip:"));
-        assert!(objects[1].source.0.starts_with("zip:"));
+        assert!(objects[0].source.display_text().starts_with("zip:"));
+        assert!(objects[1].source.display_text().starts_with("zip:"));
         assert!(objects
             .iter()
             .all(|object| object.content.access == InputAccess::Sequential));

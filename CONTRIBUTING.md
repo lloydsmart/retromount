@@ -29,6 +29,7 @@ host. All members use the root `Cargo.lock` and release profile.
 | --- | --- |
 | `retromount` (root) | CLI, process management, host/wire conversions, presentation, readers and VFS |
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
+| `crates/filesystem-provider` | Production source for file and directory enumeration, scoped companion lookup and sibling names. |
 | `crates/basic-provider` | Production native encoder for source bytes, ROM, text, source-backed discs and M3U. |
 | `crates/cue-bin-provider` | Production native encoder for the complete track-aware DuckStation CUE/BIN set and optional SBI. |
 | `crates/logical-iso-provider` | Production native encoder for the complete 2048-byte logical-sector view used by OPL. |
@@ -39,6 +40,7 @@ Build the executables independently.
 
 ```bash
 cargo build --locked -p retromount --bin retromount
+cargo build --locked -p retromount-filesystem-provider
 cargo build --locked -p retromount-basic-provider
 cargo build --locked -p retromount-logical-iso-provider
 cargo build --locked -p retromount-cue-bin-provider
@@ -96,10 +98,11 @@ just stage-dev "$work/prefix"
 python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
-The stage contains the host under `bin/`, the production bundles under
-`lib/retromount/providers/{basic-files,logical-iso,cue-bin,native-chd}/`, the test-only fixture bundle under
-`lib/retromount/providers/inline-fixture/`, and the standard data under
-`share/retromount/catalog/`. Executables have mode 0755 and data files 0644.
+The stage contains the host under `bin/` and the standard data under
+`share/retromount/catalog/`. Under `lib/retromount/providers/`, the five
+production bundles are `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
+and `native-chd/`. The same directory contains the test-only `inline-fixture/`
+bundle. Executables have mode 0755 and data files 0644.
 The stager lists every asset explicitly and requires a fresh prefix.
 [Staging inventory](scripts/stage_dev.py)
 
@@ -108,10 +111,16 @@ empty PATH and isolated user data. It checks each presentation by alias, ID
 and file, removes the profiles from a copy to test the diagnostic, verifies
 the native serving generation and checks the exact IPC v1 fixture bytes.
 Cargo sets absolute catalogue and provider roots for the checkout. Run
-`just dev-provider` after provider changes. `just test` stages all four production bundles before
+`just dev-provider` after provider changes. `just test` stages all five production bundles before
 testing. Direct host invocations can select both roots with `--catalogue-root`
 and `--provider-root` or run from an installed prefix.
 [Native provider contract](docs/architecture/native-provider-protocol.md)
+
+Filesystem source selection uses the configured provider roots. Set
+`provider_policy.preferred_source` to a provider ID or `provider_policy.source_pin`
+to a qualified operation in a view configuration. CLI preparations accept
+`--prefer-source ID` and `--pin-source PROVIDER/OPERATION`. Inspect JSON includes
+the selected `source_binding` alongside the per-output encoder bindings.
 
 Run `python3 -B scripts/logical_iso_gate.py` on Linux with FUSE to check
 provider removal, disablement, restoration and mounted OPL reads.
@@ -124,6 +133,11 @@ installed track encoder, provider removal, and both mixed-mode mounts.
 Run `python3 -B scripts/native_chd_gate.py` on Linux with FUSE to check both
 original compressed CHDs, the optional SBI and ordered playlist after cutover.
 [Phase 7F4 acceptance](docs/roadmap/phase7f4-native-chd-encoder.md)
+
+Run `python3 -B scripts/filesystem_source_gate.py` on Linux with FUSE to check
+source removal, disablement and restoration, directory reads and a selected
+CUE with adjacent companions.
+[Phase 7G1 acceptance](docs/roadmap/phase7g1-filesystem-source.md)
 
 ## Submitting changes
 

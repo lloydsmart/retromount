@@ -8,13 +8,13 @@ const SBI_HEADER: &[u8; 4] = b"SBI\0";
 const SBI_RECORD_SIZE: u64 = 14;
 
 pub fn discover_sbi_sidecar(object: &SourceObject) -> io::Result<Option<CdSbi>> {
-    let member = object.namespace.member(&object.origin)?;
+    let member = object.namespace.member(object)?;
     let Some(stem) = member.file_stem().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
     let candidates: Vec<_> = object
         .namespace
-        .siblings(&object.origin)?
+        .siblings(object)?
         .into_iter()
         .filter(|name| matches_sbi_stem(name, stem))
         .collect();
@@ -30,7 +30,7 @@ pub fn discover_sbi_sidecar(object: &SourceObject) -> io::Result<Option<CdSbi>> 
     };
     let SourceObject {
         source, content, ..
-    } = object.namespace.sibling(&object.origin, candidate)?;
+    } = object.namespace.sibling(object, candidate)?;
     validate_sbi(&source, &content)?;
 
     Ok(Some(CdSbi {
