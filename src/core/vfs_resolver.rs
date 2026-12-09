@@ -122,7 +122,7 @@ mod tests {
             vec![VfsNode::File(VfsFile::source_backed(
                 "docs/readme.txt",
                 11,
-                SourceRef::new(path.to_string_lossy().into_owned()),
+                SourceRef::new(path.to_string_lossy()),
             ))],
         );
 

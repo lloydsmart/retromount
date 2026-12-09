@@ -1,7 +1,8 @@
 //! Operational frames after Ready. A binary reply is itself a complete,
 //! correlated frame. A receiver checks its header against the live request
 //! before reserving storage for its body.
-use std::io::{self, Write};
+use super::{read_frame, write_frame, Advertisement, Control, PROTOCOL};
+use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,11 @@ pub struct Offer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Namespace {
+        operation: String,
+        namespace: u64,
+        query: super::source::Query,
+    },
     Render {
         artifact: Box<super::artifact::Render>,
     },
@@ -57,6 +63,13 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    SourcePage {
+        page: super::source::Page,
+    },
+    SourceError {
+        kind: super::source::SourceErrorKind,
+        message: String,
+    },
     Rendered {
         #[serde(
             deserialize_with = "super::artifact::bounded::<_, _, {super::artifact::MAX_MEMBERS}>"
@@ -194,6 +207,75 @@ impl Frame {
         w.write_all(&self.body)?;
         w.flush()
     }
+}
+
+/// Serve synchronous metadata exchanges on the negotiated application lane.
+pub fn serve_metadata(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    advertisement: Advertisement,
+    mut dispatch: impl FnMut(
+        Request,
+        Header,
+        super::Limits,
+        &super::Advertisement,
+    ) -> io::Result<(Reply, usize)>,
+) -> io::Result<()> {
+    let Control::Hello {
+        generation,
+        protocol: PROTOCOL,
+        limits,
+    } = read_frame(input)?
+    else {
+        return Err(invalid());
+    };
+    if generation == 0 {
+        return Err(invalid());
+    }
+    let limits = limits
+        .negotiate(advertisement.limits)
+        .map_err(io::Error::other)?;
+    write_frame(
+        output,
+        &Control::Ready {
+            generation,
+            protocol: PROTOCOL,
+            limits,
+            advertisement: advertisement.clone(),
+        },
+    )?;
+    let mut previous = 0;
+    let mut header = [0; HEADER];
+    while !input.fill_buf()?.is_empty() {
+        input.read_exact(&mut header)?;
+        let h = Header::decode(&header, generation, limits.control_bytes, true)?;
+        if h.kind == Kind::Cancel && h.request <= previous {
+            continue; // Original synchronous request has already settled.
+        }
+        if h.kind != Kind::Request || h.request <= previous {
+            return Err(invalid());
+        }
+        previous = h.request;
+        let mut body = vec![0; h.length as usize];
+        input.read_exact(&mut body)?;
+        let response = dispatch(serde_json::from_slice(&body)?, h, limits, &advertisement);
+        let (kind, payload) = match response {
+            Ok((reply, ceiling)) => {
+                let mut bytes = vec![0; ceiling.min(limits.control_bytes as usize)];
+                let mut writer = io::Cursor::new(bytes.as_mut_slice());
+                if serde_json::to_writer(&mut writer, &reply).is_ok() {
+                    let used = writer.position() as usize;
+                    bytes.truncate(used);
+                    (Kind::Reply, bytes)
+                } else {
+                    (Kind::Failed, vec![])
+                }
+            }
+            Err(_) => (Kind::Failed, vec![]),
+        };
+        Frame::new(kind, generation, h.request, 0, payload).write(output)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -92,6 +92,18 @@ fn install(root: &Path, name: &str, id: &str, case: &str) -> PathBuf {
     bundle
 }
 
+// Add only the production filesystem operation to an otherwise isolated install.
+fn install_filesystem(root: &Path) {
+    let source =
+        PathBuf::from(std::env::var_os("RETROMOUNT_PROVIDER_ROOT").unwrap()).join("filesystem");
+    let bundle = root.join("filesystem");
+    fs::create_dir_all(&bundle).unwrap();
+    for file in fs::read_dir(source).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), bundle.join(file.file_name())).unwrap();
+    }
+}
+
 fn discovery(root: &Path) -> Discovery {
     Discovery {
         extra_roots: vec![root.to_owned()],
@@ -555,6 +567,7 @@ fn configured_composer_selects_enabled_native_provider_and_enforces_a_pin() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let providers = root.join("providers");
+    install_filesystem(&providers);
     let a = install(&providers, "first", "example.alpha", "serve-log");
     let b = install(&providers, "second", "example.beta", "serve-log");
     let cat = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
@@ -594,3 +607,6 @@ fn configured_composer_selects_enabled_native_provider_and_enforces_a_pin() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("UnsatisfiedPin"));
 }
+
+#[path = "native_providers/filesystem.rs"]
+mod filesystem;

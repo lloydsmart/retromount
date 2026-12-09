@@ -495,7 +495,7 @@ pub fn to_protocol_response(
     let response = match artifact {
         MaterializedArtifact::SourceBacked { source, size } => {
             MaterializationResponse::SourceBacked(ProtocolMaterializedSourceFile {
-                source: source.0.as_ref().to_string(),
+                source: source.to_string(),
                 size,
             })
         }

@@ -128,7 +128,7 @@ A signature requires the following fields.
 | `input` | A tagged view object. Source and decoder fixtures use `collection` and `identified`. An identified view includes a typed input-format `format` key. Other kinds include `source_object`, `bytes`, `native_chd`, `cd_tracks`, `ordered_primaries` and `logical_sectors`. Logical sectors require a positive 32-bit `sector_size` in bytes. |
 | `output` | Either `{"kind":"semantic","view":VIEW}` or an encoder product `{"kind":"representation","contract":KEY,"shape":"file"}`. The other shape is `atomic_set`. |
 | `access` | Minimum access to the required input extents, ordered `sequential`, `replay`, `random_access`. |
-| `requires` | Sources, decoders and reader-producing file encoders declare `brokered_reads`. Structured file encoders declare `render_file`, including all operations consuming `ordered_primaries`. Atomic-set encoders declare `complete_set`. Providers can declare additional requirements, such as `check_input` for a dynamic precondition. |
+| `requires` | Reader-export sources, decoders and reader-producing file encoders declare `brokered_reads`. Filesystem namespace sources declare `filesystem_namespace`. Structured file encoders declare `render_file`, including all operations consuming `ordered_primaries`. Atomic-set encoders declare `complete_set`. Providers can declare additional requirements, such as `check_input` for a dynamic precondition. |
 | `min_length` | Optional minimum input length in bytes, default zero. A track view counts its encoded track extents. An ordered-primary view measures cardinality in paths. |
 | `sbi` | Optional SBI acceptance on track or native views. Values are `absent` (default), `optional` and `required`. |
 | `guarantees` | Optional set of promises from `lossless`, `preserve_sbi` and `preserve_subchannel`. Defaults to empty. |
@@ -653,3 +653,76 @@ same-process and cross-process callbacks, pipe backpressure, cancellation and
 late resource release. The [D3 acceptance gate](../roadmap/phase7d3-reader-gate.md)
 records saturated reservations, observed nested work, repeated session teardown
 and byte comparisons through a live Linux mount.
+
+## Filesystem source namespaces
+
+A source signature with semantic major 1, input `collection`, semantic output
+`source_object`, access `sequential` and requirement `filesystem_namespace`
+accepts an authorized filesystem selection. The collection has no byte extent.
+The access field expresses the lowest input requirement. Each resolved regular
+file independently offers `random_access`. A reader-export source still
+requires `brokered_reads`. The filesystem operation can advertise just
+`filesystem_namespace`. The descriptor schema is 2 and the IPC version is 2.
+
+After Ready, the host sends a normal JSON request with `op: "namespace"`,
+the selected qualified `operation`, a positive host-issued `namespace` and
+a tagged `query`. The operational header supplies the serving generation
+and unique request number. Each namespace belongs to one selected root and
+generation for its lifetime. A member key is a native relative path in that
+namespace. Paths in this exchange are lowercase hex of the exact OS string,
+Unix octets or little-endian Windows UTF-16 code units. A root is an absolute
+canonical directory. A member uses native separators between normal components
+and its original native spelling. Components must join back to the identical
+string. NUL, empty members, parent steps, prefixes and redundant separators
+are invalid in returned keys.
+
+| Query action | Fields and result |
+| --- | --- |
+| `enumerate` | `root` and `selected`. A null selection lists regular files recursively. A selected native leaf returns exactly that file. |
+| `resolve` | `root`, admitted member `from` and UTF-8 `reference`. Resolve relative to the member's parent. Both slash conventions, dot and contained parent steps are supported. Return one file. |
+| `siblings` | `root` and `from`. Return only native regular-file leaf names from that member's parent directory. |
+| `sibling` | `root`, `from` and native `leaf`. Resolve the literal leaf without CUE separator conversion and return one file. |
+| `continue` | Echo the active `cursor` under the same operation and namespace. |
+
+A success is `{"result":"source_page","page":{"namespace":1,"entries":[],"next":null}}`.
+Each entry contains `member` and `backing`. A file requires
+`{"length":N,"mode":"random_access"}`. A sibling name requires null. The
+host validates the selected leaf or requested lookup target, normal member
+components, regular file metadata, extent, access and canonical containment
+before binding a checked local file. Returning a name in a sibling listing
+does not grant its content. Display provenance and v1 locators confer no
+namespace authority. The host validates the referring object's namespace
+identity as well as its membership.
+
+Pages are strictly increasing in bytewise lexicographic order of the encoded
+member string, including across page boundaries. One page has at most 64
+entries. A non-final page must make progress. Its `next` contains `first`
+(the first listing request number) and `offset` (the exact cumulative entry
+count). Terminal pages explicitly set `next` to null. A single-file or
+single-target query requires one terminal page with one entry. After complete
+enumeration the host orders pipeline inputs by their existing display names,
+preserving wire order for ties.
+
+A nominal application visit covers each request and reply. The negotiated
+control limit and the ordinary 65,536-byte control ceiling apply, including
+JSON overhead. Before deserializing a namespace reply the host limits opening
+brackets/braces, commas and colons outside strings to 1,024. The decoder
+bounds the entry array while reading it. A collection or sibling listing can
+carry at most 131,072 entries and 64 MiB of encoded member names in aggregate.
+These limits bound the sorted snapshot and the pre-normalization object list.
+A member too large for one negotiated frame fails the listing. The installed
+provider also bounds recursive ancestry to 256 directories and retains at most
+one unfinished snapshot. Exceeding a bound returns an error. Completion frees
+the snapshot. A cancelled exchange or malformed continuation retires the
+generation and releases pending state. Providers may use another bounded
+traversal strategy under the same wire contract.
+
+A terminal namespace error can return `result: "source_error"`, a `message`
+and `kind` of `not_found`, `permission_denied`, `invalid_input` or `other`.
+It leaves no cursor for that listing. Framing or execution failure uses the
+ordinary generation and failure rules. The host checks the required source
+through publication. After preparation, local file grants support independent
+reads without a live namespace. Installed executables have the host user's
+OS permissions. Broker checks govern which bytes the host grants. An
+adversarial mutation racing OS pathname resolution remains outside the
+stable-backing assumption.

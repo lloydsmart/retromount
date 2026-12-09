@@ -34,6 +34,8 @@ impl AsPresentation for crate::output::presentation_spec::PresentationSpec {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_binding: Option<crate::native::Binding>,
     pub objects: Vec<TracedObject>,
     pub normalized: Vec<NormalizedContent>,
     pub output_vfs: VfsDirectory,
@@ -133,8 +135,12 @@ where
     F: FnOnce(&[NormalizedContent], &PolicySet) -> PresentationPlan,
 {
     let preparation = Preparation::new()?;
+    let composer = super::components::Composer::default();
+    let inventory = composer.inventory()?;
+    let session = composer.session(&inventory, options.plugin_registry)?;
+    let (objects, source_binding) = enumerate(source, &session, &preparation)?;
     let (traced_objects, normalized) = intake(
-        source,
+        objects,
         identifier,
         decoder,
         &options.normalization,
@@ -147,8 +153,10 @@ where
     let mut output_vfs = materialize_presentation_plan(&presentation_plan, options)?;
     publication.adopt_tree(&mut output_vfs)?;
     publication.check_providers()?;
+    preparation.check_sources()?;
 
     Ok(PipelineTrace {
+        source_binding,
         native_bindings: Default::default(),
         objects: traced_objects,
         normalized,
@@ -206,14 +214,31 @@ fn suppress_consumed_content(all_content: &[NormalizedContent]) -> Vec<Normalize
         .collect()
 }
 
-fn intake(
+fn enumerate(
     source: &dyn InputSource,
+    session: &crate::native::Session<'_>,
+    preparation: &std::sync::Arc<Preparation>,
+) -> io::Result<(Vec<SourceObject>, Option<crate::native::Binding>)> {
+    if let Some(path) = source.filesystem_path() {
+        let (objects, binding) = crate::core::source_resolver::namespace::filesystem::enumerate(
+            path,
+            source.kind() == crate::input::source::InputSourceKind::Directory,
+            session,
+            Some(preparation),
+        )?;
+        Ok((objects, Some(binding)))
+    } else {
+        Ok((source.enumerate()?, None))
+    }
+}
+
+fn intake(
+    mut objects: Vec<SourceObject>,
     identifier: &dyn InputIdentifier,
     decoder: &dyn InputDecoder,
     normalization: &NormalizationOptions,
     preparation: &std::sync::Arc<Preparation>,
 ) -> io::Result<(Vec<TracedObject>, Vec<NormalizedContent>)> {
-    let mut objects = source.enumerate()?;
     for object in &mut objects {
         preparation.admit(object)?;
     }
@@ -262,7 +287,8 @@ pub fn run_pipeline_v2(
     reports: &mut Vec<crate::native::resolution::Resolution>,
 ) -> io::Result<PipelineTrace> {
     let preparation = Preparation::new()?;
-    let (objects, normalized) = intake(source, identifier, decoder, normalization, &preparation)?;
+    let (objects, source_binding) = enumerate(source, presentation.session, &preparation)?;
+    let (objects, normalized) = intake(objects, identifier, decoder, normalization, &preparation)?;
     let plan = crate::output::v2::PresentationPlan::compile(
         presentation.spec,
         &suppress_consumed_content(&normalized),
@@ -279,8 +305,10 @@ pub fn run_pipeline_v2(
         reports,
     )?;
     publication.check_providers()?;
+    preparation.check_sources()?;
     crate::native::Cancellation::check_current()?;
     Ok(PipelineTrace {
+        source_binding,
         objects,
         normalized,
         native_bindings: plan

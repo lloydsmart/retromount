@@ -35,6 +35,7 @@ struct Pending {
 }
 #[derive(Clone, Copy)]
 enum Expect {
+    Namespace,
     Render(usize),
     Export,
     Open,
@@ -202,15 +203,18 @@ impl Serving {
         mut child: impl FnMut(Upstream) -> io::Result<Vec<u8>>,
     ) -> io::Result<(u64, Frame)> {
         let body = match &request {
-            Request::Render { artifact } => {
+            Request::Render { .. } | Request::Namespace { .. } => {
                 // Serialize directly into a fixed, admitted control buffer. Long
                 // track/index tables cannot grow it or be transmitted partially.
-                let limit = (self.limits.control_bytes as usize).min(artifact.control_ceiling());
+                let limit = (self.limits.control_bytes as usize).min(match &request {
+                    Request::Render { artifact } => artifact.control_ceiling(),
+                    _ => retromount_protocol::native::MAX_CONTROL_BYTES,
+                });
                 let mut buffer = vec![0; limit];
                 let mut writer = io::Cursor::new(buffer.as_mut_slice());
                 serde_json::to_writer(&mut writer, &request).map_err(|err| {
                     io::Error::other(format!(
-                        "render request exceeds {limit}-byte control budget: {err}"
+                        "metadata request exceeds {limit}-byte control budget: {err}"
                     ))
                 })?;
                 let used = writer.position() as usize;
@@ -229,6 +233,7 @@ impl Serving {
             }
         };
         let expect = match request {
+            Request::Namespace { .. } => Expect::Namespace,
             Request::Read { count, .. } => Expect::Read(count),
             Request::Render { artifact } => Expect::Render(artifact.control_ceiling()),
             Request::Open { .. } => Expect::Open,
@@ -299,7 +304,7 @@ fn retired() -> io::Error {
 // Internally tagged JSON enums may buffer values before checking their
 // schema. Bound the number of parser nodes independently of the long text
 // string. A full track set with slice descriptors uses under 4,000 delimiters.
-fn check_track_reply_complexity(body: &[u8]) -> io::Result<()> {
+fn check_reply_complexity(body: &[u8], limit: usize) -> io::Result<()> {
     let mut quoted = false;
     let mut escaped = false;
     let mut delimiters = 0;
@@ -312,7 +317,7 @@ fn check_track_reply_complexity(body: &[u8]) -> io::Result<()> {
             escaped = byte == b'\\';
         } else if matches!(byte, b'[' | b'{' | b',' | b':') {
             delimiters += 1;
-            if delimiters > 8192 {
+            if delimiters > limit {
                 return Err(invalid());
             }
         }
@@ -446,9 +451,14 @@ impl Dispatcher {
         }
         match (h.kind, p.expect) {
             (Kind::Failed, _)
-            | (Kind::Reply, Expect::Render(_) | Expect::Export | Expect::Open | Expect::Release) => {
-                Ok(())
-            }
+            | (
+                Kind::Reply,
+                Expect::Namespace
+                | Expect::Render(_)
+                | Expect::Export
+                | Expect::Open
+                | Expect::Release,
+            ) => Ok(()),
             (Kind::Bytes, Expect::Read(n)) if h.length > 0 && h.length <= n => Ok(()),
             (Kind::Upstream, Expect::Read(_)) if p.last_child.checked_add(1) == Some(h.child) => {
                 Ok(())
@@ -484,12 +494,17 @@ impl Dispatcher {
                     p.expect,
                     Expect::Render(retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL)
                 ) {
-                    check_track_reply_complexity(&frame.body)?;
+                    check_reply_complexity(&frame.body, 8192)?;
+                } else if matches!(p.expect, Expect::Namespace) {
+                    check_reply_complexity(&frame.body, 1024)?;
                 }
                 let reply = serde_json::from_slice::<Reply>(&frame.body)?;
                 if !matches!(
                     (p.expect, reply),
-                    (Expect::Render(_), Reply::Rendered { .. })
+                    (
+                        Expect::Namespace,
+                        Reply::SourcePage { .. } | Reply::SourceError { .. }
+                    ) | (Expect::Render(_), Reply::Rendered { .. })
                         | (Expect::Export, Reply::Exported { .. })
                         | (Expect::Open, Reply::Opened)
                         | (Expect::Release, Reply::Released)
@@ -628,9 +643,9 @@ mod tests {
     #[test]
     fn extended_reply_complexity_counts_structure_outside_escaped_text() {
         let text = serde_json::to_vec(&r#"{\"[,""#.repeat(10000)).unwrap();
-        assert!(check_track_reply_complexity(&text).is_ok());
-        assert!(check_track_reply_complexity(&[b'['; 8192]).is_ok());
-        assert!(check_track_reply_complexity(&[b'['; 8193]).is_err());
+        assert!(check_reply_complexity(&text, 8192).is_ok());
+        assert!(check_reply_complexity(&[b'['; 8192], 8192).is_ok());
+        assert!(check_reply_complexity(&[b'['; 8193], 8192).is_err());
     }
 
     #[test]

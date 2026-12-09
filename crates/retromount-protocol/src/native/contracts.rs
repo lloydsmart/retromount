@@ -92,6 +92,7 @@ pub enum Guarantee {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeOp {
+    FilesystemNamespace,
     BrokeredReads,
     CompleteSet,
     CheckInput,
@@ -168,6 +169,16 @@ impl Signature {
         {
             return Err("inline_utf8 requires an ordered-primary file render");
         }
+        if self.requires.contains(&RuntimeOp::FilesystemNamespace)
+            && (role != Role::Source
+                || self.input != (View::Collection {})
+                || self.output
+                    != (Product::Semantic {
+                        view: View::SourceObject {},
+                    }))
+        {
+            return Err("filesystem_namespace requires collection to source_object");
+        }
         match (&self.output, role) {
             (Product::Representation { shape, .. }, Role::Encoder) => {
                 let required = match shape {
@@ -193,7 +204,8 @@ impl Signature {
                 return Err("decoder requires an identified input and canonical content output");
             }
             (Product::Semantic { .. }, Role::Source | Role::Decoder)
-                if !self.requires.contains(&RuntimeOp::BrokeredReads) =>
+                if !self.requires.contains(&RuntimeOp::BrokeredReads)
+                    && !self.requires.contains(&RuntimeOp::FilesystemNamespace) =>
             {
                 return Err("source and decoder operations require brokered_reads");
             }

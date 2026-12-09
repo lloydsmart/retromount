@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::num::NonZeroU32;
 
 pub enum BoundInput<'a> {
+    Collection,
     Bytes(&'a InputContent),
     OrderedPrimaries(&'a [String]),
     Identified {
@@ -177,6 +178,16 @@ impl BoundInput<'_> {
         let mut extents = vec![];
         let mut references = vec![];
         let (mut facts, sbi) = match self {
+            Self::Collection => (
+                BoundView {
+                    view: View::Collection {},
+                    length: 0,
+                    access: Mode::Sequential,
+                    sbi: false,
+                    subchannel: false,
+                },
+                None,
+            ),
             Self::Identified {
                 recognition,
                 content,

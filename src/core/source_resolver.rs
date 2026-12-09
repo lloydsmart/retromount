@@ -17,7 +17,7 @@ pub fn filesystem_content(path: &Path) -> io::Result<InputContent> {
     scoped_filesystem_content(path, path)
 }
 
-fn scoped_filesystem_content(path: &Path, canonical: &Path) -> io::Result<InputContent> {
+pub(crate) fn scoped_filesystem_content(path: &Path, canonical: &Path) -> io::Result<InputContent> {
     let identity = Arc::new(FileIdentity::capture(canonical)?.verified_path(path)?);
     Ok(InputContent::new(
         identity.size(),
@@ -71,7 +71,7 @@ fn zip_content(
 
 /// Transitional locator for protocol v1 and standalone path-backed plans.
 pub fn open_source_ref(source: &SourceRef) -> io::Result<Box<dyn Reader>> {
-    let source = source.0.as_ref();
+    let source = source.legacy_locator()?;
 
     if let Some(remainder) = source.strip_prefix("zip:") {
         let (archive_path, entry_name) = remainder.split_once('#').ok_or_else(|| {
@@ -99,7 +99,7 @@ pub fn open_source_ref(source: &SourceRef) -> io::Result<Box<dyn Reader>> {
 }
 
 pub fn resolve_source_ref(source: &SourceRef) -> io::Result<InputContent> {
-    let raw = source.0.as_ref();
+    let raw = source.legacy_locator()?;
 
     if let Some(remainder) = raw.strip_prefix("zip:") {
         let (archive_path, entry_name) = remainder.split_once('#').ok_or_else(|| {

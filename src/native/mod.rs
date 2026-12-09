@@ -8,6 +8,7 @@ mod remote;
 pub(crate) mod render;
 pub mod resolution;
 mod session;
+pub(crate) mod source;
 
 pub use admission::{
     host_usage, Accounting, Budget, Cancellation, Usage, LANE_BYTES, MANAGEMENT_BYTES,

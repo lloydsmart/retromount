@@ -583,6 +583,17 @@ mod tests {
 
     #[test]
     fn session_and_host_reservations_rollback_as_one_transaction() {
+        // This saturates the real process-wide budget. Other unit tests now
+        // enumerate files through live provider sessions in parallel.
+        const ISOLATED: &str = "RETROMOUNT_TEST_ADMISSION_BUDGET";
+        if std::env::var_os(ISOLATED).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "native::admission::tests::session_and_host_reservations_rollback_as_one_transaction"])
+                .env(ISOLATED, "1").output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
         let budget = Budget {
             slots: 64,
             bytes: 65 * LANE_BYTES,

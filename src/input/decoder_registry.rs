@@ -79,12 +79,9 @@ mod tests {
     fn object_for(path: &std::path::Path, name: &str) -> SourceObject {
         let reader_path = path.to_path_buf();
         SourceObject {
-            source: SourceRef::new(path.to_string_lossy().into_owned()),
+            source: SourceRef::new(path.to_string_lossy()),
             name: name.to_string(),
-            namespace: crate::core::source_resolver::namespace::SourceNamespace::directory(
-                path.parent().unwrap(),
-            )
-            .unwrap(),
+            namespace: crate::core::source_resolver::namespace::SourceNamespace::detached(),
             origin: SourceOrigin::Filesystem(path.to_path_buf()),
             content: InputContent::new(
                 std::fs::metadata(path)

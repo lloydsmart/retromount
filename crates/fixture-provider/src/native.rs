@@ -38,6 +38,7 @@ pub fn run(mode: &str) -> io::Result<()> {
         // Independent test installations can provide a synthetic encoder contract.
         // The descriptor remains a separate input checked by both handshakes.
         for (filename, suffix) in [
+            ("fixture-source-signature", "/source"),
             ("fixture-wrap-signature", "/wrap"),
             ("fixture-set-signature", "/wrap-set"),
         ] {
@@ -106,6 +107,11 @@ pub fn run(mode: &str) -> io::Result<()> {
             in_flight: 4,
         },
     };
+    if bundle.join("fixture-source-signature").exists() {
+        advertisement
+            .runtime_operations
+            .insert(retromount_protocol::native::RuntimeOp::FilesystemNamespace);
+    }
     if matches!(case, "small-track-window" | "missing-track-feature") {
         use retromount_protocol::native::{artifact::MAX_TRACK_SET_CONTROL, RuntimeOp};
         if case == "small-track-window" {

@@ -97,6 +97,7 @@ fn one_render_publishes_slices_and_forward_reference_for_installed_contract() {
             .unwrap()["signature"] = signature.clone();
         fs::write(b.join("fixture-wrap-signature"), signature.to_string()).unwrap();
     });
+    install_filesystem(&root);
     let mut config = discovery(&root);
     config.catalogue_roots.push(catalogue);
     let inv = config.scan().unwrap();
@@ -150,6 +151,7 @@ fn invalid_complete_results_and_selected_exit_release_earlier_export() {
         let root = tmp.path().join("providers");
         let selected = install(&root, "broken", ID, &format!("serve-{fault}"));
         let other = install(&root, "alternative", "fixture.other", "serve-log");
+        install_filesystem(&root);
         let inv = discovery(&root).scan().unwrap();
         let session = Session::new(&inv);
         let source = media(tmp.path());
@@ -173,6 +175,7 @@ fn cancelled_and_late_set_results_settle_with_no_member_resources() {
     for fault in ["cancel-render", "gate-render", "hang-render"] {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("providers");
+        install_filesystem(&root);
         let b = install(&root, "encoder", ID, &format!("serve-{fault}"));
         let inv = discovery(&root).scan().unwrap();
         let s = Session::new(&inv);
@@ -336,11 +339,11 @@ fn selected_remote_inputs_stay_required_until_inline_publication() {
 }
 
 #[test]
-fn explicit_empty_directories_and_missing_implementation_run_without_a_provider() {
+fn explicit_empty_directories_and_missing_implementation_run_without_an_encoder() {
     let _serial = PROCESS_TEST.lock().unwrap();
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("providers");
-    fs::create_dir(&root).unwrap();
+    install_filesystem(&root);
     let inv = discovery(&root).scan().unwrap();
     let s = Session::new(&inv);
     let source = media(tmp.path());
@@ -362,7 +365,8 @@ fn explicit_empty_directories_and_missing_implementation_run_without_a_provider(
         .to_string()
         .contains("MissingImplementation"));
     assert!(matches!(reports[0].outcome, Outcome::MissingImplementation));
-    assert_clear(s.accounting().total);
+    s.shutdown();
+    assert_clear(retromount::native::host_usage());
 }
 
 #[path = "published_access.rs"]

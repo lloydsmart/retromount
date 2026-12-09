@@ -56,7 +56,7 @@ impl CueDiscDecoder {
 
             let SourceObject {
                 source, content, ..
-            } = object.namespace.resolve(&object.origin, &file.path)?;
+            } = object.namespace.resolve(object, &file.path)?;
             content.open_random_access().map_err(|error| {
                 io::Error::new(
                     error.kind(),
