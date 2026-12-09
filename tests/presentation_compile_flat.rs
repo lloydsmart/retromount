@@ -1,3 +1,5 @@
+#[path = "support/basic_v1.rs"]
+mod basic_v1;
 #[path = "support/legacy_compile.rs"]
 mod legacy_compile;
 #[cfg(test)]
@@ -138,7 +140,7 @@ mod flat_parity_tests {
     #[test]
     fn materializes_disc_sources_with_their_published_extents() {
         use retromount::core::vfs_resolver::open_file;
-        use retromount::output::materialize::materialize_plan;
+        use retromount::output::materialize::materialize_plan_with_plugins;
 
         let dir = tempfile::tempdir().unwrap();
         let mut game = multi_disc_game("disc-extents");
@@ -159,7 +161,7 @@ mod flat_parity_tests {
             disc.source = SourceRef::new(path.to_str().unwrap());
         }
         let plan = compile_presentation_spec(&flat_spec_for_multi_disc(), &[game], &test_policy());
-        let root = materialize_plan(&plan).unwrap();
+        let root = materialize_plan_with_plugins(&plan, &crate::basic_v1::registry()).unwrap();
         for (number, contents) in [(1, b"first".as_slice()), (2, b"")] {
             let name = format!("Final Fantasy VII (Disc {number}).cue");
             let file = root.find_file(&name).unwrap();
@@ -248,7 +250,11 @@ mod flat_parity_tests {
             spec.layout = layout;
             let plan =
                 compile_presentation_spec(&spec, std::slice::from_ref(&content), &test_policy());
-            let root = retromount::output::materialize::materialize_plan(&plan).unwrap();
+            let root = retromount::output::materialize::materialize_plan_with_plugins(
+                &plan,
+                &crate::basic_v1::registry(),
+            )
+            .unwrap();
             assert!(root.find_file(expected).is_some());
         }
     }
@@ -265,7 +271,11 @@ mod flat_parity_tests {
             size: 5,
         });
         let plan = compile_presentation_spec(&spec, &[content], &test_policy());
-        let root = retromount::output::materialize::materialize_plan(&plan).unwrap();
+        let root = retromount::output::materialize::materialize_plan_with_plugins(
+            &plan,
+            &crate::basic_v1::registry(),
+        )
+        .unwrap();
         assert!(root.find_file("payload.bin").is_some());
         assert!(root.find_file("copy/payload.bin").is_some());
     }
@@ -292,7 +302,11 @@ mod flat_parity_tests {
             &[game.clone(), game],
             &suffix_conflict_policy(),
         );
-        let root = retromount::output::materialize::materialize_plan(&plan).unwrap();
+        let root = retromount::output::materialize::materialize_plan_with_plugins(
+            &plan,
+            &crate::basic_v1::registry(),
+        )
+        .unwrap();
         for suffix in ["", " (1)"] {
             let list = root
                 .find_file(&format!("Final Fantasy VII.m3u{suffix}"))
@@ -328,7 +342,11 @@ mod flat_parity_tests {
             &[game],
             &suffix_conflict_policy(),
         );
-        let root = retromount::output::materialize::materialize_plan(&plan).unwrap();
+        let root = retromount::output::materialize::materialize_plan_with_plugins(
+            &plan,
+            &crate::basic_v1::registry(),
+        )
+        .unwrap();
         let playlist = root.find_file("Final Fantasy VII.m3u").unwrap();
         assert_eq!(
             playlist.backing,
@@ -398,7 +416,11 @@ mod flat_parity_tests {
             .push(spec.files[0].clone().in_directory(["copy"]));
         let plan =
             compile_presentation_spec(&spec, &[multi_disc_game("ambiguous")], &test_policy());
-        let err = retromount::output::materialize::materialize_plan(&plan).unwrap_err();
+        let err = retromount::output::materialize::materialize_plan_with_plugins(
+            &plan,
+            &crate::basic_v1::registry(),
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(err.to_string().contains("duplicate artifact ID"), "{err}");
         assert!(

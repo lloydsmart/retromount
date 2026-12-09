@@ -102,6 +102,7 @@ impl Execution {
         let authority = self.authority.clone();
         let reserved = reservation.clone();
         let operation = op.id.clone();
+        let inline_utf8 = op.signature.requires.contains(&RuntimeOp::InlineUtf8);
         let members = admission::run(
             &instance.runtime.clone(),
             &[(instance.generation, instance.limits.in_flight)],
@@ -109,6 +110,7 @@ impl Execution {
             move |ctx| {
                 let render = Render {
                     operation,
+                    inline_utf8,
                     reservation: reserved,
                     view: authority.facts.view.clone(),
                     references: authority.references.clone(),
@@ -138,11 +140,18 @@ impl Execution {
             },
         )?;
         // The aggregate inline budget applies to a native render reply.
+        for member in &members {
+            if let Backing::InlineUtf8 { text } = &member.backing {
+                if !inline_utf8 || members.len() != 1 || text.len() > MAX_INLINE_TEXT {
+                    return Err(io::Error::other("invalid or oversized inline UTF-8 file"));
+                }
+            }
+        }
         let inline_bytes: usize = members
             .iter()
             .map(|m| match &m.backing {
                 Backing::Inline { bytes } => bytes.len(),
-                Backing::Slice { .. } => 0,
+                Backing::Slice { .. } | Backing::InlineUtf8 { .. } => 0,
             })
             .sum();
         if inline_bytes > MAX_INLINE {
@@ -158,21 +167,24 @@ impl Execution {
         let files = members
             .into_iter()
             .map(|member| {
-                let artifact =
-                    match member.backing {
-                        Backing::Inline { bytes } => MaterializedArtifact::Inline(bytes),
-                        Backing::Slice {
-                            offer,
-                            offset,
-                            length,
-                        } => {
-                            let (_, input) =
-                                self.authority.extents.get(usize::from(offer)).ok_or_else(
-                                    || io::Error::other("member refers to unoffered dependency"),
-                                )?;
-                            live_backing(&member.name, input.handle.slice(offset, length)?)?
-                        }
-                    };
+                let artifact = match member.backing {
+                    Backing::InlineUtf8 { text } => MaterializedArtifact::Inline(text.into_bytes()),
+                    Backing::Inline { bytes } => MaterializedArtifact::Inline(bytes),
+                    Backing::Slice {
+                        offer,
+                        offset,
+                        length,
+                    } => {
+                        let (_, input) = self
+                            .authority
+                            .extents
+                            .get(usize::from(offer))
+                            .ok_or_else(|| {
+                                io::Error::other("member refers to unoffered dependency")
+                            })?;
+                        live_backing(&member.name, input.handle.slice(offset, length)?)?
+                    }
+                };
                 Ok(MaterializedNamedArtifact::new(member.name, artifact))
             })
             .collect::<io::Result<Vec<_>>>()?;
@@ -226,7 +238,7 @@ pub(crate) fn validate_structure(
             *counts.entry(&m.role).or_insert(0usize) += 1;
         }
         match &m.backing {
-            Backing::Inline { .. } => {}
+            Backing::Inline { .. } | Backing::InlineUtf8 { .. } => {}
             Backing::Slice {
                 offer,
                 offset,
@@ -249,6 +261,15 @@ pub(crate) fn validate_structure(
         }
     }
     let primary = primary.ok_or_else(|| io::Error::other("missing reserved primary"))?;
+    if def.primary_is_input
+        && !matches!((&authority.extents[..], &primary.backing),
+            ([(ExtentRole::Content {}, input)], Backing::Slice {offer: 0, offset: 0, length})
+            if *length == input.size)
+    {
+        return Err(io::Error::other(
+            "primary must retain the complete offered content extent",
+        ));
+    }
     if primary.references.len() != required_refs.len()
         || primary.references.iter().collect::<BTreeSet<_>>() != required_refs
     {

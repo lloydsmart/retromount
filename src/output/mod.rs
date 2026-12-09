@@ -1,4 +1,3 @@
-pub mod basic_encoder;
 pub mod capabilities;
 pub mod chd_passthrough_encoder;
 pub mod cue_bin_encoder;

@@ -21,6 +21,10 @@ build:
 release:
     cargo build --locked --release -p retromount --bin retromount --all-features --verbose
 
+# Stage the production bundle for cargo run/test (also works on Windows)
+dev-provider:
+    python3 -B scripts/stage_dev.py --cargo-provider
+
 # Build the standalone v1 and native test provider
 fixture:
     cargo build --locked -p retromount-fixture-provider
@@ -64,7 +68,7 @@ lint:
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 # Run tests
-test:
+test: dev-provider
     cargo test --locked --workspace --all-features --verbose
 
 # Run all local quality checks (recommended before committing)
@@ -79,19 +83,19 @@ check:
 # ------------------------------------------------
 
 # Run the application
-run:
+run: dev-provider
     cargo run
 
 # Run with a specific configuration file
-run-config CONFIG="retromount.yaml":
+run-config CONFIG="retromount.yaml": dev-provider
     cargo run -- --config {{CONFIG}}
 
 # Run with debug logging enabled
-debug:
+debug: dev-provider
     RUST_LOG=debug cargo run
 
 # Run with very verbose logging
-trace:
+trace: dev-provider
     RUST_LOG=trace cargo run
 
 

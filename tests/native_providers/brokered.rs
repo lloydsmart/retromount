@@ -993,7 +993,10 @@ fn c2_publication_adopts_only_required_exports_and_fails_atomically() {
             c.identifier.as_ref(),
             c.decoder.as_ref(),
             &c.policy,
-            &PipelineOptions::default(),
+            &PipelineOptions {
+                plugin_registry: Some(&crate::basic_v1::registry()),
+                ..Default::default()
+            },
             |items, policy| {
                 if matches!(failure, "prepare" | "excluded") {
                     let (bundle, id) = if failure == "excluded" {

@@ -8,6 +8,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "retromount"
 PROTOCOL = "retromount-protocol"
+BASIC = "retromount-basic-provider"
 FIXTURE = "retromount-fixture-provider"
 
 
@@ -38,13 +39,13 @@ def violations(tree, policy, protocol_dir):
             continue
         member = path[0]
         branch = path[1]
-        if (member in (HOST, FIXTURE) and depth == 1 and name == PROTOCOL
+        if (member in (HOST, FIXTURE, BASIC) and depth == 1 and name == PROTOCOL
                 and source == f"({protocol_dir})"):
             continue
         if member == PROTOCOL or branch == PROTOCOL:
             allowed = policy["protocol"]
-        elif member == FIXTURE:
-            allowed = policy["fixture"]
+        elif member in (FIXTURE, BASIC):
+            allowed = policy["provider"]
         elif member == HOST and branch in migrations:
             allowed = policy["host"] | migrations[branch]
             seen_migrations.add(branch)
@@ -60,14 +61,14 @@ def violations(tree, policy, protocol_dir):
 
 def main():
     inventory = tomllib.loads((ROOT / "scripts/dependency-inventory.toml").read_text())
-    policy = {k: set(inventory[k].split()) for k in ("host", "fixture", "protocol")}
+    policy = {k: set(inventory[k].split()) for k in ("host", "provider", "protocol")}
     policy["migration"] = {k: set(v.split()) for k, v in inventory["migration"].items()}
     errors = []
-    for package in (HOST, PROTOCOL, FIXTURE):
+    for package in (HOST, PROTOCOL, FIXTURE, BASIC):
         errors.extend(violations(production_tree(ROOT, package), policy, ROOT / "crates" / PROTOCOL))
     if errors:
         sys.exit("Dependency boundary violations:\n" + "\n".join(errors))
-    print("Host, protocol and fixture dependency boundaries passed.")
+    print("Host, protocol and provider dependency boundaries passed.")
 
 
 if __name__ == "__main__":

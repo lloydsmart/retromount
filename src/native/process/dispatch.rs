@@ -35,7 +35,7 @@ struct Pending {
 }
 #[derive(Clone, Copy)]
 enum Expect {
-    Render,
+    Render(usize),
     Export,
     Open,
     Read(u32),
@@ -202,11 +202,10 @@ impl Serving {
         mut child: impl FnMut(Upstream) -> io::Result<Vec<u8>>,
     ) -> io::Result<(u64, Frame)> {
         let body = match &request {
-            Request::Render { .. } => {
+            Request::Render { artifact } => {
                 // Serialize directly into a fixed, admitted control buffer. Long
                 // track/index tables cannot grow it or be transmitted partially.
-                let limit = (self.limits.control_bytes as usize)
-                    .min(retromount_protocol::native::artifact::MAX_RENDER_CONTROL);
+                let limit = (self.limits.control_bytes as usize).min(artifact.control_ceiling());
                 let mut buffer = vec![0; limit];
                 let mut writer = io::Cursor::new(buffer.as_mut_slice());
                 serde_json::to_writer(&mut writer, &request).map_err(|err| {
@@ -228,7 +227,7 @@ impl Serving {
         };
         let expect = match request {
             Request::Read { count, .. } => Expect::Read(count),
-            Request::Render { .. } => Expect::Render,
+            Request::Render { artifact } => Expect::Render(artifact.control_ceiling()),
             Request::Open { .. } => Expect::Open,
             Request::Export { .. } => Expect::Export,
             _ => Expect::Release,
@@ -408,9 +407,7 @@ impl Dispatcher {
     }
     fn check_header(&self, h: Header) -> io::Result<()> {
         let p = self.pending.get(&h.request).ok_or_else(invalid)?;
-        if matches!(p.expect, Expect::Render)
-            && h.length as usize > retromount_protocol::native::artifact::MAX_RENDER_CONTROL
-        {
+        if matches!(p.expect, Expect::Render(limit) if h.length as usize > limit) {
             return Err(invalid());
         }
         if !p.sent || p.callback.is_some() {
@@ -418,7 +415,7 @@ impl Dispatcher {
         }
         match (h.kind, p.expect) {
             (Kind::Failed, _)
-            | (Kind::Reply, Expect::Render | Expect::Export | Expect::Open | Expect::Release) => {
+            | (Kind::Reply, Expect::Render(_) | Expect::Export | Expect::Open | Expect::Release) => {
                 Ok(())
             }
             (Kind::Bytes, Expect::Read(n)) if h.length > 0 && h.length <= n => Ok(()),
@@ -455,7 +452,7 @@ impl Dispatcher {
                 let reply = serde_json::from_slice::<Reply>(&frame.body)?;
                 if !matches!(
                     (p.expect, reply),
-                    (Expect::Render, Reply::Rendered { .. })
+                    (Expect::Render(_), Reply::Rendered { .. })
                         | (Expect::Export, Reply::Exported { .. })
                         | (Expect::Open, Reply::Opened)
                         | (Expect::Release, Reply::Released)

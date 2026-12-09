@@ -1,3 +1,4 @@
 # Explicit data root for cargo run/test in the development checkout.
 [env]
 RETROMOUNT_CATALOGUE_ROOT = { value = "catalog", relative = true }
+RETROMOUNT_PROVIDER_ROOT = { value = "target/dev-install/lib/retromount/providers", relative = true }

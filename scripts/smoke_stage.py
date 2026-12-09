@@ -9,7 +9,7 @@ from pathlib import Path
 from stat import S_IMODE, S_ISDIR, S_ISREG
 from tempfile import TemporaryDirectory
 
-from stage_dev import ROOT, STANDARD_ASSETS, stage
+from stage_dev import BASIC, PROVIDERS, ROOT, STANDARD_ASSETS, stage
 
 
 def verify(prefix, work):
@@ -18,6 +18,8 @@ def verify(prefix, work):
     executable = "retromount-fixture-provider"
     expected = {
         Path("bin/retromount"): 0o755,
+        PROVIDERS / "basic-files" / BASIC: 0o755,
+        PROVIDERS / "basic-files/provider.json": 0o644,
         bundle / executable: 0o755,
         bundle / "provider.json": 0o644,
         catalog.parent / "inputs/synthetic-format.json": 0o644,
@@ -55,16 +57,30 @@ def verify(prefix, work):
     provider_id = descriptor["provider"]["id"]
     env = {**os.environ, "XDG_DATA_HOME": str(work / "absent-user-data")}
     env.pop("RETROMOUNT_CATALOGUE_ROOT", None)
+    env.pop("RETROMOUNT_PROVIDER_ROOT", None)
     env["PATH"] = ""
     command = [prefix / "bin/retromount", "providers"]
     inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
-    entry, = inventory["entries"]
+    basic_id = "retromount.basic"
+    entries = {e["descriptor"]["provider"]["id"]: e for e in inventory["entries"]}
+    if set(entries) != {basic_id, provider_id} or len(inventory["entries"]) != 2:
+        raise ValueError(f"Incorrect staged provider inventory: {entries}")
+    basic = entries[basic_id]
+    if (basic["status"] != "eligible" or basic["operation_errors"] or basic["descriptor"]["test_only"]
+            or Path(basic["origin"]) != prefix / PROVIDERS / "basic-files"):
+        raise ValueError(f"Incorrect production bundle: {basic}")
+    entry = entries[provider_id]
     if entry["status"] != "disabled" or Path(entry["origin"]) != prefix / bundle:
         raise ValueError(f"Expected a disabled development fixture: {entry}")
     verified = json.loads(subprocess.check_output(
         [*command, "verify", "--include-test"], cwd=work, env=env, timeout=15,
     ))["verified"]
-    provider, = verified
+    production, = [p for p in verified if p["id"] == basic_id]
+    ops = {b["operation"]["id"] for b in production["bindings"] if b["protocol"] == 2}
+    expected_ops = {basic_id + "/" + name for name in ("source-bytes", "source-rom", "source-text", "source-disc", "m3u")}
+    if ops != expected_ops:
+        raise ValueError(f"Incomplete production inventory: {production}")
+    provider, = [p for p in verified if p["id"] == provider_id]
     bindings = provider["bindings"]
     if (provider["id"] != provider_id or len(bindings) != 5
             or {b["operation"]["role"] for b in bindings} != {"source", "decoder", "encoder"}
@@ -97,6 +113,19 @@ def verify(prefix, work):
             node, = [child for entry in node["children"] for child in entry.values() if child["name"] == component]
         if not node["size"]:
             raise ValueError(f"Empty staged output {expected_path}")
+    host = prefix / "bin/retromount"
+    preview = subprocess.check_output(
+        [host, "phase3-preview", "Game.sfc", "--presentation", "grouped"], cwd=work, env=env, text=True,
+    )
+    config = work / "view.yaml"
+    config.write_text(json.dumps([
+        {"name": "dev", "source": "Game.sfc", "mount": "mnt", "presentation": "grouped"},
+    ]))
+    configured = subprocess.run([host, "--config", config], cwd=work, env={**env, "RUST_LOG": "info"},
+                                capture_output=True, text=True, check=True, timeout=15)
+    lines = [line.split("  VFS ", 1)[1] for line in configured.stderr.splitlines() if "  VFS " in line]
+    if "\n".join(lines) != preview.rstrip() or "Game.sfc" not in preview:
+        raise ValueError(f"Configured staged view differs from preview: {configured.stderr}")
     # An isolated partial installation must identify the missing profile.
     partial = work / "partial"
     shutil.copytree(prefix / catalog.parent, partial, ignore=shutil.ignore_patterns("intake-profiles"))

@@ -37,6 +37,9 @@ pub struct PipelineTrace {
     pub objects: Vec<TracedObject>,
     pub normalized: Vec<NormalizedContent>,
     pub output_vfs: VfsDirectory,
+    /// Negotiated bindings by allocated primary path. These snapshots own no process or grant.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub native_bindings: std::collections::BTreeMap<String, crate::native::Binding>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +149,7 @@ where
     publication.check_providers()?;
 
     Ok(PipelineTrace {
+        native_bindings: Default::default(),
         objects: traced_objects,
         normalized,
         output_vfs,
@@ -266,6 +270,7 @@ pub fn run_pipeline_v2(
         policy,
     )?;
     let mut publication = preparation.account.publication();
+    let first_report = reports.len();
     let output_vfs = plan.materialize(
         presentation.session,
         &presentation.policy,
@@ -278,6 +283,17 @@ pub fn run_pipeline_v2(
     Ok(PipelineTrace {
         objects,
         normalized,
+        native_bindings: plan
+            .occurrences()
+            .iter()
+            .zip(&reports[first_report..])
+            .filter_map(|(occ, report)| match &report.outcome {
+                crate::native::resolution::Outcome::Bound(binding) => {
+                    Some((occ.primary_path(), binding.clone()))
+                }
+                _ => None,
+            })
+            .collect(),
         output_vfs,
     })
 }

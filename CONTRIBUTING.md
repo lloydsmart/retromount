@@ -29,12 +29,14 @@ host. All members use the root `Cargo.lock` and release profile.
 | --- | --- |
 | `retromount` (root) | CLI, process management, host/wire conversions, presentation, readers and VFS |
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
+| `crates/basic-provider` | Production native encoder for source bytes, ROM, text, source-backed discs and M3U. |
 | `crates/fixture-provider` | Non-publishable test executable. The v1 byte marker exercises materialization. Native probe and serve modes advertise synthetic source, decoder and encoder roles. |
 
-Build either executable independently:
+Build the executables independently.
 
 ```bash
 cargo build --locked -p retromount --bin retromount
+cargo build --locked -p retromount-basic-provider
 cargo build --locked -p retromount-fixture-provider
 ```
 
@@ -43,6 +45,7 @@ cargo build --locked -p retromount-fixture-provider
 ```bash
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+python3 -B scripts/stage_dev.py --cargo-provider
 cargo test --locked --workspace --all-features
 just boundaries
 ```
@@ -56,7 +59,7 @@ The existing shell fixtures also cover interoperability and plugin failures on U
 `cargo tree` for each member's normal and build dependencies, with all features
 and target platforms selected. It checks every path through the tree, including
 Windows-specific build edges. Cargo excludes dev-only edges and their features.
-The host and fixture may import the public protocol. The protocol may use
+The host and independent providers may import the public protocol. The protocol may use
 Serde, JSON and semantic-version parsing with their reviewed dependencies.
 
 [The inventory](scripts/dependency-inventory.toml) lists approved crates.io
@@ -87,7 +90,8 @@ just stage-dev "$work/prefix"
 python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
-The stage contains the host under `bin/`, the test-only fixture bundle under
+The stage contains the host under `bin/`, the production bundle under
+`lib/retromount/providers/basic-files/`, the test-only fixture bundle under
 `lib/retromount/providers/inline-fixture/`, and the standard data under
 `share/retromount/catalog/`. Executables have mode 0755 and data files 0644.
 The stager lists every asset explicitly and requires a fresh prefix.
@@ -97,8 +101,10 @@ The smoke test runs the staged host in a separate temporary directory with an
 empty PATH and isolated user data. It checks each presentation by alias, ID
 and file, removes the profiles from a copy to test the diagnostic, verifies
 the native serving generation and checks the exact IPC v1 fixture bytes.
-Cargo supplies the checkout's data root for development. For direct binary
-execution, install the catalogue or pass `--catalogue-root`.
+Cargo sets absolute catalogue and provider roots for the checkout. Run
+`just dev-provider` after provider changes. `just test` stages it before
+testing. Direct host invocations can select both roots with `--catalogue-root`
+and `--provider-root` or run from an installed prefix.
 [Native provider contract](docs/architecture/native-provider-protocol.md)
 
 ## Submitting changes

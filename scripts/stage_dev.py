@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,6 +60,40 @@ def build_binary(name, timeout=None):
     raise RuntimeError(f"Cargo did not report the {name} executable")
 
 
+PROVIDERS = Path("lib/retromount/providers")
+BASIC = "retromount-basic-provider"
+
+
+def host_target(host, timeout):
+    return json.loads(subprocess.check_output(
+        [host, "providers", "inventory", "--explicit-roots-only"], timeout=timeout,
+    ))["target"]
+
+
+def install_basic(provider_root, target, timeout=None):
+    executable = build_binary(BASIC, timeout)
+    descriptor = json.loads((ROOT / "crates/basic-provider/provider.json").read_text())
+    descriptor.update(target=target, executable=executable.name)
+    bundle = provider_root / "basic-files"
+    provider_root.mkdir(parents=True, exist_ok=True)
+    # Prepare outside the scanned root. Atomically replace complete files on
+    # refresh, so an already running generation can finish with its open image.
+    with TemporaryDirectory(dir=provider_root.parent) as scratch:
+        pending = Path(scratch) / bundle.name
+        pending.mkdir()
+        binary = pending / executable.name
+        shutil.copyfile(executable, binary)
+        binary.chmod(0o755)
+        metadata = pending / "provider.json"
+        metadata.write_text(json.dumps(descriptor, indent=2) + "\n", encoding="utf-8")
+        metadata.chmod(0o644)
+        if bundle.exists():
+            binary.replace(bundle / binary.name)
+            metadata.replace(bundle / metadata.name)
+        else:
+            pending.rename(bundle)
+
+
 def stage(prefix, timeout=None):
     if prefix.exists() or prefix.is_symlink():
         raise FileExistsError(f"Development prefix must be fresh: {prefix}")
@@ -66,9 +101,7 @@ def stage(prefix, timeout=None):
     catalog = Path("share/retromount/catalog/presentations")
     host = build_binary("retromount", timeout)
     # Ask the actual compiled host for its target (including the libc ABI).
-    target = json.loads(subprocess.check_output(
-        [host, "providers", "inventory", "--explicit-roots-only"], timeout=timeout,
-    ))["target"]
+    target = host_target(host, timeout)
     descriptor = json.loads((ROOT / "crates/fixture-provider/provider.json").read_text())
     descriptor["target"] = target
     files = [
@@ -87,6 +120,7 @@ def stage(prefix, timeout=None):
 
     prefix.mkdir()  # Exclusive creation, including when two stagers race.
     try:
+        install_basic(prefix / PROVIDERS, target, timeout)
         for source, relative, mode in files:
             destination = prefix / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -102,5 +136,13 @@ def stage(prefix, timeout=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("prefix", type=Path)
-    stage(parser.parse_args().prefix)
+    parser.add_argument("prefix", type=Path, nargs="?")
+    parser.add_argument("--cargo-provider", action="store_true",
+                        help="prepare the explicitly configured cargo run/test provider root")
+    args = parser.parse_args()
+    if args.cargo_provider and args.prefix is None:
+        install_basic(ROOT / "target/dev-install" / PROVIDERS, host_target(build_binary("retromount"), None))
+    elif args.prefix and not args.cargo_provider:
+        stage(args.prefix)
+    else:
+        parser.error("choose a fresh prefix or --cargo-provider")

@@ -2,7 +2,8 @@
 protocol = """
 itoa memchr proc-macro2 quote semver serde serde_core serde_derive serde_json syn unicode-ident zmij
 """
-fixture = """
+# Shared JSON wire dependencies for the standalone providers.
+provider = """
 itoa memchr proc-macro2 quote serde serde_core serde_derive serde_json syn
 unicode-ident zmij
 """

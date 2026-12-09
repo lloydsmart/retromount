@@ -367,3 +367,82 @@ fn explicit_empty_directories_and_missing_implementation_run_without_a_provider(
 
 #[path = "published_access.rs"]
 mod published_access;
+
+#[test]
+fn original_byte_contract_rejects_partial_foreign_and_generated_primaries() {
+    let _serial = PROCESS_TEST.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("providers");
+    let chosen = install(&root, "independent", ID, "serve-log");
+    edit(&chosen, |descriptor| {
+        let op = descriptor["provider"]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|op| op["id"] == format!("{ID}/wrap"))
+            .unwrap();
+        let sig = &mut op["signature"];
+        sig["output"]["contract"] = json!({"id":"retromount.source-bytes","major":1});
+        sig["requires"] = json!(["render_file"]);
+        fs::write(chosen.join("fixture-wrap-signature"), sig.to_string()).unwrap();
+    });
+    let mut config = discovery(&root);
+    config
+        .extra_roots
+        .push(std::env::var_os("RETROMOUNT_PROVIDER_ROOT").unwrap().into());
+    config
+        .catalogue_roots
+        .push(Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog"));
+    let inv = config.scan().unwrap();
+    let source = media(tmp.path());
+    let doc = r#"{"version":2,"name":"Original","rules":[{"do":"for_each","select":"items","rules":[
+        {"do":"emit","shape":"file","contract":{"id":"retromount.source-bytes","major":1},
+        "stem":"Result","input":{"from":"view","view":{"kind":"bytes"}}}]}]}"#;
+    for (case, error) in [
+        ("log", "complete offered content extent"),
+        ("partial-file", "complete offered content extent"),
+        ("foreign-file", "unoffered dependency"),
+        ("unsolicited-text", "invalid or oversized inline UTF-8"),
+    ] {
+        fs::write(chosen.join("fixture-case"), format!("serve-{case}")).unwrap();
+        let session = Session::new(&inv);
+        let mut reports = vec![];
+        let result = prepare(&source, &session, doc, ID, &mut reports);
+        assert!(result.unwrap_err().to_string().contains(error), "{case}");
+        let Outcome::Bound(binding) = &reports[0].outcome else {
+            panic!("missing binding")
+        };
+        assert_eq!(binding.operation.id, format!("{ID}/wrap"));
+        assert!(reports[0]
+            .candidates
+            .iter()
+            .any(|c| c.operation.id == "retromount.basic/source-bytes" && c.rejection.is_none()));
+        session.shutdown();
+        assert_clear(retromount::native::host_usage());
+    }
+
+    // A reader export cannot demonstrate identity with a complete original
+    // grant. Exclude it before ranking even when the administrator prefers it.
+    edit(&chosen, |descriptor| {
+        let sig = &mut descriptor["provider"]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|op| op["id"] == format!("{ID}/wrap"))
+            .unwrap()["signature"];
+        sig["requires"] = json!(["brokered_reads"]);
+        fs::write(chosen.join("fixture-wrap-signature"), sig.to_string()).unwrap();
+    });
+    let inv = config.scan().unwrap();
+    let session = Session::new(&inv);
+    let mut reports = vec![];
+    let tree = prepare(&source, &session, doc, ID, &mut reports).unwrap();
+    assert_eq!(read(&tree, "Result.bin").unwrap(), b"012345678");
+    assert!(
+        matches!(&reports[0].outcome, Outcome::Bound(b) if b.operation.id == "retromount.basic/source-bytes")
+    );
+    assert!(matches!(
+        &reports[0].candidates.iter().find(|c| c.operation.id == format!("{ID}/wrap")).unwrap().rejection,
+        Some(retromount::native::resolution::Rejection::Runtime(reason)) if reason.contains("checked render slice")
+    ));
+}

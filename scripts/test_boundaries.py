@@ -4,13 +4,13 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_boundaries import FIXTURE, HOST, PROTOCOL, production_tree, violations
+from check_boundaries import BASIC, FIXTURE, HOST, PROTOCOL, production_tree, violations
 
 
 class BoundaryTests(unittest.TestCase):
     def setUp(self):
         self.protocol_dir = Path("/work tree/crates/retromount-protocol")
-        self.policy = {"host": {"serde"}, "protocol": {"serde"}, "fixture": {"serde_json"},
+        self.policy = {"host": {"serde"}, "protocol": {"serde"}, "provider": {"serde_json"},
                        "migration": {"zip": {"zip", "codec"}}}
 
     def check(self, *lines):
@@ -39,10 +39,14 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(self.check(f"0|{HOST} v1", "1|serde v1"),
                          ["Remove unused host migration exception: zip"])
 
-    def test_protocol_and_fixture_cannot_acquire_implementations(self):
-        for root, forbidden in [(PROTOCOL, HOST), (PROTOCOL, FIXTURE), (FIXTURE, HOST)]:
+    def test_host_protocol_and_providers_cannot_import_implementations(self):
+        for root, forbidden in [(PROTOCOL, HOST), (PROTOCOL, FIXTURE), (FIXTURE, HOST), (HOST, BASIC), (BASIC, HOST),
+                                (BASIC, FIXTURE), (PROTOCOL, BASIC)]:
             with self.subTest(root=root, forbidden=forbidden):
-                errors = self.check(f"0|{root} v1", f"1|{forbidden} v1 (/other)")
+                tree = [f"0|{root} v1", f"1|{forbidden} v1 (/other)"]
+                if root == HOST:
+                    tree.append("1|zip v9")
+                errors = self.check(*tree)
                 self.assertEqual(len(errors), 1)
                 self.assertIn(f"{root} -> {forbidden}", errors[0])
 
