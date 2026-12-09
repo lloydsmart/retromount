@@ -19,6 +19,7 @@ pub struct Request {
 #[derive(Clone, Debug, Serialize)]
 pub enum Target {
     FilesystemNamespace,
+    Container(Contract<ContainerId>),
     Representation {
         contract: Contract<RepresentationId>,
         shape: Shape,
@@ -32,6 +33,11 @@ pub enum Target {
 impl Target {
     fn unsupported(&self, catalogue: &Catalogue) -> Option<Outcome> {
         match self {
+            Self::Container(id) => {
+                if let Err(e) = catalogue.containers.get(id) {
+                    return Some(Outcome::Definition(e));
+                }
+            }
             Self::FilesystemNamespace => (),
             Self::Representation { contract, shape } => {
                 let def = match catalogue.representations.get(contract) {
@@ -60,6 +66,26 @@ impl Target {
 
     fn matches(&self, op: &Operation) -> Result<(), Rejection> {
         match (self, op.role, &op.signature.output) {
+            (
+                Self::Container(id),
+                Role::Container,
+                Product::Semantic {
+                    view: View::Collection {},
+                },
+            ) if matches!(&op.signature.input, View::Archive { contract } if contract.id == id.id) =>
+            {
+                if !matches!(&op.signature.input, View::Archive { contract } if contract.as_ref() == id)
+                {
+                    return Err(Rejection::ContractMajor);
+                }
+                if !op
+                    .signature
+                    .requires
+                    .contains(&RuntimeOp::ContainerNamespace)
+                {
+                    return Err(Rejection::Runtime("missing container_namespace".into()));
+                }
+            }
             (
                 Self::FilesystemNamespace,
                 Role::Source,
@@ -399,9 +425,13 @@ impl Session<'_> {
             let id = &descriptor.provider.id;
             for op in &descriptor.provider.operations {
                 let rejection = match req.target.matches(op) {
-                    Err(Rejection::Shape) => {
+                    Err(reason)
+                        if reason == Rejection::Shape
+                            || matches!(req.target, Target::Container(_))
+                                && reason != Rejection::Nonmatch =>
+                    {
                         matching = true;
-                        Some(Rejection::Shape)
+                        Some(reason)
                     }
                     Err(reason) => Some(reason),
                     Ok(()) => {

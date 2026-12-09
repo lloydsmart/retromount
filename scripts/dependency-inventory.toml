@@ -3,7 +3,7 @@ protocol = """
 itoa memchr proc-macro2 quote semver serde serde_core serde_derive serde_json syn unicode-ident zmij
 """
 # Independently audited standalone provider packages.
-providers = ["retromount-filesystem-provider", "retromount-basic-provider", "retromount-logical-iso-provider", "retromount-cue-bin-provider", "retromount-native-chd-provider", "retromount-fixture-provider"]
+providers = ["retromount-zip-provider", "retromount-filesystem-provider", "retromount-basic-provider", "retromount-logical-iso-provider", "retromount-cue-bin-provider", "retromount-native-chd-provider", "retromount-fixture-provider"]
 
 # Shared JSON wire dependencies for the standalone providers.
 provider = """
@@ -24,9 +24,11 @@ winapi-x86_64-pc-windows-gnu windows-link windows-sys winnow zerocopy zerocopy-d
 zmij
 """
 
-[migration]
-# Remove with host ZIP enumeration and member access (Phase 7G2).
+[provider_codecs]
+# Only below the ZIP provider's direct zip edge.
 zip = """
+bitflags cfg-if cfg_aliases equivalent hashbrown indexmap libc log memchr nix pkg-config
+proc-macro2 quote rustversion syn unicode-ident windows-link windows-sys
 adler2 aes block-buffer bumpalo bzip2 cc cipher cmov const-oid constant_time_eq cpubits
 cpufeatures crc32fast crypto-common ctutils deflate64 deranged digest find-msvc-tools
 flate2 getrandom hmac hybrid-array inout jobserver js-sys libbz2-rs-sys lzma-rust2
@@ -36,6 +38,7 @@ wasm-bindgen-macro wasm-bindgen-macro-support wasm-bindgen-shared wit-bindgen ze
 zeroize_derive zip zlib-rs zopfli zstd zstd-safe zstd-sys
 """
 
+[migration]
 # Remove with the host CHD decoder and native binding (Phase 7H4).
 chd = """
 adler2 arrayvec bitreader byteorder chd claxon crc crc-catalog fearless_simd flate2

@@ -29,6 +29,7 @@ host. All members use the root `Cargo.lock` and release profile.
 | --- | --- |
 | `retromount` (root) | CLI, process management, host/wire conversions, presentation, readers and VFS |
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
+| `crates/zip-provider` | Production container for brokered archives, checked member slices and replay readers. |
 | `crates/filesystem-provider` | Production source for file and directory enumeration, scoped companion lookup and sibling names. |
 | `crates/basic-provider` | Production native encoder for source bytes, ROM, text, source-backed discs and M3U. |
 | `crates/cue-bin-provider` | Production native encoder for the complete track-aware DuckStation CUE/BIN set and optional SBI. |
@@ -40,6 +41,7 @@ Build the executables independently.
 
 ```bash
 cargo build --locked -p retromount --bin retromount
+cargo build --locked -p retromount-zip-provider
 cargo build --locked -p retromount-filesystem-provider
 cargo build --locked -p retromount-basic-provider
 cargo build --locked -p retromount-logical-iso-provider
@@ -79,11 +81,10 @@ to review the host graph before editing the inventory.
 
 | Temporary host edge | Codec and format dependencies | Remove when |
 | --- | --- | --- |
-| `zip` | DEFLATE, bzip2, LZMA, PPMd, Zstandard and ZIP cryptography | G2 moves ZIP enumeration, naming and member access to the container provider. |
 | `chd` | FLAC (`claxon`), Zstandard (`zrip` family), DEFLATE and LZMA | H4 moves CHD decoding and the native binding to the decoder provider. |
 
 The inventory lists the exact additional names for each exception. A direct
-host dependency on a codec from either list fails the check. Remove each
+host dependency on a codec from the codec list fails the check. Remove each
 exception at its cutover and retain shared dependencies only where still needed.
 
 ### Development installation (Linux)
@@ -99,8 +100,8 @@ python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
 The stage contains the host under `bin/` and the standard data under
-`share/retromount/catalog/`. Under `lib/retromount/providers/`, the five
-production bundles are `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
+`share/retromount/catalog/`. Under `lib/retromount/providers/`, the six
+production bundles are `zip/`, `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
 and `native-chd/`. The same directory contains the test-only `inline-fixture/`
 bundle. Executables have mode 0755 and data files 0644.
 The stager lists every asset explicitly and requires a fresh prefix.
@@ -111,10 +112,15 @@ empty PATH and isolated user data. It checks each presentation by alias, ID
 and file, removes the profiles from a copy to test the diagnostic, verifies
 the native serving generation and checks the exact IPC v1 fixture bytes.
 Cargo sets absolute catalogue and provider roots for the checkout. Run
-`just dev-provider` after provider changes. `just test` stages all five production bundles before
+`just dev-provider` after provider changes. `just test` stages all six production bundles before
 testing. Direct host invocations can select both roots with `--catalogue-root`
 and `--provider-root` or run from an installed prefix.
 [Native provider contract](docs/architecture/native-provider-protocol.md)
+
+ZIP container selection accepts `--prefer-container ID` and
+`--pin-container PROVIDER/OPERATION`. The corresponding view settings are
+`provider_policy.preferred_container` and `provider_policy.container_pin`.
+Inspect JSON records the selected operation and generation under `source_binding`.
 
 Filesystem source selection uses the configured provider roots. Set
 `provider_policy.preferred_source` to a provider ID or `provider_policy.source_pin`

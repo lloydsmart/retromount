@@ -35,6 +35,9 @@ struct Pending {
 }
 #[derive(Clone, Copy)]
 enum Expect {
+    Archive,
+    ArchivePage,
+    Member,
     Namespace,
     Render(usize),
     Export,
@@ -203,7 +206,7 @@ impl Serving {
         mut child: impl FnMut(Upstream) -> io::Result<Vec<u8>>,
     ) -> io::Result<(u64, Frame)> {
         let body = match &request {
-            Request::Render { .. } | Request::Namespace { .. } => {
+            Request::Render { .. } | Request::Namespace { .. } | Request::ArchivePage { .. } => {
                 // Serialize directly into a fixed, admitted control buffer. Long
                 // track/index tables cannot grow it or be transmitted partially.
                 let limit = (self.limits.control_bytes as usize).min(match &request {
@@ -233,6 +236,9 @@ impl Serving {
             }
         };
         let expect = match request {
+            Request::BindArchive { .. } => Expect::Archive,
+            Request::ArchivePage { .. } => Expect::ArchivePage,
+            Request::OpenMember { .. } => Expect::Member,
             Request::Namespace { .. } => Expect::Namespace,
             Request::Read { count, .. } => Expect::Read(count),
             Request::Render { artifact } => Expect::Render(artifact.control_ceiling()),
@@ -453,14 +459,19 @@ impl Dispatcher {
             (Kind::Failed, _)
             | (
                 Kind::Reply,
-                Expect::Namespace
+                Expect::Archive
+                | Expect::ArchivePage
+                | Expect::Member
+                | Expect::Namespace
                 | Expect::Render(_)
                 | Expect::Export
                 | Expect::Open
                 | Expect::Release,
             ) => Ok(()),
             (Kind::Bytes, Expect::Read(n)) if h.length > 0 && h.length <= n => Ok(()),
-            (Kind::Upstream, Expect::Read(_)) if p.last_child.checked_add(1) == Some(h.child) => {
+            (Kind::Upstream, Expect::Read(_) | Expect::Archive)
+                if p.last_child.checked_add(1) == Some(h.child) =>
+            {
                 Ok(())
             }
             _ => Err(invalid()),
@@ -495,6 +506,8 @@ impl Dispatcher {
                     Expect::Render(retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL)
                 ) {
                     check_reply_complexity(&frame.body, 8192)?;
+                } else if matches!(p.expect, Expect::ArchivePage) {
+                    check_reply_complexity(&frame.body, 2048)?;
                 } else if matches!(p.expect, Expect::Namespace) {
                     check_reply_complexity(&frame.body, 1024)?;
                 }
@@ -504,7 +517,14 @@ impl Dispatcher {
                     (
                         Expect::Namespace,
                         Reply::SourcePage { .. } | Reply::SourceError { .. }
-                    ) | (Expect::Render(_), Reply::Rendered { .. })
+                    ) | (
+                        Expect::Archive,
+                        Reply::ArchiveBound { .. } | Reply::SourceError { .. }
+                    ) | (
+                        Expect::ArchivePage,
+                        Reply::ArchivePage { .. } | Reply::SourceError { .. }
+                    ) | (Expect::Member, Reply::MemberOpened { .. })
+                        | (Expect::Render(_), Reply::Rendered { .. })
                         | (Expect::Export, Reply::Exported { .. })
                         | (Expect::Open, Reply::Opened)
                         | (Expect::Release, Reply::Released)

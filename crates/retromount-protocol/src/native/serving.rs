@@ -29,6 +29,20 @@ pub struct Offer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    BindArchive {
+        operation: String,
+        archive: Offer,
+    },
+    ArchivePage {
+        namespace: u64,
+        query: super::container::Query,
+        offset: u32,
+    },
+    OpenMember {
+        namespace: u64,
+        member: u32,
+        mode: Mode,
+    },
     Namespace {
         operation: String,
         namespace: u64,
@@ -63,6 +77,20 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    ArchiveBound {
+        namespace: u64,
+        total: u32,
+        dependency: u8,
+    },
+    ArchivePage {
+        page: super::container::Page,
+    },
+    MemberOpened {
+        namespace: u64,
+        member: u32,
+        length: u64,
+        mode: Mode,
+    },
     SourcePage {
         page: super::source::Page,
     },

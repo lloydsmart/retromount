@@ -100,6 +100,170 @@ impl Peer {
     }
     fn work(&self, id: u64, request: Request, cancel: &AtomicBool) -> io::Result<(Kind, Vec<u8>)> {
         let reply = match request {
+            Request::BindArchive { operation, archive } => {
+                if !self
+                    .operations
+                    .iter()
+                    .any(|op| op.id == operation && op.role == Role::Container)
+                {
+                    return Err(invalid());
+                }
+                self.wait("archive", id, cancel)?;
+                if self.case == "exit-archive" {
+                    std::process::exit(17);
+                }
+                if self.case == "ungranted-archive" {
+                    let (send, recv) = mpsc::sync_channel(1);
+                    self.state
+                        .lock()
+                        .unwrap()
+                        .active
+                        .get_mut(&id)
+                        .unwrap()
+                        .callback = Some((1, 1, send));
+                    self.send(
+                        Kind::Upstream,
+                        id,
+                        1,
+                        serde_json::to_vec(&Upstream {
+                            dependency: 1,
+                            offset: 0,
+                            count: 1,
+                        })?,
+                    )?;
+                    if recv.recv().map_err(|_| invalid())?.header.kind != Kind::UpstreamFailed {
+                        return Err(invalid());
+                    }
+                }
+                self.state.lock().unwrap().exports.insert(
+                    id,
+                    Export {
+                        length: archive.length,
+                        mode: Mode::Replay,
+                        upstream: Some(0),
+                    },
+                );
+                if matches!(
+                    self.case.as_str(),
+                    "missing-dependency" | "duplicate-dependency"
+                ) {
+                    let extra = if self.case == "duplicate-dependency" {
+                        r#","dependency":0,"dependency":0"#
+                    } else {
+                        ""
+                    };
+                    return Ok((
+                        Kind::Reply,
+                        format!(
+                            r#"{{"result":"archive_bound","namespace":{id},"total":1{extra}}}"#
+                        )
+                        .into_bytes(),
+                    ));
+                }
+                Reply::ArchiveBound {
+                    namespace: id + u64::from(self.case == "foreign-archive"),
+                    total: 1,
+                    dependency: u8::from(self.case == "foreign-dependency"),
+                }
+            }
+            Request::ArchivePage {
+                namespace,
+                offset,
+                query,
+            } => {
+                use retromount_protocol::native::container::{Backing, Member, Page, Query};
+                self.wait("archive-page", id, cancel)?;
+                if self.case == "exit-archive-page" {
+                    std::process::exit(17);
+                }
+                let length = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .exports
+                    .get(&namespace)
+                    .ok_or_else(invalid)?
+                    .length;
+                let cue = self.case.contains("lease") || self.case == "changed-lookup";
+                let name = if cue { "disc.cue" } else { "sample.txt" };
+                let mut member = Member {
+                    id: 0,
+                    decoded: name.into(),
+                    key: name.into(),
+                    length,
+                    mode: Mode::Replay,
+                    dependency: 0,
+                    backing: Backing::Reader {},
+                };
+                match self.case.as_str() {
+                    "foreign-member" => member.id = 1,
+                    "foreign-member-dependency" => member.dependency = 1,
+                    "bad-key" => member.key = "../other".into(),
+                    "bad-mode" => member.mode = Mode::RandomAccess,
+                    "oversized-member" => member.decoded = "x".repeat(65536),
+                    "slice-overflow" | "slice-past-end" => {
+                        member.mode = Mode::RandomAccess;
+                        member.backing = Backing::Slice {
+                            offset: if self.case == "slice-overflow" {
+                                u64::MAX
+                            } else {
+                                1
+                            },
+                        };
+                    }
+                    "changed-lookup" if matches!(query, Query::Resolve { .. }) => {
+                        member.length += 1
+                    }
+                    _ => (),
+                }
+                let mut page = Page {
+                    namespace,
+                    offset,
+                    total: 1,
+                    next: None,
+                    entries: vec![member],
+                };
+                match self.case.as_str() {
+                    "page-namespace" => page.namespace += 1,
+                    "stale-page" => page.offset += 1,
+                    "missing-member" => page.entries.clear(),
+                    "no-progress" => {
+                        page.entries.clear();
+                        page.next = Some(0);
+                    }
+                    "duplicate-id" => page.entries.push(page.entries[0].clone()),
+                    "excess-page" => page.entries.resize(65, page.entries[0].clone()),
+                    _ => (),
+                }
+                Reply::ArchivePage { page }
+            }
+            Request::OpenMember {
+                namespace,
+                member,
+                mode,
+            } => {
+                self.wait("member-lease", id, cancel)?;
+                if self.case == "exit-lease" {
+                    std::process::exit(17);
+                }
+                let mut state = self.state.lock().unwrap();
+                let length = state.exports.get(&namespace).ok_or_else(invalid)?.length;
+                state.leases.insert(
+                    id,
+                    Lease {
+                        export: namespace,
+                        mode,
+                        next: 0,
+                        reads: 0,
+                    },
+                );
+                Reply::MemberOpened {
+                    namespace,
+                    member: member + u32::from(self.case == "foreign-lease-member"),
+                    length: length + u64::from(self.case == "wrong-lease-length"),
+                    mode,
+                }
+            }
             Request::Namespace {
                 operation,
                 namespace,
@@ -344,13 +508,20 @@ impl Peer {
                     if self.case == "gate-chain" {
                         self.barrier("decoder-ready", id, "callbacks")?;
                     }
-                    if self.case == "foreign-callback" {
+                    if matches!(
+                        self.case.as_str(),
+                        "foreign-callback" | "archive-read-foreign"
+                    ) {
                         dependency = 247;
                     }
                     let up = Upstream {
                         dependency,
                         offset,
-                        count,
+                        count: match self.case.as_str() {
+                            "archive-read-oversized" => MAX_READ as u32 + 1,
+                            "archive-read-zero" => 0,
+                            _ => count,
+                        },
                     };
                     let (send, recv) = mpsc::sync_channel(1);
                     self.state
@@ -359,7 +530,7 @@ impl Peer {
                         .active
                         .get_mut(&id)
                         .unwrap()
-                        .callback = Some((1, count, send));
+                        .callback = Some((1, up.count, send));
                     self.send(Kind::Upstream, id, 1, serde_json::to_vec(&up)?)?;
                     self.mark("upstream", id)?;
                     if self.case == "overlap-callback" {
@@ -371,6 +542,17 @@ impl Peer {
                     let frame = recv.recv().map_err(|_| invalid())?;
                     match frame.header.kind {
                         Kind::UpstreamBytes => frame.body,
+                        Kind::UpstreamFailed
+                            if matches!(
+                                self.case.as_str(),
+                                "archive-read-foreign"
+                                    | "archive-read-oversized"
+                                    | "archive-read-zero"
+                            ) =>
+                        {
+                            self.mark("rejected-callback-returning-bytes", id)?;
+                            vec![42; count as usize]
+                        }
                         Kind::UpstreamFailed if self.case == "gate-failed-callback" => {
                             // Race a successful fallback against the host's terminal error.
                             self.wait("failed-callback", id, cancel)?;

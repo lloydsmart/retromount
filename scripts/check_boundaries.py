@@ -44,6 +44,8 @@ def violations(tree, policy, protocol_dir):
             continue
         if member == PROTOCOL or branch == PROTOCOL:
             allowed = policy["protocol"]
+        elif member == "retromount-zip-provider" and branch == "zip":
+            allowed = policy.get("zip", set())
         elif member in PROVIDERS:
             allowed = policy["provider"]
         elif member == HOST and branch in migrations:
@@ -62,6 +64,7 @@ def violations(tree, policy, protocol_dir):
 def main():
     policy = {k: set(INVENTORY[k].split()) for k in ("host", "provider", "protocol")}
     policy["migration"] = {k: set(v.split()) for k, v in INVENTORY["migration"].items()}
+    policy["zip"] = set(INVENTORY["provider_codecs"]["zip"].split())
     errors = []
     for package in (HOST, PROTOCOL, *PROVIDERS):
         errors.extend(violations(production_tree(ROOT, package), policy, ROOT / "crates" / PROTOCOL))

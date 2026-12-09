@@ -5,9 +5,9 @@ use crate::core::input_content::{InputAccess, InputContent};
 use crate::core::reader::Reader;
 use crate::core::reader_handle::ReaderHandle;
 use crate::core::source::SourceRef;
+use crate::input::{source::InputSource, zip_source::ZipInputSource};
 use crate::readers::dir_reader::DirReader;
 use crate::readers::stable_file::{CheckedReader, FileIdentity};
-use crate::readers::zip_entry::resolve_entry_index;
 use crate::readers::zip_reader::ZipReader;
 use std::io;
 use std::path::Path;
@@ -37,36 +37,43 @@ pub fn zip_entry_content(
     size: u64,
     access: InputAccess,
 ) -> io::Result<InputContent> {
-    Ok(zip_content(
-        Arc::new(FileIdentity::capture(archive_path)?),
-        entry_name,
+    let identity = FileIdentity::capture(archive_path)?;
+    let result = archive_member(archive_path, entry_name);
+    identity.check()?;
+    let error = match result {
+        Ok(input) if input.size == size && input.access == access => return Ok(input),
+        Ok(_) => io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP member extent or access changed",
+        ),
+        Err(e) => e,
+    };
+    // This facade historically reports member lookup errors on open.
+    let handle = ReaderHandle::new(format!("zip-entry:{entry_name}"), move || {
+        Err(io::Error::new(error.kind(), error.to_string()))
+    });
+    Ok(InputContent::with_mode(
         size,
-        access,
+        match access {
+            InputAccess::RandomAccess => Access::RandomAccess,
+            InputAccess::Sequential => Access::Replay,
+        },
+        handle,
     ))
 }
 
-fn zip_content(
-    identity: Arc<FileIdentity>,
-    entry_name: &str,
-    size: u64,
-    access: InputAccess,
-) -> InputContent {
-    let entry = entry_name.to_owned();
-    let handle = ReaderHandle::new(format!("zip-entry:{entry}"), move || {
-        let reader = ZipReader::from_identity(identity.clone(), &entry)?;
-        if reader.len() != size || reader.is_stored() != (access == InputAccess::RandomAccess) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "ZIP member extent or access changed",
-            ));
-        }
-        Ok(Box::new(reader))
-    });
-    let mode = match access {
-        InputAccess::RandomAccess => Access::RandomAccess,
-        InputAccess::Sequential => Access::Replay,
-    };
-    InputContent::with_mode(size, mode, handle)
+pub(crate) fn archive_member(path: &Path, name: &str) -> io::Result<InputContent> {
+    ZipInputSource::new(path)
+        .enumerate()?
+        .into_iter()
+        .find(|m| m.name == name)
+        .map(|m| m.content)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("ZIP entry '{name}' not found"),
+            )
+        })
 }
 
 /// Transitional locator for protocol v1 and standalone path-backed plans.
@@ -108,19 +115,7 @@ pub fn resolve_source_ref(source: &SourceRef) -> io::Result<InputContent> {
                 format!("invalid ZIP source ref: {raw}"),
             )
         })?;
-        let identity = Arc::new(FileIdentity::capture(Path::new(archive_path))?);
-        let file = identity.open()?;
-        let mut archive = zip::ZipArchive::new(file)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let index = resolve_entry_index(&archive, entry_name)?;
-        let entry = archive.by_index(index)?;
-        let access = if entry.compression() == zip::CompressionMethod::Stored {
-            InputAccess::RandomAccess
-        } else {
-            InputAccess::Sequential
-        };
-
-        return Ok(zip_content(identity, entry_name, entry.size(), access));
+        return archive_member(Path::new(archive_path), entry_name);
     }
 
     let path = raw

@@ -1,34 +1,33 @@
-use std::io;
-use std::path::{Path, PathBuf};
-
+//! Historical selected-ZIP facade. Enumeration always uses native resolution.
+use super::{
+    container_source::{ContainerInputSource, ZIP},
+    source::{InputSource, InputSourceKind},
+};
 use crate::core::source::SourceObject;
-use crate::core::source_resolver::namespace::SourceNamespace;
-use crate::input::source::{InputSource, InputSourceKind};
-
+use retromount_protocol::native::contracts::{ContainerId, Contract};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 #[derive(Debug, Clone)]
-pub struct ZipInputSource {
-    archive_path: PathBuf,
-}
-
+pub struct ZipInputSource(ContainerInputSource);
 impl ZipInputSource {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            archive_path: path.into(),
-        }
+        Self(ContainerInputSource::new(path.into(), ZIP.contract.clone()))
     }
-
     pub fn archive_path(&self) -> &Path {
-        &self.archive_path
+        self.0.archive_path()
     }
 }
-
 impl InputSource for ZipInputSource {
-    fn kind(&self) -> InputSourceKind {
-        InputSourceKind::Zip
+    fn container(&self) -> Option<(&Path, &Contract<ContainerId>)> {
+        self.0.container()
     }
-
-    fn enumerate(&self) -> Result<Vec<SourceObject>, io::Error> {
-        SourceNamespace::zip(&self.archive_path)?.zip_objects()
+    fn kind(&self) -> InputSourceKind {
+        self.0.kind()
+    }
+    fn enumerate(&self) -> io::Result<Vec<SourceObject>> {
+        self.0.enumerate()
     }
 }
 

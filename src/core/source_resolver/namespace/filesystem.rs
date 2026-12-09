@@ -172,7 +172,7 @@ pub(crate) fn enumerate(
     });
     let ns = SourceNamespace {
         root: Arc::new(Root::Filesystem(Arc::downgrade(&fs))),
-        owner: Some(fs.clone()),
+        owner: Some(Owner::Filesystem(fs.clone())),
         admission: None,
     };
     if let Some(preparation) = preparation {

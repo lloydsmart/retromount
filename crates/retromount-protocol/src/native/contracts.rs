@@ -57,10 +57,17 @@ pub enum View {
     // Empty struct variants make serde reject stray fields on parameterless views.
     OrderedPrimaries {},
     Collection {},
+    Archive {
+        contract: Box<Contract<ContainerId>>,
+    },
     SourceObject {},
-    Identified { format: Contract<InputFormatId> },
+    Identified {
+        format: Contract<InputFormatId>,
+    },
     Bytes {},
-    LogicalSectors { sector_size: NonZeroU32 },
+    LogicalSectors {
+        sector_size: NonZeroU32,
+    },
     NativeChd {},
     CdTracks {},
 }
@@ -93,6 +100,7 @@ pub enum Guarantee {
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeOp {
     FilesystemNamespace,
+    ContainerNamespace,
     BrokeredReads,
     CompleteSet,
     CheckInput,
@@ -178,6 +186,18 @@ impl Signature {
                     }))
         {
             return Err("filesystem_namespace requires collection to source_object");
+        }
+        if self.requires.contains(&RuntimeOp::ContainerNamespace)
+            && !(role == Role::Container
+                && matches!(self.input, View::Archive { .. })
+                && self.output
+                    == (Product::Semantic {
+                        view: View::Collection {},
+                    })
+                && self.requires.contains(&RuntimeOp::BrokeredReads)
+                && self.access == Mode::RandomAccess)
+        {
+            return Err("container_namespace requires a brokered random-access archive and collection product");
         }
         match (&self.output, role) {
             (Product::Representation { shape, .. }, Role::Encoder) => {

@@ -26,6 +26,15 @@ class BoundaryTests(unittest.TestCase):
             "2|serde v1", "1|zip v9", "2|codec v1 (proc-macro)",
         ), [])
 
+    def test_cutover_scopes_zip_codec_to_the_independent_container(self):
+        self.policy.update(migration={}, zip={"zip", "codec"})
+        zip_provider = "retromount-zip-provider"
+        self.assertEqual(self.check(f"0|{zip_provider} v1", "1|zip v9", "2|codec v1"), [])
+        for root in [HOST, PROTOCOL, FIXTURE]:
+            self.assertEqual(len(self.check(f"0|{root} v1", "1|zip v9", "2|codec v1")), 2)
+        self.assertTrue(self.check(f"0|{zip_provider} v1", "1|codec v1"))
+        self.assertTrue(self.check(f"0|{HOST} v1", "1|serde v1", "2|codec v1"))
+
     def test_negotiation_dependencies_remain_independent(self):
         inventory = tomllib.loads((Path(__file__).resolve().parent / "dependency-inventory.toml").read_text())
         self.policy["protocol"] = set(inventory["protocol"].split())

@@ -26,13 +26,12 @@ The namespace indexes the decoded file names once per admission. It preserves
 the exact decoded name for opening the member. Relative lookup resolves dot
 and parent components within the archive. Names that reach the same lookup
 location are ambiguous and fail admission. A member
-open scans central-directory names to verify uniqueness. Compressed reads use
-the selected index in that open archive and replay the stream to the requested
-offset. Stored reads use a checked byte window on the open file.
+open selects its enumerated member ID in the retained namespace. The installed
+ZIP provider replays the selected codec stream for compressed members. Stored
+reads use a checked byte window of the original brokered archive.
 
-The ZIP library determines how duplicate identical raw-name records are
-exposed. Retromount checks all decoded names exposed by the library.
-The local broker checks backing identity on future opens and reads.
+The provider visits central-directory records individually, including duplicate
+raw names. Each published member retains the original archive identity.
 [Local source stability](architecture/adr-015-host-brokered-content.md#stability-of-live-reads)
 
 ## Regression coverage

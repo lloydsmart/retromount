@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/retromount-protocol", "crates/fixture-provider", "crates/basic-provider", "crates/logical-iso-provider", "crates/cue-bin-provider", "crates/native-chd-provider", "crates/filesystem-provider"]
+members = ["crates/retromount-protocol", "crates/fixture-provider", "crates/basic-provider", "crates/logical-iso-provider", "crates/cue-bin-provider", "crates/native-chd-provider", "crates/filesystem-provider", "crates/zip-provider"]
 default-members = ["."]
 resolver = "2"
 
@@ -25,7 +25,6 @@ serde_yaml = "0.9"
 log = "0.4"
 env_logger = "0.11.10"
 thiserror = "2.0"                                        # For custom error types
-zip = "9"
 chd = "0.4.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -38,6 +37,7 @@ libc = "0.2"
 windows-sys = { version = "0.101", features = ["Win32_System_Pipes", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+zip = "9"
 tempfile = "3.27"
 
 [package.metadata.deb]

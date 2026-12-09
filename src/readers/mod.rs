@@ -5,5 +5,4 @@ pub mod interleaved_sector_reader;
 pub mod range_reader;
 pub mod raw_cd_sector_reader;
 pub(crate) mod stable_file;
-pub(crate) mod zip_entry;
 pub mod zip_reader;

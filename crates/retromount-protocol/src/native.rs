@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 pub mod artifact;
+pub mod container;
 pub mod contracts;
 pub use contracts::{Contract, RuntimeOp, Signature};
 

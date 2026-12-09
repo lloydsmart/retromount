@@ -421,3 +421,90 @@ fn open_compressed_member_rejects_changed_archive_before_replay() {
     );
     assert_invalid(ZipReader::open(&path, "café.rom"));
 }
+
+#[test]
+fn control_characters_are_literal_member_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("control.zip");
+    let name = "roms/line\nbreak\t\u{1f}.nes";
+    fs::write(
+        &path,
+        archive(&[Entry {
+            name: name.as_bytes(),
+            utf8: true,
+            deflate: true,
+            data: b"payload",
+        }]),
+    )
+    .unwrap();
+    let objects = ZipInputSource::new(&path).enumerate().unwrap();
+    assert_eq!(objects[0].name, name);
+    assert_reads(&mut ZipReader::open(&path, name).unwrap(), b"payload");
+    assert_reads(
+        resolve_source_ref(&source(&path, name))
+            .unwrap()
+            .open()
+            .unwrap()
+            .as_mut(),
+        b"payload",
+    );
+}
+
+#[test]
+fn stored_geometry_cannot_reach_a_neighbouring_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overlap.zip");
+    let mut data = archive(&[
+        Entry {
+            name: b"first",
+            utf8: false,
+            deflate: false,
+            data: b"1234",
+        },
+        Entry {
+            name: b"second",
+            utf8: false,
+            deflate: false,
+            data: b"other",
+        },
+    ]);
+    let central = data.windows(4).position(|x| x == b"PK\x01\x02").unwrap();
+    for size in [18, 22, central + 20, central + 24] {
+        data[size..size + 4].copy_from_slice(&5u32.to_le_bytes());
+    }
+    fs::write(&path, data).unwrap();
+    assert_eq!(
+        ZipInputSource::new(&path).enumerate().unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn standalone_reader_validates_the_bound_namespace_before_exact_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("aliases.zip");
+    let entries = ["track.bin", "./track.bin", "unrelated.nes"].map(|name| Entry {
+        name: name.as_bytes(),
+        utf8: false,
+        deflate: false,
+        data: b"payload",
+    });
+    fs::write(&path, archive(&entries)).unwrap();
+    assert_invalid(ZipInputSource::new(&path).enumerate());
+    assert_invalid(ZipReader::open(&path, "unrelated.nes"));
+}
+
+#[test]
+fn identical_raw_names_are_ambiguous() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("raw-duplicate.zip");
+    let entries = [b"first", b"other"].map(|data| Entry {
+        name: b"same",
+        utf8: false,
+        deflate: false,
+        data,
+    });
+    fs::write(&path, archive(&entries)).unwrap();
+    assert_invalid(ZipInputSource::new(&path).enumerate());
+    assert_invalid(ZipReader::open(&path, "same"));
+}

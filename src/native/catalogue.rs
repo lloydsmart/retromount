@@ -75,6 +75,34 @@ pub struct Identity<I> {
     pub name: String,
 }
 
+/// A standard container may be selected by a case-insensitive filename extension.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerDefinition {
+    pub schema_version: u16,
+    pub contract: Contract<ContainerId>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
+}
+
+impl Definition for ContainerDefinition {
+    type Id = ContainerId;
+    fn validate(&self) -> Result<&Contract<Self::Id>, &'static str> {
+        if self.name.trim().is_empty() {
+            return Err("container definition requires a name");
+        }
+        if self
+            .extension
+            .as_ref()
+            .is_some_and(|e| e.is_empty() || !e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err("expected an alphanumeric container extension");
+        }
+        Ok(&self.contract)
+    }
+}
+
 use crate::core::content::DiscMedia;
 use crate::output::v2::PresentationSpec;
 
@@ -421,7 +449,7 @@ pub enum DefinitionError {
 pub struct Catalogue {
     pub(super) roots: Vec<Root>,
     pub representations: Definitions<RepresentationId, Representation>,
-    pub containers: Definitions<ContainerId, Identity<ContainerId>>,
+    pub containers: Definitions<ContainerId, ContainerDefinition>,
     pub inputs: Definitions<InputFormatId, Identity<InputFormatId>>,
     pub platforms: Definitions<PlatformId, Identity<PlatformId>>,
     pub presentations: Definitions<PresentationId, PresentationSpec>,
@@ -676,6 +704,11 @@ impl Catalogue {
             ));
         }
         let check_view = |view: &View| {
+            if let View::Archive { contract } = view {
+                self.containers
+                    .get(contract)
+                    .map_err(|e| format!("{e:?} container {contract:?}"))?;
+            }
             if let View::Identified { format } = view {
                 self.inputs
                     .get(format)

@@ -15,6 +15,10 @@ use std::num::NonZeroU32;
 
 pub enum BoundInput<'a> {
     Collection,
+    Archive(
+        retromount_protocol::native::Contract<retromount_protocol::native::contracts::ContainerId>,
+        &'a InputContent,
+    ),
     Bytes(&'a InputContent),
     OrderedPrimaries(&'a [String]),
     Identified {
@@ -178,6 +182,13 @@ impl BoundInput<'_> {
         let mut extents = vec![];
         let mut references = vec![];
         let (mut facts, sbi) = match self {
+            Self::Archive(contract, content) => {
+                let mut authority = Self::Bytes(content).validate()?;
+                authority.facts.view = View::Archive {
+                    contract: Box::new(contract.clone()),
+                };
+                return Ok(authority);
+            }
             Self::Collection => (
                 BoundView {
                     view: View::Collection {},

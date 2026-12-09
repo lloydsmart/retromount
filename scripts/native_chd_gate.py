@@ -78,7 +78,8 @@ def verify_mount(host, work, env, source, expected):
     previous = signal.signal(signal.SIGALRM, expired)
     try:
         signal.alarm(60)
-        check_mount(host, work, env, source, ["--presentation", "duckstation"], expected, traverse)
+        check_mount(host, work, env, source, ["--presentation", "duckstation"], expected, traverse,
+                    retained=("retromount-zip-provider",) if source.suffix == ".zip" else ())
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
