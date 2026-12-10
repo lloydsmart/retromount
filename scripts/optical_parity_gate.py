@@ -38,7 +38,7 @@ def sector(i, mode, form2=False):
     return (header + b"\2" + sub * 2 + payload).ljust(2352, b"\0")
 
 
-def write_chd(path, tracks, form2=(), malformed=None, overrides=None):
+def write_chd(path, tracks, form2=(), malformed=None, overrides=None, postgap=0):
     """V4, independent deflate hunks. Each track begins on a four-frame boundary."""
     hunk_frames = 8
     stride = 2448
@@ -58,7 +58,7 @@ def write_chd(path, tracks, form2=(), malformed=None, overrides=None):
     metadata = []
     for number, (mode, frames, gap, stored, sub) in enumerate(tracks, 1):
         pgtype = ("V" if stored else "") + mode
-        metadata.append(f"TRACK:{number} TYPE:{mode} SUBTYPE:{sub} FRAMES:{frames} PREGAP:{gap} PGTYPE:{pgtype} PGSUB:NONE POSTGAP:0\0".encode())
+        metadata.append(f"TRACK:{number} TYPE:{mode} SUBTYPE:{sub} FRAMES:{frames} PREGAP:{gap} PGTYPE:{pgtype} PGSUB:NONE POSTGAP:{postgap}\0".encode())
         for i in range((frames + 3) // 4 * 4):
             data = sector(i, mode, i in form2)
             if overrides and i in overrides:
@@ -293,6 +293,57 @@ def reference(prefix, work):
                 retained=["retromount-cue-decoder-provider"], empty_directories=["DVD"])
 
 
+def reject_postgap(host, work):
+    tracks = [("MODE1", 19, 0, False, "NONE")]
+    for ext, writer, decoder in [("cue", write_cue, "retromount.cue-decoder/cd"),
+                                 ("chd", write_chd, "retromount.chd-decoder/disc")]:
+        root = work / f"postgap-{ext}"
+        root.mkdir()
+        writer(root / f"Album (Disc 1).{ext}", tracks)
+        second = root / f"Album (Disc 2).{ext}"
+        if ext == "cue":
+            write_cue(second, tracks)
+            with second.open("a") as sheet:
+                sheet.write("    POSTGAP 00:00:01\n")
+        else:
+            write_chd(second, tracks, postgap=1)
+        archive = root.with_suffix(".zip")
+        with ZipFile(archive, "w", ZIP_STORED) as members:
+            for path in sorted(root.iterdir()):
+                members.write(path, path.name)
+        for source in (root, archive):
+            for layout in ("duckstation", "opl"):
+                result = inspect(host, source, layout)
+                require(result.returncode and not result.stdout and decoder in result.stderr
+                        and "postgap" in result.stderr.lower(), (source, layout, result.stderr))
+                if ext == "cue":
+                    require(second.name in result.stderr and "CUE line 4" in result.stderr, result.stderr)
+
+
+def reject_malformed_cue_timing(host, work):
+    sheet = work / "Timing.cue"
+    archive = work / "timing.zip"
+    # An unavailable BIN makes a premature companion lookup fail with a different diagnostic.
+    header = 'FILE "unavailable.bin" BINARY\n  TRACK 01 MODE1/2048\n'
+    index = "    INDEX 01 00:00:00\n"
+    for timing, diagnostic in [
+        ("PREGAP 00:00:01\npReGaP 00:00:02\n" + index, "CUE line 4: duplicate PREGAP"),
+        ("PREGAP 00:00:01\nPREGAP 00:00:01\n" + index, "CUE line 4: duplicate PREGAP"),
+        ("PREGAP 00:00:00\nPREGAP 00:00:00\n" + index, "CUE line 4: duplicate PREGAP"),
+        (index + "pReGaP\n", "CUE line 4: invalid PREGAP directive"),
+        (index + "iNdEx\n", "CUE line 4: invalid INDEX directive"),
+    ]:
+        sheet.write_text(header + timing)
+        with ZipFile(archive, "w", ZIP_STORED) as members:
+            members.write(sheet, sheet.name)
+        for source in (sheet, archive):
+            for layout in ("opl", "duckstation"):
+                result = inspect(host, source, layout)
+                require(result.returncode and not result.stdout and sheet.name in result.stderr
+                        and "retromount.cue-decoder/cd" in result.stderr and diagnostic in result.stderr,
+                        (source, layout, timing, result.stderr))
+
+
 def mixed_game(host, work):
     for ext, writer in [("cue", write_cue), ("chd", write_chd)]:
         root = work / ext
@@ -424,6 +475,8 @@ def run(work):
     fixtures = work / "cases"
     inputs(fixtures)
     check_matrix(host, fixtures)
+    reject_postgap(host, work)
+    reject_malformed_cue_timing(host, work)
     known_compatibility_profile(host, prefix, work, fixtures)
     dvd_controls(host, work)
     track_only_mounts(host, work, fixtures, env)

@@ -901,6 +901,13 @@ Track grants have independent lengths, provenance and access modes. An
 encoder consumes normalized `cd_tracks` later. The host chooses one decoder
 for the established input contract before starting any of the following requests.
 
+The CUE decoder preserves indexes and declared and file-backed pregaps.
+Each track may declare one `PREGAP`, including a zero duration. A second
+declaration or an `INDEX` or `PREGAP` directive without arguments fails parsing.
+The track contract has no postgap field. During sheet parsing the decoder
+rejects every `POSTGAP` directive, including zero, missing or malformed
+durations, and reports the sheet name and line number.
+
 Every staged request has `op: optical` and an `action` tagged by `stage`.
 Success uses `result: optical` and an `outcome` tagged by `stage`.
 The ordinary correlated frames, callback ceiling and management lane apply.

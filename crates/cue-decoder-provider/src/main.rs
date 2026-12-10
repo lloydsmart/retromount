@@ -65,7 +65,8 @@ impl State {
                 let files = cue::parse_cue(
                     std::str::from_utf8(&bytes)
                         .map_err(|_| disc::data("stream did not contain valid UTF-8"))?,
-                )?;
+                )
+                .map_err(|error| io::Error::new(error.kind(), format!("{name:?}: {error}")))?;
                 disc::check(&files)?;
                 let count = files.len() as u8;
                 let (title, disc_number) = disc_name::parse_disc_info_from_name(
