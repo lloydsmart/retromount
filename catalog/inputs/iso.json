@@ -5,5 +5,6 @@
     "major": 1
   },
   "name": "iso",
-  "default_product": null
+  "default_product": null,
+  "optical_product": "cooked_disc"
 }

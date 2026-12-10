@@ -1,12 +1,17 @@
 //! Collect independent observations and adopt only a complete original extent.
 use super::{
     admission,
-    resolution::{BoundInput, Outcome, Request as Resolve, Selected, Target},
+    catalogue::OpticalProduct,
+    render::Execution,
+    resolution::{BoundInput, Outcome, Rejection, Request as Resolve, Selected, Target},
     Binding, BoundOperation, Session, Status,
 };
 use crate::{
     core::{
-        content::{BytesContent, ContentId, DecodedContent, DecodedRomContent, TextContent},
+        content::{
+            BytesContent, ContentId, DecodedContent, DecodedDiscContent, DecodedRomContent,
+            TextContent,
+        },
         source::SourceObject,
     },
     input::identity_resolution::{recognize, Evidence, IdentificationError, Identified},
@@ -93,8 +98,7 @@ impl Recognizer<'_> {
                 if &evidence.identity != self.format
                     || evidence.observation.trim().is_empty()
                     || evidence.observation.len() > MAX_OBSERVATION
-                    || product != definition.default_product
-                        && !product.is_some_and(|p| definition.alternate_products.contains(&p))
+                    || !definition.allows_product(product)
                 {
                     return Err(io::Error::other(
                         "malformed or unadvertised recognition evidence",
@@ -270,12 +274,12 @@ impl Session<'_> {
         })
     }
 
-    pub(super) fn resolve_decoder(
+    fn resolve_decoder(
         &self,
         object: &SourceObject,
         identified: &Identified,
-        output: View,
-    ) -> io::Result<(Binding, super::render::Execution)> {
+        target: Target,
+    ) -> io::Result<Option<(Binding, Execution)>> {
         let policy = self
             .decoder_policies
             .get(&identified.identity)
@@ -283,10 +287,7 @@ impl Session<'_> {
             .unwrap_or_default();
         let (report, selected) = self.resolve_execution(
             Resolve {
-                target: Target::Decode {
-                    identity: identified.identity.clone(),
-                    output: output.clone(),
-                },
+                target,
                 guarantees: [Guarantee::Lossless, Guarantee::OriginalExtent].into(),
             },
             BoundInput::Identified {
@@ -298,6 +299,9 @@ impl Session<'_> {
         );
         let (Outcome::Bound(binding), Some(Selected::Native(exec))) = (&report.outcome, selected)
         else {
+            if matches!(report.outcome, Outcome::RequiresMedia) {
+                return Ok(None);
+            }
             let candidates: Vec<_> = report
                 .candidates
                 .iter()
@@ -308,30 +312,77 @@ impl Session<'_> {
                 })
                 .map(|c| (&c.operation.id, &c.rejection))
                 .collect();
-            return Err(io::Error::other(format!(
-                "decoder for {}@{} ({output:?}): {:?}; pin {:?}; candidates {candidates:?}",
-                identified.identity.id,
-                identified.identity.major,
-                report.outcome,
-                report.policy.pin
-            )));
+            let access = candidates
+                .iter()
+                .any(|(_, r)| **r == Some(Rejection::Access));
+            let detail = if access {
+                "; input does not provide efficient random access"
+            } else {
+                ""
+            };
+            return Err(io::Error::new(
+                if access {
+                    io::ErrorKind::Unsupported
+                } else {
+                    io::ErrorKind::Other
+                },
+                format!(
+                    "decoder for {}@{} ({:?}): {:?}; pin {:?}; candidates {candidates:?}{detail}",
+                    identified.identity.id,
+                    identified.identity.major,
+                    report.request.target,
+                    report.outcome,
+                    report.policy.pin
+                ),
+            ));
         };
-        Ok((binding.clone(), exec))
+        Ok(Some((binding.clone(), exec)))
+    }
+
+    /// Only a disc reply can pass this boundary. Each protocol validates its
+    /// own geometry and grants before the caller enforces the profile's view.
+    pub(crate) fn optical_decode(
+        &self,
+        object: &SourceObject,
+        identified: &Identified,
+        product: Option<OpticalProduct>,
+        media: Option<DiscMedia>,
+    ) -> io::Result<Option<(Binding, DecodedDiscContent)>> {
+        let target = Target::OpticalDecode {
+            identity: identified.identity.clone(),
+            product,
+            media,
+        };
+        let Some((binding, exec)) = self.resolve_decoder(object, identified, target)? else {
+            return Ok(None);
+        };
+        let Product::Semantic { view } = &binding.operation.signature.output else {
+            return Err(invalid());
+        };
+        let disc = identified
+            .decode_with(&binding.operation.id, |identity| match view {
+                View::CookedDisc { media } => exec.cooked_decode(object, identity, *media),
+                View::DecodedCd {} => super::cue_disc::decode(&exec.operation, object, identity),
+                View::DecodedChd {} => super::chd_disc::decode(&exec.operation, object, identity),
+                _ => Err(invalid()),
+            })
+            .map_err(|e| io::Error::new(e.source.kind(), e))?;
+        Ok(Some((binding, disc)))
     }
 
     pub(crate) fn basic_decode(
         &self,
         object: &SourceObject,
-        recognition: &Recognition,
+        identified: &Identified,
+        product: BasicKind,
     ) -> io::Result<(Binding, Vec<DecodedContent>)> {
-        let identified = &recognition.identified;
-        let product = recognition.product.ok_or_else(|| {
-            io::Error::other(format!(
-                "no basic semantic product for {:?}",
-                identified.identity
-            ))
-        })?;
-        let (binding, exec) = self.resolve_decoder(object, identified, product.view())?;
+        let target = Target::Decode {
+            identity: identified.identity.clone(),
+            output: product.view(),
+        };
+        let (binding, exec) = self
+            .resolve_decoder(object, identified, target)?
+            .ok_or_else(invalid)?;
         let facts = exec.authority.facts.clone();
         let content = identified
             .decode_with(&binding.operation.id, |identity| {

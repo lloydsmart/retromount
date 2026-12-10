@@ -2,22 +2,18 @@
 use super::{
     intake::exchange,
     remote::optical::{outcome, projection, Inspection, Parsed},
-    Binding, BoundOperation, Session,
+    BoundOperation,
 };
-use crate::{
-    core::{
-        cd::*,
-        content::{ContentId, DecodedDiscContent},
-        content_broker::Access,
-        input_content::InputContent,
-        reader_handle::ReaderHandle,
-        source::SourceObject,
-    },
-    input::identity_resolution::Identified,
+use crate::core::{
+    cd::*,
+    content::{ContentId, DecodedDiscContent},
+    content_broker::Access,
+    input_content::InputContent,
+    reader_handle::ReaderHandle,
+    source::SourceObject,
 };
 use retromount_protocol::native::{
     artifact::SectorFormat,
-    contracts::View,
     intake::MAX_NAME,
     optical::{Action, Projection, RawMode, Result as Outcome, Track, MAX_TEXT, MAX_TRACKS},
     serving::{invalid, Offer, Request, MAX_READ},
@@ -332,23 +328,7 @@ pub(super) fn sidecar(
     }))
 }
 
-impl Session<'_> {
-    pub(crate) fn cue_decode(
-        &self,
-        object: &SourceObject,
-        id: &Identified,
-    ) -> io::Result<(Binding, DecodedDiscContent)> {
-        let (binding, exec) = self.resolve_decoder(object, id, View::DecodedCd {})?;
-        let content = id
-            .decode_with(&binding.operation.id, |identity| {
-                decode(&exec.operation, object, identity)
-            })
-            .map_err(|e| io::Error::new(e.source.kind(), e))?;
-        Ok((binding, content))
-    }
-}
-
-fn decode(
+pub(super) fn decode(
     op: &BoundOperation,
     object: &SourceObject,
     identity: &retromount_protocol::native::Contract<

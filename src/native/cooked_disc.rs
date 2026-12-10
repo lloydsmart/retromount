@@ -1,78 +1,59 @@
 //! Adopt a metadata-only optical product over the single admitted original.
-use super::{intake::exchange, Binding, Session};
-use crate::{
-    core::{
-        cd::{CdDisc, CdIndex, CdSectorFormat, CdTrack, CdTrackKind},
-        content::{ContentId, DecodedDiscContent, LogicalDisc},
-        source::SourceObject,
-    },
-    input::identity_resolution::Identified,
+use super::{intake::exchange, render::Execution};
+use crate::core::{
+    cd::{CdDisc, CdIndex, CdSectorFormat, CdTrack, CdTrackKind},
+    content::{ContentId, DecodedDiscContent, LogicalDisc},
+    source::SourceObject,
 };
 use retromount_protocol::native::{
     artifact::SectorFormat,
-    contracts::View,
+    contracts::{Contract, InputFormatId},
     intake::*,
     serving::{invalid, Mode, Offer, Reply, Request},
 };
 use std::io;
 
-impl Session<'_> {
-    pub(crate) fn cooked_decode(
+impl Execution {
+    pub(super) fn cooked_decode(
         &self,
         object: &SourceObject,
-        identified: &Identified,
+        identity: &Contract<InputFormatId>,
         media: DiscMedia,
-    ) -> io::Result<(Binding, DecodedDiscContent)> {
+    ) -> io::Result<DecodedDiscContent> {
         // Exercise the actual grant, including its stability check. A replayable
         // ZIP member cannot satisfy this precondition even with a strict pin.
-        object.content.open_random_access().map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!(
-                    "decoder for {}@{}: {e}",
-                    identified.identity.id, identified.identity.major
-                ),
-            )
-        })?;
-        let (binding, exec) =
-            self.resolve_decoder(object, identified, View::CookedDisc { media })?;
-        let facts = &exec.authority.facts;
+        object.content.open_random_access()?;
+        let facts = &self.authority.facts;
         let original = Offer {
             length: facts.length,
             mode: facts.access,
         };
-        let disc = identified
-            .decode_with(&binding.operation.id, |identity| {
-                match exchange(
-                    &exec.operation,
-                    Request::DecodeCookedDisc {
-                        operation: binding.operation.id.clone(),
-                        identity: identity.clone(),
-                        media,
-                        name: object.name.clone(),
-                        original: original.clone(),
-                    },
-                )? {
-                    Reply::DecodedCookedDisc { disc } => adopt(object, media, &original, disc),
-                    Reply::CookedRejected { reason } => Err(match reason {
-                        CookedRejection::Empty => io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "ISO image must not be empty",
-                        ),
-                        CookedRejection::PartialSector => io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "ISO size must contain whole 2048-byte sectors",
-                        ),
-                        CookedRejection::RequiresRandomAccess => io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "input does not provide efficient random access",
-                        ),
-                    }),
-                    _ => Err(invalid()),
+        match exchange(
+            &self.operation,
+            Request::DecodeCookedDisc {
+                operation: self.operation.operation.id.clone(),
+                identity: identity.clone(),
+                media,
+                name: object.name.clone(),
+                original: original.clone(),
+            },
+        )? {
+            Reply::DecodedCookedDisc { disc } => adopt(object, media, &original, disc),
+            Reply::CookedRejected { reason } => Err(match reason {
+                CookedRejection::Empty => {
+                    io::Error::new(io::ErrorKind::InvalidData, "ISO image must not be empty")
                 }
-            })
-            .map_err(|e| io::Error::new(e.source.kind(), e))?;
-        Ok((binding, disc))
+                CookedRejection::PartialSector => io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ISO size must contain whole 2048-byte sectors",
+                ),
+                CookedRejection::RequiresRandomAccess => io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "input does not provide efficient random access",
+                ),
+            }),
+            _ => Err(invalid()),
+        }
     }
 }
 

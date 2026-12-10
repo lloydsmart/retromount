@@ -2,7 +2,6 @@
 use crate::native::catalogue::RequiredOpticalView;
 use crate::{
     core::{content::DecodedContent, source::SourceObject},
-    input::identify::InputIdentity,
     native::{intake::Recognition, Binding, Session},
 };
 use retromount_protocol::native::contracts::{Contract, InputFormatId};
@@ -44,6 +43,7 @@ pub trait IntakeDecoder: Send + Sync {
 pub(crate) struct TypedDecoder {
     pub formats: BTreeSet<Contract<InputFormatId>>,
     pub required_optical_view: Option<RequiredOpticalView>,
+    pub explicit_format: bool,
     pub media: Option<crate::core::content::DiscMedia>,
 }
 
@@ -62,47 +62,49 @@ impl IntakeDecoder for TypedDecoder {
                 decoded: vec![],
             });
         }
-        let identity = InputIdentity::from_contract(&identified.identity);
-        let (binding, decoded) = if identity == InputIdentity::IsoDisc {
-            let Some(media) = self.media else {
+        let definition = session
+            .catalogue()
+            .inputs
+            .require(&identified.identity, "identified input")?;
+        if !definition.allows_product(recognition.product) {
+            return Err(io::Error::other(format!(
+                "unadvertised decoder product for {}@{}",
+                identified.identity.id, identified.identity.major
+            )));
+        }
+        let (binding, decoded) = if let Some(product) = recognition.product {
+            if definition.default_product.is_none() && self.required_optical_view.is_some() {
+                return Err(io::Error::other(format!("basic product {product:?} for {}@{} cannot satisfy the required logical disc view", identified.identity.id, identified.identity.major)));
+            }
+            session.basic_decode(object, identified, product)?
+        } else {
+            let Some((binding, disc)) = session.optical_decode(
+                object,
+                identified,
+                definition.optical_product,
+                self.media,
+            )?
+            else {
+                if self.explicit_format || self.required_optical_view.is_some() {
+                    return Err(io::Error::other(format!(
+                        "input context {}@{} requires explicit media",
+                        identified.identity.id, identified.identity.major
+                    )));
+                }
                 return Ok(DecodeOutcome {
                     admission: "requires_media",
                     binding: None,
                     decoded: vec![],
                 });
             };
-            let (binding, disc) = session.cooked_decode(object, identified, media)?;
-            (
-                DecoderBinding::Native(Box::new(binding)),
-                vec![DecodedContent::Disc(disc)],
-            )
-        } else if identity == InputIdentity::DiscImage {
-            let (binding, disc) = session.cue_decode(object, identified)?;
-            (
-                DecoderBinding::Native(Box::new(binding)),
-                vec![DecodedContent::Disc(disc)],
-            )
-        } else if identity == InputIdentity::ChdDisc {
-            let (binding, disc) = session.chd_decode(object, identified)?;
-            (
-                DecoderBinding::Native(Box::new(binding)),
-                vec![DecodedContent::Disc(disc)],
-            )
-        } else {
-            let (binding, decoded) = session.basic_decode(object, recognition)?;
-            (DecoderBinding::Native(Box::new(binding)), decoded)
-        };
-        if let Some(required) = self.required_optical_view {
-            let DecoderBinding::Native(selected) = &binding;
-            for product in &decoded {
-                if let DecodedContent::Disc(disc) = product {
-                    require_logical_disc(disc, identified, selected, required)?;
-                }
+            if let Some(required) = self.required_optical_view {
+                require_logical_disc(&disc, identified, &binding, required)?;
             }
-        }
+            (binding, vec![DecodedContent::Disc(disc)])
+        };
         Ok(DecodeOutcome {
             admission: "admitted",
-            binding: Some(binding),
+            binding: Some(DecoderBinding::Native(Box::new(binding))),
             decoded,
         })
     }

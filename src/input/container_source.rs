@@ -1,21 +1,14 @@
-//! Standard selection rules identify the requested contract even when the
-//! installation is missing its definition. Resolution checks the live catalogue.
 use super::source::{InputSource, InputSourceKind};
 use crate::{
-    core::source::SourceObject, engine::components::Composer,
-    native::catalogue::ContainerDefinition,
+    core::source::SourceObject,
+    engine::components::Composer,
+    native::catalogue::{Catalogue, STANDARD_ZIP},
 };
 use retromount_protocol::native::contracts::{ContainerId, Contract};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
-
-pub(crate) static ZIP: LazyLock<ContainerDefinition> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../catalog/containers/zip.json"))
-        .expect("standard ZIP contract")
-});
 
 #[derive(Debug, Clone)]
 pub struct ContainerInputSource {
@@ -28,16 +21,13 @@ impl ContainerInputSource {
         Self { path, contract }
     }
 
-    pub(crate) fn selected(path: &Path) -> Option<Self> {
-        let extension = path.extension()?.to_str()?;
-        [&*ZIP]
-            .into_iter()
-            .find(|d| {
-                d.extension
-                    .as_ref()
-                    .is_some_and(|e| extension.eq_ignore_ascii_case(e))
-            })
-            .map(|d| Self::new(path.to_owned(), d.contract.clone()))
+    pub(crate) fn selected(path: &Path, catalogue: &Catalogue) -> io::Result<Option<Self>> {
+        let Some(extension) = path.extension().and_then(|s| s.to_str()) else {
+            return Ok(None);
+        };
+        Ok(catalogue
+            .container_for_extension(extension)?
+            .map(|key| Self::new(path.to_owned(), key.clone())))
     }
     pub fn archive_path(&self) -> &Path {
         &self.path
@@ -49,7 +39,11 @@ impl InputSource for ContainerInputSource {
         Some((&self.path, &self.contract))
     }
     fn kind(&self) -> InputSourceKind {
-        InputSourceKind::Zip
+        if self.contract == *STANDARD_ZIP {
+            InputSourceKind::Zip
+        } else {
+            InputSourceKind::Container
+        }
     }
     fn enumerate(&self) -> io::Result<Vec<SourceObject>> {
         let composer = Composer::default();

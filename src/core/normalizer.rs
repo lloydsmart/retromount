@@ -126,6 +126,9 @@ fn derive_platform_from_source(source: &SourceRef) -> Platform {
 }
 
 fn source_path_for_matching(source: &SourceRef) -> String {
+    if let Some(member) = source.container_member_path() {
+        return member.replace('\\', "/");
+    }
     let raw = source.display_text();
 
     match raw.split_once('#') {

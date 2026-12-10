@@ -10,10 +10,10 @@ use crate::{
     },
     input::{
         intake::{InputIdentifier, IntakeDecoder, NativeIdentifier, TypedDecoder},
-        source::InputSource,
+        source::{select_source, InputSource, InputSourceKind},
     },
     native::{
-        catalogue::{Catalogue, IntakeContext},
+        catalogue::{Catalogue, IntakeContext, OpticalProduct},
         resolution::Policy,
         Budget, Discovery, Inventory, Session,
     },
@@ -28,7 +28,7 @@ use retromount_protocol::native::contracts::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub struct PipelineComponents {
@@ -120,16 +120,41 @@ impl Composer {
         Ok(inventory)
     }
 
+    /// Select a local path and bind its operations against one discovery snapshot.
+    pub fn prepare_path(
+        &self,
+        path: &Path,
+        reference: &str,
+        plugins: Option<&PluginRegistry>,
+    ) -> Result<(InputSourceKind, PipelineTrace), RetromountError> {
+        let load_error = |e: io::Error| RetromountError::LoadError(e.to_string());
+        let inventory = self.inventory().map_err(load_error)?;
+        let source = select_source(path, inventory.catalogue())?;
+        let trace = self
+            .prepare_from_inventory(&inventory, source.as_ref(), reference, plugins)
+            .map_err(load_error)?;
+        Ok((source.kind(), trace))
+    }
+
     pub fn prepare(
         &self,
         source: &dyn InputSource,
         reference: &str,
         plugins: Option<&PluginRegistry>,
     ) -> io::Result<PipelineTrace> {
-        let inventory = self.inventory()?;
+        self.prepare_from_inventory(&self.inventory()?, source, reference, plugins)
+    }
+
+    fn prepare_from_inventory(
+        &self,
+        inventory: &Inventory,
+        source: &dyn InputSource,
+        reference: &str,
+        plugins: Option<&PluginRegistry>,
+    ) -> io::Result<PipelineTrace> {
         let components = self.components(inventory.catalogue(), reference)?;
         let policies = self.providers.by_contract(inventory.catalogue())?;
-        let session = self.session(&inventory, plugins)?;
+        let session = self.session(inventory, plugins)?;
         run_pipeline_v2(
             source,
             components.identifier.as_ref(),
@@ -256,16 +281,30 @@ impl Composer {
                     profile.contract.id
                 )));
             }
-            if format == &key("iso")? && media.is_none() {
-                return Err(io::Error::other(
-                    "cooked ISO input context requires explicit media",
-                ));
+            if media.is_none()
+                && catalogue
+                    .inputs
+                    .require(format, "input context")?
+                    .optical_product
+                    == Some(OpticalProduct::CookedDisc)
+                && !self
+                    .providers
+                    .decoder_pins
+                    .keys()
+                    .any(|name| key(name).as_ref().ok() == Some(format))
+            {
+                return Err(io::Error::other(format!(
+                    "input context {}@{} requires explicit media",
+                    format.id, format.major
+                )));
             }
         }
+        let explicit_format = input.is_some();
         Ok(PipelineComponents {
             identifier: Box::new(NativeIdentifier(input)),
             decoder: Box::new(TypedDecoder {
                 formats: profile.formats.clone(),
+                explicit_format,
                 required_optical_view: profile.required_optical_view,
                 media,
             }),

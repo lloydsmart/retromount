@@ -52,9 +52,14 @@ place. Definitions confer no authority to discover or execute programs.
 Each directory defines its own typed identity domain. A key comprises a
 namespaced ID and a positive 16-bit contract major. An identity definition
 contains `schema_version: 1`, `contract` and a nonempty display `name`.
-A container definition may also give an alphanumeric `extension`. The host
-recognizes the standard selected-archive extensions case-insensitively and
-resolves their contracts in the active catalogue. The display name is independent.
+A container definition may give an alphanumeric `extension`. For a selected
+file, the host matches the extension case-insensitively against the session's
+installed definitions. Equivalent definitions coalesce. Conflicting definitions
+for a matching key or multiple keys claiming a suffix fail selection. A match
+requires an eligible collection operation for that exact container contract.
+Directory members retain their ordinary input identities. Member provenance
+records the archive, contract and member name. Standard ZIP retains its
+historical locator and missing-definition diagnostic.
 Representation definitions use the following schema instead.
 
 ```json
@@ -827,6 +832,28 @@ definitions use a null default. The optional evidence `product` must be
 permitted by the definition. The strongest observations for the winning
 identity must agree on the requested basic product. When explicit context
 alone supplies the winning identity its definition supplies the default.
+
+A null `default_product` requests optical decoding. The optional
+`optical_product` restricts the protocol to `cooked_disc`, `decoded_cd` or
+`decoded_chd`. A declared optical protocol requires a null default and excludes
+alternate basic products. A schema 1 definition with a null default can still
+name a basic alternative explicitly selected by recognition. A profile requiring
+a logical disc rejects that alternative. With a null recognized product and
+no protocol restriction, the resolver considers installed
+optical decoder signatures for the exact input contract. A cooked product
+requires the effective CD or DVD context. A general profile can report
+`requires_media` for an implicitly identified cooked input. An explicit
+input context or a required logical view needs a media choice to proceed.
+With missing media, an otherwise statically eligible pinned cooked operation
+reports the same need for context. An absent or ineligible strict pin yields
+`UnsatisfiedPin`. These decisions use the installed signatures. The serving
+process negotiates the operation once media is supplied.
+
+The host applies the same access, guarantee, semantic-major, runtime and
+provider policy checks to these requests as to an exact decoder request.
+It validates the selected protocol's reply, then checks any required
+logical projection before grouping. The `decoded_chd` protocol still
+requires the established CHD identity to bind the native original.
 
 ### Basic decoder requests
 

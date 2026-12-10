@@ -7,7 +7,7 @@ use retromount::{
         inspect::inspect,
         mount::{mount_session, prepare_mount},
         plugins::load_plugin_registry,
-        preview::{build_input_source, preview, write_vfs_tree},
+        preview::{preview, write_vfs_tree},
     },
     RetromountError, ViewConfig,
 };
@@ -187,9 +187,7 @@ fn run_configured_views(config_path: &Path, explicit: bool) -> Result<(), Retrom
         info!("  Source: {}", source.display());
         info!("  Mount: {}", base.join(view.mount).display());
         info!("  Presentation: {}", reference);
-        let trace = composer
-            .prepare(build_input_source(&source)?.as_ref(), &reference, None)
-            .map_err(|e| invalid(e.to_string()))?;
+        let (_, trace) = composer.prepare_path(&source, &reference, None)?;
         info!("  Objects: {}", trace.objects.len());
         info!("  Normalized content: {}", trace.normalized.len());
         for content in &trace.normalized {
