@@ -7,8 +7,8 @@ use crate::core::cue::{read_cue, CueFileEntry, CueTrackEntry};
 use crate::core::input_content::InputContent;
 use crate::core::reader_handle::ReaderHandle;
 use crate::core::source::{SourceObject, SourceRef};
-use crate::input::basic_decoder::parse_disc_info_from_name;
 use crate::input::decode::InputDecoder;
+use crate::input::disc_name::parse_disc_info_from_name;
 use crate::input::identify::InputIdentity;
 use crate::input::sbi_sidecar::discover_sbi_sidecar;
 use crate::readers::raw_cd_sector_reader::{

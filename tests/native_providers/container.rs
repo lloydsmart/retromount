@@ -159,15 +159,21 @@ fn replay_reader_rejects_invalid_callbacks_even_if_provider_returns_bytes() {
     ] {
         let temp = TempDir::new().unwrap();
         let (composer, bundle, source) = installation(temp.path(), &format!("serve-{case}"));
+        // Long content exercises the malicious callback during prefix inspection.
+        let error = composer.prepare(&source, "flat", None).unwrap_err();
+        assert!(!error.to_string().is_empty());
+        assert_container_settled(case, &bundle);
+        // This shorter member requires no inspection; exercise the same fault on a published reader.
+        fs::write(temp.path().join("input.ZIP"), b"member").unwrap();
         let trace = composer.prepare(&source, "flat", None).unwrap();
         let mut reader =
             retromount::core::vfs_resolver::open_file(&trace.output_vfs, "sample.txt").unwrap();
         let mut byte = [0];
         let result = reader.read_at(0, &mut byte);
-        assert_eq!(brokered::events(&bundle, "upstream"), 1, "{case}");
+        assert_eq!(brokered::events(&bundle, "upstream"), 2, "{case}");
         assert_eq!(
             brokered::events(&bundle, "rejected-callback-returning-bytes"),
-            1,
+            2,
             "{case}"
         );
         assert!(result.is_err(), "{case} returned {result:?} with {byte:?}");

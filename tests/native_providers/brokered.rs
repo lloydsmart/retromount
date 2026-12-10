@@ -1262,7 +1262,8 @@ fn inline_publication_checks_its_input_after_materialization_then_releases_it() 
             },
         );
         drop(source);
-        assert_eq!(events(&bundle, "source-read"), 1);
+        // One bounded recognition read and one v1 encoder read.
+        assert_eq!(events(&bundle, "source-read"), 2);
         assert_eq!(s.accounting().total.exports, 0);
         if exit_during_materialization {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotConnected);

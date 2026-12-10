@@ -102,6 +102,7 @@ def check_mount(host, work, env, media, options, expected, traverse=None, *, ret
     unmount = shutil.which("fusermount3") or shutil.which("fusermount")
     require(unmount, "missing FUSE unmount helper")
     command = [host, "mount", media, mountpoint, *options]
+    mounted = False
     try:
         with host_process(command, work, env) as (proc, _, err):
             deadline = time.monotonic() + 15
@@ -110,6 +111,7 @@ def check_mount(host, work, env, media, options, expected, traverse=None, *, ret
                     raise RuntimeError(contents(err))
                 require(time.monotonic() < deadline, "mount readiness timed out")
                 time.sleep(0.02)
+            mounted = True
             children = [int(pid) for f in Path(f"/proc/{proc.pid}/task").glob("*/children")
                         for pid in f.read_text().split()]
             names = sorted(Path(f"/proc/{pid}/exe").resolve().name for pid in children)
@@ -123,7 +125,7 @@ def check_mount(host, work, env, media, options, expected, traverse=None, *, ret
                 with path.open("rb") as a, path.open("rb") as b:
                     for stream in (a, b):
                         require(os.fstat(stream.fileno()).st_size == len(data), name)
-                    offsets = (2043, len(data) - 3, 7, 2047, 2347, 2351, 2043, len(data), len(data) + 5)
+                    offsets = (2043, max(0, len(data) - 3), 7, 2047, 2347, 2351, 2043, len(data), len(data) + 5)
                     for index, offset in enumerate(offsets):
                         fd = (a, b)[index % 2].fileno()
                         require(os.pread(fd, 17, offset) == data[offset:offset+17], f"{name} at {offset}")
@@ -134,10 +136,11 @@ def check_mount(host, work, env, media, options, expected, traverse=None, *, ret
             if traverse:
                 traverse(mountpoint)
             subprocess.run([unmount, "-u", mountpoint], check=True, timeout=10)
+            mounted = False
             require(proc.wait(timeout=10) == 0, contents(err))
             return contents(err)
     finally:
-        if mountpoint.is_mount():
+        if mounted or mountpoint.is_mount():
             subprocess.run([unmount, "-uz", mountpoint], check=True, timeout=10)
 
 

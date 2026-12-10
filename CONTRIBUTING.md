@@ -31,6 +31,7 @@ host. All members use the root `Cargo.lock` and release profile.
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
 | `crates/zip-provider` | Production container for brokered archives, checked member slices and replay readers. |
 | `crates/filesystem-provider` | Production source for file and directory enumeration, scoped companion lookup and sibling names. |
+| `crates/intake-provider` | Standard recognition and original-extent ROM, bytes and text decoding. |
 | `crates/basic-provider` | Production native encoder for source bytes, ROM, text, source-backed discs and M3U. |
 | `crates/cue-bin-provider` | Production native encoder for the complete track-aware DuckStation CUE/BIN set and optional SBI. |
 | `crates/logical-iso-provider` | Production native encoder for the complete 2048-byte logical-sector view used by OPL. |
@@ -100,8 +101,8 @@ python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
 The stage contains the host under `bin/` and the standard data under
-`share/retromount/catalog/`. Under `lib/retromount/providers/`, the six
-production bundles are `zip/`, `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
+`share/retromount/catalog/`. Under `lib/retromount/providers/`, the seven
+production bundles are `intake/`, `zip/`, `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
 and `native-chd/`. The same directory contains the test-only `inline-fixture/`
 bundle. Executables have mode 0755 and data files 0644.
 The stager lists every asset explicitly and requires a fresh prefix.
@@ -112,10 +113,20 @@ empty PATH and isolated user data. It checks each presentation by alias, ID
 and file, removes the profiles from a copy to test the diagnostic, verifies
 the native serving generation and checks the exact IPC v1 fixture bytes.
 Cargo sets absolute catalogue and provider roots for the checkout. Run
-`just dev-provider` after provider changes. `just test` stages all six production bundles before
+`just dev-provider` after provider changes. `just test` stages all seven production bundles before
 testing. Direct host invocations can select both roots with `--catalogue-root`
 and `--provider-root` or run from an installed prefix.
 [Native provider contract](docs/architecture/native-provider-protocol.md)
+
+Use `--prefer-decoder file@1=retromount.intake` to prefer an eligible
+basic decoder, or `--pin-decoder file@1=retromount.intake/decode-file-rom`
+to require that operation. A pin applies to every admitted object of that
+input format, so a ROM-only pin will reject an ordinary bytes product.
+View configuration uses `provider_policy.preferred_decoders` and
+`provider_policy.decoder_pins`, keyed by input contract. Inspect JSON records
+observations and recognizer generations in each object's `recognition`,
+alongside its `admission` and `decoder_binding`. Run the installed acceptance
+gate with `python3 -B scripts/intake_gate.py` on Linux with FUSE.
 
 ZIP container selection accepts `--prefer-container ID` and
 `--pin-container PROVIDER/OPERATION`. The corresponding view settings are

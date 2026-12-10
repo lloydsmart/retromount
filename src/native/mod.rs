@@ -3,6 +3,7 @@ mod admission;
 mod bound_view;
 pub mod catalogue;
 mod discovery;
+pub mod intake;
 mod process;
 mod remote;
 pub(crate) use remote::archive::Archive;

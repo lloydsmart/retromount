@@ -4,5 +4,6 @@
     "id": "retromount.text",
     "major": 1
   },
-  "name": "text"
+  "name": "text",
+  "default_product": "text"
 }

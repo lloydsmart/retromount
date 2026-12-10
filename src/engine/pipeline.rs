@@ -7,8 +7,8 @@ use crate::core::normalizer::{normalize_decoded_content, NormalizationOptions};
 use crate::core::source::SourceObject;
 use crate::core::source_resolver::namespace::Preparation;
 use crate::core::vfs::VfsDirectory;
-use crate::input::decode::InputDecoder;
 use crate::input::identify::{InputIdentifier, InputIdentity};
+use crate::input::intake::{DecoderBinding, IntakeDecoder};
 use crate::input::source::InputSource;
 use crate::output::materialize::{materialize_plan, materialize_plan_with_plugins};
 use crate::output::plan::{PlanEntry, PlannedArtifactKind, PresentationPlan};
@@ -48,6 +48,9 @@ pub struct PipelineTrace {
 pub struct TracedObject {
     pub object: SourceObject,
     pub identity: InputIdentity,
+    pub recognition: crate::native::intake::Recognition,
+    pub admission: &'static str,
+    pub decoder_binding: Option<DecoderBinding>,
     pub supported: bool,
     pub decoded: Vec<DecodedContent>,
 }
@@ -61,7 +64,7 @@ pub struct PipelineOptions<'a> {
 pub fn run_pipeline_with_presentation(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     presentation: &impl AsPresentation,
     policy: &PolicySet,
 ) -> Result<VfsDirectory, io::Error> {
@@ -79,7 +82,7 @@ pub fn run_pipeline_with_presentation(
 pub fn run_pipeline_with_presentation_trace(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     presentation: &impl AsPresentation,
     policy: &PolicySet,
 ) -> Result<PipelineTrace, io::Error> {
@@ -96,7 +99,7 @@ pub fn run_pipeline_with_presentation_trace(
 pub fn run_pipeline_with_presentation_options(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     presentation: &impl AsPresentation,
     policy: &PolicySet,
     options: &PipelineOptions<'_>,
@@ -126,7 +129,7 @@ pub fn run_pipeline_with_presentation_options(
 pub fn run_pipeline_with_plan_builder<F>(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     policy: &PolicySet,
     options: &PipelineOptions<'_>,
     build_plan: F,
@@ -144,6 +147,7 @@ where
         identifier,
         decoder,
         &options.normalization,
+        &session,
         &preparation,
     )?;
     let normalized_presentable_content = suppress_consumed_content(&normalized);
@@ -154,6 +158,7 @@ where
     publication.adopt_tree(&mut output_vfs)?;
     publication.check_providers()?;
     preparation.check_sources()?;
+    check_intake_bindings(&session, &traced_objects)?;
 
     Ok(PipelineTrace {
         source_binding,
@@ -240,11 +245,31 @@ fn enumerate(
     }
 }
 
+fn check_intake_bindings(
+    session: &crate::native::Session<'_>,
+    objects: &[TracedObject],
+) -> io::Result<()> {
+    let mut checked = HashSet::new();
+    for object in objects {
+        let decoder = match &object.decoder_binding {
+            Some(DecoderBinding::Native(binding)) => Some(binding.as_ref()),
+            _ => None,
+        };
+        for binding in object.recognition.bindings.iter().chain(decoder) {
+            if checked.insert(binding.generation) {
+                session.check_binding(binding)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn intake(
     mut objects: Vec<SourceObject>,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     normalization: &NormalizationOptions,
+    session: &crate::native::Session<'_>,
     preparation: &std::sync::Arc<Preparation>,
 ) -> io::Result<(Vec<TracedObject>, Vec<NormalizedContent>)> {
     for object in &mut objects {
@@ -254,20 +279,19 @@ fn intake(
     let mut all_decoded_content = Vec::new();
 
     for object in objects {
-        let identity = identifier.identify(&object)?;
-        let supported = decoder.supports(&identity);
-
-        let decoded = if supported {
-            decoder.decode(&object, &identity)?
-        } else {
-            Vec::new()
-        };
-
+        let recognition = identifier.identify(session, &object)?;
+        let identity = InputIdentity::from_contract(&recognition.identified.identity);
+        let outcome = decoder.decode(session, &object, &recognition)?;
+        let supported = outcome.binding.is_some();
+        let decoded = outcome.decoded;
         all_decoded_content.extend(decoded.iter().cloned());
 
         traced_objects.push(TracedObject {
             object,
             identity,
+            recognition,
+            decoder_binding: outcome.binding,
+            admission: outcome.admission,
             supported,
             decoded,
         });
@@ -288,7 +312,7 @@ pub struct NativePresentation<'a, 'inventory> {
 pub fn run_pipeline_v2(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     normalization: &NormalizationOptions,
     policy: &PolicySet,
     presentation: NativePresentation<'_, '_>,
@@ -296,7 +320,14 @@ pub fn run_pipeline_v2(
 ) -> io::Result<PipelineTrace> {
     let preparation = Preparation::new()?;
     let (objects, source_binding) = enumerate(source, presentation.session, &preparation)?;
-    let (objects, normalized) = intake(objects, identifier, decoder, normalization, &preparation)?;
+    let (objects, normalized) = intake(
+        objects,
+        identifier,
+        decoder,
+        normalization,
+        presentation.session,
+        &preparation,
+    )?;
     let plan = crate::output::v2::PresentationPlan::compile(
         presentation.spec,
         &suppress_consumed_content(&normalized),
@@ -314,6 +345,7 @@ pub fn run_pipeline_v2(
     )?;
     publication.check_providers()?;
     preparation.check_sources()?;
+    check_intake_bindings(presentation.session, &objects)?;
     crate::native::Cancellation::check_current()?;
     Ok(PipelineTrace {
         source_binding,

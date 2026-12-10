@@ -56,6 +56,10 @@ pub fn run(mode: &str) -> io::Result<()> {
                 op.signature = serde_json::from_slice(&fs::read(signature)?)?;
             }
         }
+        if bundle.join("fixture-intake-operations").exists() {
+            provider.operations =
+                serde_json::from_slice(&fs::read(bundle.join("fixture-intake-operations"))?)?;
+        }
         if let Ok(id) = fs::read_to_string(bundle.join("fixture-id")) {
             for op in &mut provider.operations {
                 op.id = format!("{id}/{}", op.id.split_once('/').unwrap().1);
@@ -111,6 +115,12 @@ pub fn run(mode: &str) -> io::Result<()> {
             in_flight: 4,
         },
     };
+    if bundle.join("fixture-intake-operations").exists() && case != "no-intake" {
+        advertisement.runtime_operations.extend([
+            retromount_protocol::native::RuntimeOp::IdentifyPrefix,
+            retromount_protocol::native::RuntimeOp::DecodeOriginal,
+        ]);
+    }
     if bundle.join("fixture-container-signature").exists() && case != "no-container" {
         advertisement
             .runtime_operations

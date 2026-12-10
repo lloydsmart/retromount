@@ -5,8 +5,8 @@ use crate::core::cd::{CdDisc, CdIndex, CdSectorFormat, CdTrack, CdTrackKind};
 use crate::core::content::{ContentId, DecodedContent, DecodedDiscContent, DiscMedia, LogicalDisc};
 use crate::core::input_content::InputContent;
 use crate::core::source::SourceObject;
-use crate::input::basic_decoder::parse_disc_info_from_name;
 use crate::input::decode::InputDecoder;
+use crate::input::disc_name::parse_disc_info_from_name;
 use crate::input::identify::InputIdentity;
 
 const ISO_SECTOR_SIZE: u32 = 2048;

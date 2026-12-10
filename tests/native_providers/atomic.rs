@@ -2,10 +2,67 @@ use super::*;
 use retromount::{
     core::{vfs::VfsDirectory, vfs_reader::open_vfs_file},
     engine::pipeline::{run_pipeline_v2, NativePresentation},
-    input::{basic_decoder::BasicInputDecoder, basic_identifier::BasicInputIdentifier},
+    input::intake::{DecodeOutcome, DecoderBinding, InputIdentifier, IntakeDecoder},
+    native::intake::Recognition,
     native::resolution::{Outcome, Policy, Resolution},
     output::v2::PresentationSpec,
 };
+
+// These isolated renderer and saturation fixtures supply their own admitted
+// semantic inputs. They deliberately exercise only the selected runtime lanes.
+struct FixtureInput;
+impl InputIdentifier for FixtureInput {
+    fn identify(&self, _: &Session<'_>, object: &SourceObject) -> io::Result<Recognition> {
+        let text = object.name.ends_with(".txt");
+        let identity = retromount::engine::components::key(if text { "text" } else { "file" })?;
+        Ok(Recognition {
+            identified: retromount::input::identity_resolution::Identified {
+                identity,
+                evidence: vec![],
+            },
+            bindings: vec![],
+            product: Some(if text {
+                retromount_protocol::native::intake::BasicKind::Text
+            } else {
+                retromount_protocol::native::intake::BasicKind::Bytes
+            }),
+        })
+    }
+}
+impl IntakeDecoder for FixtureInput {
+    fn decode(
+        &self,
+        _: &Session<'_>,
+        object: &SourceObject,
+        recognition: &Recognition,
+    ) -> io::Result<DecodeOutcome> {
+        use retromount::core::content::*;
+        let source = object.source.clone();
+        let original = Some(object.content.clone());
+        let size = object.content.size;
+        let content =
+            if recognition.product == Some(retromount_protocol::native::intake::BasicKind::Text) {
+                DecodedContent::Text(TextContent {
+                    id: ContentId::new(object.name.trim_end_matches(".txt")),
+                    source,
+                    original,
+                    size,
+                })
+            } else {
+                DecodedContent::Bytes(BytesContent {
+                    id: ContentId::new(object.name.clone()),
+                    source,
+                    original,
+                    size,
+                })
+            };
+        Ok(DecodeOutcome {
+            admission: "admitted",
+            binding: Some(DecoderBinding::Transitional("fixture/input".into())),
+            decoded: vec![content],
+        })
+    }
+}
 
 const EXAMPLE: &str = include_str!("../../crates/fixture-provider/catalog/example-v2.yaml");
 fn media(path: &Path) -> DirectoryInputSource {
@@ -28,8 +85,8 @@ fn prepare(
     };
     Ok(run_pipeline_v2(
         source,
-        &BasicInputIdentifier,
-        &BasicInputDecoder,
+        &FixtureInput,
+        &FixtureInput,
         &Default::default(),
         &Default::default(),
         NativePresentation {

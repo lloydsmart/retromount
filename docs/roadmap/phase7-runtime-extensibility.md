@@ -174,11 +174,17 @@ ZIP. [G2 acceptance and platform results](phase7g2-zip-container.md)
 
 | Package | Depends on | Acceptance |
 | --- | --- | --- |
-| H1. Identification and basic decoding | G2 | Exercise each existing input family with identification evidence, invalid input, ambiguous candidates and explicit context. Preserve the basic ROM/bytes/text cases. Only operations that accept the selected identity can decode it. Remove each migrated host handler. |
+| [H1. Identification and basic decoding](phase7h1-identification-basic-decoding.md) | G2 | Exercise each existing input family with identification evidence, invalid input, ambiguous candidates and explicit context. Preserve the basic ROM/bytes/text cases. Only operations that accept the selected identity can decode it. Remove each migrated host handler. |
 | H2. Cooked ISO decoder | H1 | Under explicit media context, a PS2 DVD yields a logical sector view and a PS1 CD yields the existing single cooked track. Loose and stored-ZIP reads agree. Reject empty or partial-sector images and remove host ISO decoder registration. |
 | H3. CUE/BIN decoder and SBI discovery | H1 | Resolve track files and optional SBI in the granted namespace. Preserve data/audio bytes, both pregap forms and indexes. Mixed-mode PS1 succeeds while the strict OPL profile fails before grouping. Ambiguous or malformed sidecars fail explicitly. Remove the host CUE/BIN decoder path. |
 | H4. CHD decoder and native binding | H1 | Export DVD logical sectors or CD tracks as applicable, and bind the original encoded object. Compare loose and archived native bytes, subchannel and SBI preservation, unaligned reads and the DuckStation all-parts fixture. Remove the host CHD decoder and codec library. |
 | H5. Audit all registrations | H2–H4 | Run the complete optical and basic suites with external operations only. Audit production and build dependency closures for all supported targets/features. Remove remaining host codec exceptions, format-specific lookup branches and migrated fallback dispatch. |
+
+H1 completed local Linux acceptance across all nine live gates. The seventh
+installed provider supplies six recognizers and four basic decoding signatures.
+The host resolves their evidence before admission and publishes checked original
+extents. ISO, CUE and CHD retain their typed decoder bridges for H2–H4.
+[H1 acceptance and platform results](phase7h1-identification-basic-decoding.md)
 
 ## 7I. Installed distribution, conformance and final cutover
 

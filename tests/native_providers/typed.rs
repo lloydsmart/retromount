@@ -429,6 +429,7 @@ fn fixture_decoder_request() -> (retromount::input::identity_resolution::Identif
                 .unwrap(),
             strength: Strength::Structural,
             source: "fixture.identifier".into(),
+            product: None,
             observation: "fixture header".into(),
         }],
         None,

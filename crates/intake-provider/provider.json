@@ -1,0 +1,282 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-intake-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.intake",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.intake/identify-file",
+        "role": "identification",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "source_object"
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "identified",
+              "format": {
+                "id": "retromount.file",
+                "major": 1
+              }
+            }
+          },
+          "access": "sequential",
+          "guarantees": [],
+          "requires": [
+            "identify_prefix"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/decode-file-rom",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.file",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "rom"
+            }
+          },
+          "access": "sequential",
+          "guarantees": [
+            "original_extent",
+            "lossless"
+          ],
+          "requires": [
+            "decode_original"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/decode-file-bytes",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.file",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "bytes"
+            }
+          },
+          "access": "sequential",
+          "guarantees": [
+            "original_extent",
+            "lossless"
+          ],
+          "requires": [
+            "decode_original"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/identify-bytes",
+        "role": "identification",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "source_object"
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "identified",
+              "format": {
+                "id": "retromount.bytes",
+                "major": 1
+              }
+            }
+          },
+          "access": "sequential",
+          "guarantees": [],
+          "requires": [
+            "identify_prefix"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/decode-bytes-bytes",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.bytes",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "bytes"
+            }
+          },
+          "access": "sequential",
+          "guarantees": [
+            "original_extent",
+            "lossless"
+          ],
+          "requires": [
+            "decode_original"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/identify-text",
+        "role": "identification",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "source_object"
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "identified",
+              "format": {
+                "id": "retromount.text",
+                "major": 1
+              }
+            }
+          },
+          "access": "sequential",
+          "guarantees": [],
+          "requires": [
+            "identify_prefix"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/decode-text-text",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.text",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "text"
+            }
+          },
+          "access": "sequential",
+          "guarantees": [
+            "original_extent",
+            "lossless"
+          ],
+          "requires": [
+            "decode_original"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/identify-cue",
+        "role": "identification",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "source_object"
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "identified",
+              "format": {
+                "id": "retromount.cue",
+                "major": 1
+              }
+            }
+          },
+          "access": "sequential",
+          "guarantees": [],
+          "requires": [
+            "identify_prefix"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/identify-iso",
+        "role": "identification",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "source_object"
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "identified",
+              "format": {
+                "id": "retromount.iso",
+                "major": 1
+              }
+            }
+          },
+          "access": "sequential",
+          "guarantees": [],
+          "requires": [
+            "identify_prefix"
+          ]
+        }
+      },
+      {
+        "id": "retromount.intake/identify-chd",
+        "role": "identification",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "source_object"
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "identified",
+              "format": {
+                "id": "retromount.chd",
+                "major": 1
+              }
+            }
+          },
+          "access": "sequential",
+          "guarantees": [],
+          "requires": [
+            "identify_prefix"
+          ]
+        }
+      }
+    ]
+  }
+}

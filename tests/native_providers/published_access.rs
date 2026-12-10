@@ -1,7 +1,7 @@
 //! Exercise the published offset-read contract with real provider generations.
 use super::*;
 use retromount::core::reader::Reader;
-use retromount::input::identify::{InputIdentifier, InputIdentity};
+
 use retromount::input::zip_source::ZipInputSource;
 use retromount::native::resolution::Rejection;
 use std::io::Write;
@@ -196,12 +196,12 @@ struct CapturedInput {
 struct CaptureIdentifier(Mutex<Option<CapturedInput>>);
 
 impl InputIdentifier for CaptureIdentifier {
-    fn identify(&self, object: &SourceObject) -> io::Result<InputIdentity> {
+    fn identify(&self, session: &Session<'_>, object: &SourceObject) -> io::Result<Recognition> {
         self.0.lock().unwrap().replace(CapturedInput {
             grant: object.content.clone(),
             lease: object.content.open()?,
         });
-        BasicInputIdentifier.identify(object)
+        FixtureInput.identify(session, object)
     }
 }
 
@@ -221,7 +221,7 @@ fn downgraded_reader_export_is_rejected_and_released() {
     let result = run_pipeline_v2(
         &source,
         &identifier,
-        &BasicInputDecoder,
+        &FixtureInput,
         &Default::default(),
         &Default::default(),
         NativePresentation {

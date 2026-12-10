@@ -110,6 +110,18 @@ fn run_command(command: &OsString, input: &Path, args: &[OsString]) -> Result<()
             "--pin-container" => composer.providers.container_pin = Some(string(value()?)?),
             "--prefer-source" => composer.providers.preferred_source = Some(string(value()?)?),
             "--pin-source" => composer.providers.source_pin = Some(string(value()?)?),
+            "--prefer-decoder" | "--pin-decoder" => {
+                let value = string(value()?)?;
+                let (format, target) = value
+                    .split_once('=')
+                    .ok_or_else(|| invalid("expected input-format=decoder"))?;
+                let map = if flag == "--pin-decoder" {
+                    &mut composer.providers.decoder_pins
+                } else {
+                    &mut composer.providers.preferred_decoders
+                };
+                map.insert(format.into(), target.into());
+            }
             "--prefer-provider" | "--pin-operation" => {
                 let v = string(value()?)?;
                 let (id, op) = v.split_once('=').ok_or_else(|| {

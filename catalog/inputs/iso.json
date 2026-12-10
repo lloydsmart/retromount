@@ -4,5 +4,6 @@
     "id": "retromount.iso",
     "major": 1
   },
-  "name": "iso"
+  "name": "iso",
+  "default_product": null
 }

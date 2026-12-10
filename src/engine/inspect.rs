@@ -87,6 +87,42 @@ pub fn write_inspect_report<W: Write>(
             writeln!(writer, "  - {}", object.object.name)?;
             writeln!(writer, "    Source: {}", object.object.source)?;
             writeln!(writer, "    Identity: {:?}", object.identity)?;
+            let established = &object.recognition.identified;
+            writeln!(
+                writer,
+                "    Input contract: {}@{}",
+                established.identity.id, established.identity.major
+            )?;
+            for binding in &object.recognition.bindings {
+                writeln!(
+                    writer,
+                    "    Recognizer: {} (generation {})",
+                    binding.operation.id, binding.generation
+                )?;
+            }
+            for evidence in &established.evidence {
+                writeln!(
+                    writer,
+                    "    Evidence: {} {:?} {}@{} {:?}",
+                    evidence.source,
+                    evidence.strength,
+                    evidence.identity.id,
+                    evidence.identity.major,
+                    evidence.observation
+                )?;
+            }
+            writeln!(writer, "    Intake: {}", object.admission)?;
+            match &object.decoder_binding {
+                Some(crate::input::intake::DecoderBinding::Native(b)) => writeln!(
+                    writer,
+                    "    Decoder: {} (generation {})",
+                    b.operation.id, b.generation
+                )?,
+                Some(crate::input::intake::DecoderBinding::Transitional(id)) => {
+                    writeln!(writer, "    Decoder: {id}")?
+                }
+                None => (),
+            }
             writeln!(writer, "    Supported: {}", yes_no(object.supported))?;
 
             if object.decoded.is_empty() {
@@ -111,6 +147,13 @@ pub fn write_inspect_report<W: Write>(
     }
 
     writeln!(writer)?;
+    for (path, binding) in &trace.native_bindings {
+        writeln!(
+            writer,
+            "  Encoder: {path} {} (generation {})",
+            binding.operation.id, binding.generation
+        )?;
+    }
     writeln!(writer, "Output VFS:")?;
     write_vfs_tree(writer, &trace.output_vfs)?;
 

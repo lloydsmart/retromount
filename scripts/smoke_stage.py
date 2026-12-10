@@ -30,6 +30,8 @@ def verify(prefix, work):
         PROVIDERS / "logical-iso/provider.json": 0o644,
         PROVIDERS / "basic-files/retromount-basic-provider": 0o755,
         PROVIDERS / "basic-files/provider.json": 0o644,
+        PROVIDERS / "intake/provider.json": 0o644,
+        PROVIDERS / "intake/retromount-intake-provider": 0o755,
         bundle / executable: 0o755,
         bundle / "provider.json": 0o644,
         catalog.parent / "inputs/synthetic-format.json": 0o644,
@@ -71,7 +73,8 @@ def verify(prefix, work):
     env["PATH"] = ""
     command = [prefix / "bin/retromount", "providers"]
     inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
-    bundles = {"retromount.zip": ("zip", ["namespace"]),
+    bundles = {"retromount.intake": ("intake", ['identify-file', 'decode-file-rom', 'decode-file-bytes', 'identify-bytes', 'decode-bytes-bytes', 'identify-text', 'decode-text-text', 'identify-cue', 'identify-iso', 'identify-chd']),
+               "retromount.zip": ("zip", ["namespace"]),
                "retromount.filesystem": ("filesystem", ["namespace"]),
                "retromount.basic": ("basic-files", ["source-bytes", "source-rom", "source-text", "source-disc", "m3u"]),
                "retromount.logical-iso": ("logical-iso", ["iso"]),

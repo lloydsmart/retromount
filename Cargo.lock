@@ -966,6 +966,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "retromount-intake-provider"
+version = "0.1.0"
+dependencies = [
+ "retromount-protocol",
+]
+
+[[package]]
 name = "retromount-logical-iso-provider"
 version = "0.1.0"
 dependencies = [

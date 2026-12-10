@@ -123,7 +123,7 @@ class Gate:
             directory.mkdir()
         self.env = {"HOME": str(work / "home"), "XDG_DATA_HOME": str(work / "home/data"),
                     "XDG_CONFIG_HOME": str(work / "home/config"), "PATH": os.defpath, "LC_ALL": "C"}
-        for bundle in ("basic-files", "filesystem"):
+        for bundle in ("basic-files", "filesystem", "intake"):
             shutil.copytree(prefix / PROVIDERS / bundle, self.providers / bundle)
         self.standard = prefix / "share/retromount/catalog"
         self.roots = ["--explicit-roots-only", "--catalogue-root", self.standard,
@@ -201,7 +201,7 @@ class Gate:
                     f"unexpected discovery roots: {roots}")
         require(not inventory["catalogue"]["diagnostics"], f"invalid catalogue: {inventory['catalogue']['diagnostics']}")
         entries = inventory["entries"]
-        require({entry["descriptor"]["provider"]["id"] for entry in entries} == set(self.installed) | {"retromount.basic", "retromount.filesystem"}
+        require({entry["descriptor"]["provider"]["id"] for entry in entries} == set(self.installed) | {"retromount.basic", "retromount.filesystem", "retromount.intake"}
                 and all(e["status"] == "eligible" and not e["operation_errors"] for e in entries),
                 f"unexpected provider inventory: {entries}")
         return inventory
@@ -229,7 +229,7 @@ class Gate:
         document = self.definition(inventory, "presentations", "document", DOCUMENT, PRESENTATION)
         record("catalogue", definition=definition, document=document["document"], executable_entries=inventory["entries"])
         self.command(*self.prepare("inspect"), "--json", error=[REP + "@1", "MissingImplementation"])
-        require(set(self.providers.iterdir()) == {self.providers / "basic-files", self.providers / "filesystem"}, "provider root changed during data-only preparation")
+        require(set(self.providers.iterdir()) == {self.providers / "basic-files", self.providers / "filesystem", self.providers / "intake"}, "provider root changed during data-only preparation")
         self.processes("data only")
 
     def install(self, provider):

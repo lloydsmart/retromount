@@ -573,6 +573,7 @@ fn configured_composer_selects_enabled_native_provider_and_enforces_a_pin() {
     let root = tmp.path();
     let providers = root.join("providers");
     install_filesystem(&providers);
+    install_production_bundle(&providers, "intake");
     let a = install(&providers, "first", "example.alpha", "serve-log");
     let b = install(&providers, "second", "example.beta", "serve-log");
     let cat = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
@@ -617,3 +618,5 @@ fn configured_composer_selects_enabled_native_provider_and_enforces_a_pin() {
 mod container;
 #[path = "native_providers/filesystem.rs"]
 mod filesystem;
+#[path = "native_providers/intake.rs"]
+mod intake;
