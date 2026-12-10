@@ -7,6 +7,7 @@ pub mod artifact;
 pub mod container;
 pub mod contracts;
 pub mod intake;
+pub mod optical;
 pub use contracts::{Contract, RuntimeOp, Signature};
 
 pub const SCHEMA: u16 = 2;

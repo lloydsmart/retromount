@@ -1,78 +1,17 @@
 mod archive;
 use archive::Index;
 use retromount_protocol::native::{
-    read_frame,
-    serving::{invalid, Frame, Header, Kind, Mode, Reply, Request, Upstream, HEADER, MAX_READ},
-    write_frame, Advertisement, Control, Descriptor, Limits, RuntimeOp, PROTOCOL,
+    serving::{
+        brokered::{serve, Call},
+        invalid, Kind, Mode, Reply, Request, MAX_READ,
+    },
+    write_frame, Advertisement, Control, Descriptor, Limits, RuntimeOp,
 };
 use std::{
     collections::HashMap,
     io::{self, Read, Seek, SeekFrom},
-    sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc::{sync_channel, SyncSender},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
 };
-
-struct PendingRead {
-    sequence: u32,
-    limit: usize,
-    reply: SyncSender<Vec<u8>>,
-}
-struct Call {
-    management: bool,
-    cancelled: AtomicBool,
-    sequence: AtomicU32,
-    pending: Mutex<Option<PendingRead>>,
-    output: SyncSender<Frame>,
-    generation: u64,
-    request: u64,
-}
-impl Call {
-    fn check(&self) -> io::Result<()> {
-        if self.cancelled.load(Ordering::Acquire) {
-            Err(io::Error::other("ZIP request cancelled"))
-        } else {
-            Ok(())
-        }
-    }
-    fn fetch(&self, offset: u64, count: usize) -> io::Result<Vec<u8>> {
-        self.check()?;
-        let sequence = self
-            .sequence
-            .fetch_add(1, Ordering::Relaxed)
-            .checked_add(1)
-            .ok_or_else(invalid)?;
-        let (send, recv) = sync_channel(1);
-        *self.pending.lock().unwrap() = Some(PendingRead {
-            sequence,
-            limit: count,
-            reply: send,
-        });
-        let up = Upstream {
-            dependency: 0,
-            offset,
-            count: count as u32,
-        };
-        self.output
-            .send(Frame::new(
-                Kind::Upstream,
-                self.generation,
-                self.request,
-                sequence,
-                serde_json::to_vec(&up)?,
-            ))
-            .map_err(|_| invalid())?;
-        let bytes = recv.recv().map_err(|_| invalid())?;
-        self.check()?;
-        if bytes.is_empty() {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        Ok(bytes)
-    }
-}
-
 // A bounded window avoids a pipe round trip for each small header field.
 // Each operation has its own cursor(s) and one shared callback sequence.
 struct Cursor {
@@ -129,7 +68,6 @@ struct State {
     // A pending parse occupies its index slot before the first callback.
     archives: HashMap<u64, Option<Arc<Index>>>,
     leases: HashMap<u64, (u64, u32)>,
-    active: HashMap<u64, Arc<Call>>,
 }
 fn work(
     state: &Mutex<State>,
@@ -254,143 +192,6 @@ fn work(
     Ok((Kind::Reply, serde_json::to_vec(&reply)?))
 }
 
-fn serve(advertisement: Advertisement) -> io::Result<()> {
-    let mut input = io::stdin().lock();
-    let Control::Hello {
-        generation,
-        protocol: PROTOCOL,
-        limits,
-    } = read_frame(&mut input)?
-    else {
-        return Err(invalid());
-    };
-    if generation == 0 {
-        return Err(invalid());
-    }
-    let limits = limits
-        .negotiate(advertisement.limits)
-        .map_err(io::Error::other)?;
-    write_frame(
-        &mut io::stdout().lock(),
-        &Control::Ready {
-            generation,
-            protocol: PROTOCOL,
-            limits,
-            advertisement,
-        },
-    )?;
-    let (output, rx) = sync_channel::<Frame>(4 * usize::from(limits.in_flight) + 4);
-    std::thread::spawn(move || {
-        let mut out = io::stdout().lock();
-        for f in rx {
-            if f.write(&mut out).is_err() {
-                std::process::exit(1);
-            }
-        }
-    });
-    let state = Arc::new(Mutex::new(State::default()));
-    let mut previous = 0;
-    loop {
-        let mut buf = [0; HEADER];
-        if input.read(&mut buf[..1])? == 0 {
-            return Ok(());
-        }
-        input.read_exact(&mut buf[1..])?;
-        let h = Header::decode(&buf, generation, limits.control_bytes, true)?;
-        let mut body = vec![0; h.length as usize];
-        input.read_exact(&mut body)?;
-        match h.kind {
-            Kind::Request if h.request > previous => {
-                previous = h.request;
-                let request = serde_json::from_slice(&body)?;
-                let metadata = matches!(
-                    request,
-                    Request::BindArchive { .. } | Request::ArchivePage { .. }
-                );
-                let management = matches!(
-                    request,
-                    Request::ReleaseExport { .. } | Request::ReleaseLease { .. }
-                );
-                let call = Arc::new(Call {
-                    management,
-                    generation,
-                    request: h.request,
-                    cancelled: AtomicBool::new(false),
-                    sequence: AtomicU32::new(0),
-                    pending: Mutex::default(),
-                    output: output.clone(),
-                });
-                let mut registry = state.lock().unwrap();
-                // The serial release lane is reserved independently of application work.
-                let used = registry
-                    .active
-                    .values()
-                    .filter(|c| c.management == management)
-                    .count();
-                let capacity = if management {
-                    1
-                } else {
-                    usize::from(limits.in_flight)
-                };
-                if used >= capacity {
-                    return Err(invalid());
-                }
-                registry.active.insert(h.request, call.clone());
-                drop(registry);
-                let state = state.clone();
-                std::thread::Builder::new().spawn(move || {
-                    let (kind, body) = work(&state, &call, request, limits.control_bytes as usize)
-                        .unwrap_or_else(|err| {
-                            if metadata {
-                                (
-                                    Kind::Reply,
-                                    serde_json::to_vec(&Reply::SourceError {
-                                        kind: if err.kind() == io::ErrorKind::InvalidData {
-                                            retromount_protocol::native::source::SourceErrorKind::InvalidData
-                                        } else {
-                                            err.kind().into()
-                                        },
-                                        message: err.to_string(),
-                                    })
-                                    .unwrap(),
-                                )
-                            } else {
-                                (Kind::Failed, vec![])
-                            }
-                        });
-                    let frame = if kind == Kind::Reply && body.len() > limits.control_bytes as usize
-                    {
-                        Frame::new(Kind::Failed, generation, h.request, 0, vec![])
-                    } else {
-                        Frame::new(kind, generation, h.request, 0, body)
-                    };
-                    state.lock().unwrap().active.remove(&h.request);
-                    let _ = call.output.send(frame);
-                })?;
-            }
-            Kind::Cancel if h.request <= previous => {
-                if let Some(call) = state.lock().unwrap().active.get(&h.request) {
-                    call.cancelled.store(true, Ordering::Release);
-                }
-            }
-            Kind::UpstreamBytes | Kind::UpstreamFailed => {
-                let call = state
-                    .lock()
-                    .unwrap()
-                    .active
-                    .get(&h.request)
-                    .cloned()
-                    .ok_or_else(invalid)?;
-                let pending = call.pending.lock().unwrap().take().ok_or_else(invalid)?;
-                if pending.sequence != h.child || body.len() > pending.limit {
-                    return Err(invalid());
-                }
-                pending.reply.try_send(body).map_err(|_| invalid())?;
-            }
-            _ => return Err(invalid()),
-        }
-    }
-}
 fn main() -> io::Result<()> {
     let provider = Descriptor::parse(include_bytes!("../provider.json"))?.provider;
     let advertisement = Advertisement {
@@ -403,7 +204,31 @@ fn main() -> io::Result<()> {
             &mut io::stdout().lock(),
             &Control::Advertisement { advertisement },
         ),
-        Some("--serve") => serve(advertisement),
+        Some("--serve") => {
+            let state = Mutex::new(State::default());
+            serve(advertisement, move |call, request, ceiling| {
+                let metadata = matches!(
+                    request,
+                    Request::BindArchive { .. } | Request::ArchivePage { .. }
+                );
+                work(&state, call, request, ceiling).or_else(|err| {
+                    if !metadata {
+                        return Err(err);
+                    }
+                    Ok((
+                        Kind::Reply,
+                        serde_json::to_vec(&Reply::SourceError {
+                            kind: if err.kind() == io::ErrorKind::InvalidData {
+                                retromount_protocol::native::source::SourceErrorKind::InvalidData
+                            } else {
+                                err.kind().into()
+                            },
+                            message: err.to_string(),
+                        })?,
+                    ))
+                })
+            })
+        }
         _ => Err(invalid()),
     }
 }

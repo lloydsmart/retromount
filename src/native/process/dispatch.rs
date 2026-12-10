@@ -38,6 +38,8 @@ enum Expect {
     Identify,
     Decode,
     CookedDisc,
+    Optical(bool),
+    Projection,
     Archive,
     ArchivePage,
     Member,
@@ -210,6 +212,7 @@ impl Serving {
     ) -> io::Result<(u64, Frame)> {
         let body = match &request {
             Request::Identify { .. }
+            | Request::Optical { .. }
             | Request::DecodeCookedDisc { .. }
             | Request::DecodeOriginal { .. }
             | Request::Render { .. }
@@ -244,6 +247,13 @@ impl Serving {
             }
         };
         let expect = match request {
+            Request::Optical { ref action } => Expect::Optical(matches!(
+                action,
+                retromount_protocol::native::optical::Action::Parse { .. }
+                    | retromount_protocol::native::optical::Action::VerifyRaw { .. }
+                    | retromount_protocol::native::optical::Action::VerifySbi { .. }
+            )),
+            Request::OpenProjection { .. } => Expect::Projection,
             Request::Identify { .. } => Expect::Identify,
             Request::DecodeCookedDisc { .. } => Expect::CookedDisc,
             Request::DecodeOriginal { .. } => Expect::Decode,
@@ -476,6 +486,8 @@ impl Dispatcher {
                 | Expect::Member
                 | Expect::Namespace
                 | Expect::Identify
+                | Expect::Optical(_)
+                | Expect::Projection
                 | Expect::CookedDisc
                 | Expect::Decode
                 | Expect::Render(_)
@@ -484,7 +496,7 @@ impl Dispatcher {
                 | Expect::Release,
             ) => Ok(()),
             (Kind::Bytes, Expect::Read(n)) if h.length > 0 && h.length <= n => Ok(()),
-            (Kind::Upstream, Expect::Read(_) | Expect::Archive)
+            (Kind::Upstream, Expect::Read(_) | Expect::Archive | Expect::Optical(true))
                 if p.last_child.checked_add(1) == Some(h.child) =>
             {
                 Ok(())
@@ -526,7 +538,7 @@ impl Dispatcher {
                     Expect::Identify | Expect::Decode | Expect::CookedDisc
                 ) {
                     check_reply_complexity(&frame.body, 64)?;
-                } else if matches!(p.expect, Expect::ArchivePage) {
+                } else if matches!(p.expect, Expect::ArchivePage | Expect::Optical(_)) {
                     check_reply_complexity(&frame.body, 2048)?;
                 } else if matches!(p.expect, Expect::Namespace) {
                     check_reply_complexity(&frame.body, 1024)?;
@@ -548,6 +560,8 @@ impl Dispatcher {
                             Expect::CookedDisc,
                             Reply::DecodedCookedDisc { .. } | Reply::CookedRejected { .. }
                         )
+                        | (Expect::Optical(_), Reply::Optical { .. })
+                        | (Expect::Projection, Reply::ProjectionOpened { .. })
                         | (Expect::Decode, Reply::DecodedOriginal { .. })
                         | (Expect::Member, Reply::MemberOpened { .. })
                         | (Expect::Render(_), Reply::Rendered { .. })

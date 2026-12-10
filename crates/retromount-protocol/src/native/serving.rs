@@ -1,6 +1,7 @@
 //! Operational frames after Ready. A binary reply is itself a complete,
 //! correlated frame. A receiver checks its header against the live request
 //! before reserving storage for its body.
+pub mod brokered;
 use super::{read_frame, write_frame, Advertisement, Control, PROTOCOL};
 use std::io::{self, BufRead, Write};
 
@@ -29,6 +30,14 @@ pub struct Offer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Optical {
+        action: super::optical::Action,
+    },
+    OpenProjection {
+        operation: String,
+        projection: super::optical::Projection,
+        source: Offer,
+    },
     Identify {
         operation: String,
         name: String,
@@ -98,6 +107,14 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    Optical {
+        outcome: super::optical::Result,
+    },
+    ProjectionOpened {
+        projection: super::optical::Projection,
+        dependency: u8,
+        length: u64,
+    },
     Nonmatch,
     Recognized {
         evidence: super::intake::Observation,

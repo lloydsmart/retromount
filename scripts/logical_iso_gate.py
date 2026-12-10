@@ -69,7 +69,8 @@ def run(work):
                 require(binding["operation"]["id"] == OPERATION and binding["protocol"] == 2
                         and binding["generation"] > 0, str(binding))
                 print("restored", path, OPERATION, flush=True)
-    check_mount(host, work, env, media, ["--presentation", "opl"], expected)
+    check_mount(host, work, env, media, ["--presentation", "opl"], expected,
+                retained=("retromount-cue-decoder-provider",))
 
 
 if __name__ == "__main__":

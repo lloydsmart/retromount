@@ -195,8 +195,8 @@ impl Archive {
             (Backing::Reader {}, Mode::Replay) => {
                 let i = &self.owned.instance;
                 let export = Arc::new(RemoteExport {
-                    owned: self.owned.clone(),
-                    member: Some(member.id),
+                    instance: i.clone(),
+                    binding: ReaderBinding::Member(self.owned.clone(), member.id),
                     length: member.length,
                     access: Access::Replay,
                     depth: 1,

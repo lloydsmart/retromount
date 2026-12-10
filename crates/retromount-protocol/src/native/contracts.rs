@@ -75,6 +75,7 @@ pub enum View {
     },
     NativeChd {},
     CdTracks {},
+    DecodedCd {},
 }
 
 impl View {
@@ -87,7 +88,11 @@ impl View {
     }
 
     pub fn is_decoded_content(&self) -> bool {
-        self.is_content() || matches!(self, Self::Rom {} | Self::Text {} | Self::CookedDisc { .. })
+        self.is_content()
+            || matches!(
+                self,
+                Self::Rom {} | Self::Text {} | Self::CookedDisc { .. } | Self::DecodedCd {}
+            )
     }
 }
 
@@ -118,6 +123,8 @@ pub enum RuntimeOp {
     IdentifyPrefix,
     DecodeOriginal,
     DecodeCookedDisc,
+    DecodeScopedCd,
+    RawProjection,
     RenderFile,
     InlineUtf8,
     TrackSetUtf8,
@@ -237,8 +244,22 @@ impl Signature {
         {
             return Err("decode_cooked_disc requires a random-access cooked disc decoder");
         }
+        let scoped = self.requires.contains(&RuntimeOp::DecodeScopedCd);
+        if scoped
+            != matches!(
+                self.output,
+                Product::Semantic {
+                    view: View::DecodedCd {}
+                }
+            )
+            || scoped != self.requires.contains(&RuntimeOp::RawProjection)
+            || scoped
+                && (role != Role::Decoder || !self.requires.contains(&RuntimeOp::BrokeredReads))
+        {
+            return Err("decoded_cd requires scoped decoding and brokered raw projection");
+        }
         let basic = self.requires.contains(&RuntimeOp::DecodeOriginal);
-        if (basic || cooked) != self.guarantees.contains(&Guarantee::OriginalExtent) {
+        if (basic || cooked || scoped) != self.guarantees.contains(&Guarantee::OriginalExtent) {
             return Err("original_extent must accompany an original-extent decoder capability");
         }
         if basic

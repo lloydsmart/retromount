@@ -43,6 +43,7 @@ pub trait IntakeDecoder: Send + Sync {
 
 pub(crate) struct TypedDecoder {
     pub formats: BTreeSet<Contract<InputFormatId>>,
+    pub require_logical: bool,
     pub optical: DecoderRegistry,
     pub media: Option<crate::core::content::DiscMedia>,
 }
@@ -64,7 +65,6 @@ impl IntakeDecoder for TypedDecoder {
         }
         let identity = InputIdentity::from_contract(&identified.identity);
         let optical = match identity {
-            InputIdentity::DiscImage => Some("transitional/cue"),
             InputIdentity::ChdDisc => Some("transitional/chd"),
             _ => None,
         };
@@ -77,6 +77,12 @@ impl IntakeDecoder for TypedDecoder {
                 });
             };
             let (binding, disc) = session.cooked_decode(object, identified, media)?;
+            (
+                DecoderBinding::Native(Box::new(binding)),
+                vec![DecodedContent::Disc(disc)],
+            )
+        } else if identity == InputIdentity::DiscImage {
+            let (binding, disc) = session.cue_decode(object, identified, self.require_logical)?;
             (
                 DecoderBinding::Native(Box::new(binding)),
                 vec![DecodedContent::Disc(disc)],

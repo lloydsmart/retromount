@@ -69,7 +69,7 @@ impl SourceNamespace {
         }
     }
 
-    fn preparation(&self) -> io::Result<Option<Arc<Preparation>>> {
+    pub(crate) fn preparation(&self) -> io::Result<Option<Arc<Preparation>>> {
         self.admission
             .as_ref()
             .map(|weak| {

@@ -31,6 +31,7 @@ host. All members use the root `Cargo.lock` and release profile.
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
 | `crates/zip-provider` | Production container for brokered archives, checked member slices and replay readers. |
 | `crates/filesystem-provider` | Production source for file and directory enumeration, scoped companion lookup and sibling names. |
+| `crates/cue-decoder-provider` | Scoped CUE/BIN and SBI decoding and live raw-sector projection. |
 | `crates/cooked-iso-provider` | Media-specific cooked ISO decoding over original broker extents. |
 | `crates/intake-provider` | Standard recognition and original-extent ROM, bytes and text decoding. |
 | `crates/basic-provider` | Production native encoder for source bytes, ROM, text, source-backed discs and M3U. |
@@ -102,8 +103,8 @@ python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
 The stage contains the host under `bin/` and the standard data under
-`share/retromount/catalog/`. Under `lib/retromount/providers/`, the eight
-production bundles are `cooked-iso/`, `intake/`, `zip/`, `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
+`share/retromount/catalog/`. Under `lib/retromount/providers/`, the nine
+production bundles are `cue-decoder/`, `cooked-iso/`, `intake/`, `zip/`, `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
 and `native-chd/`. The same directory contains the test-only `inline-fixture/`
 bundle. Executables have mode 0755 and data files 0644.
 The stager lists every asset explicitly and requires a fresh prefix.
@@ -114,7 +115,7 @@ empty PATH and isolated user data. It checks each presentation by alias, ID
 and file, removes the profiles from a copy to test the diagnostic, verifies
 the native serving generation and checks the exact IPC v1 fixture bytes.
 Cargo sets absolute catalogue and provider roots for the checkout. Run
-`just dev-provider` after provider changes. `just test` stages all eight production bundles before
+`just dev-provider` after provider changes. `just test` stages all nine production bundles before
 testing. Direct host invocations can select both roots with `--catalogue-root`
 and `--provider-root` or run from an installed prefix.
 [Native provider contract](docs/architecture/native-provider-protocol.md)

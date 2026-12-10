@@ -958,6 +958,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "retromount-cue-decoder-provider"
+version = "0.1.0"
+dependencies = [
+ "retromount-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "retromount-filesystem-provider"
 version = "0.1.0"
 dependencies = [

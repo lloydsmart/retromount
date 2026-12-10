@@ -2,6 +2,8 @@
 //! request. Wire replies cannot select another lease, export or generation.
 //! Retained dependencies hold immutable content snapshots, never accounts.
 pub(crate) mod archive;
+pub(super) mod optical;
+use retromount_protocol::native::optical::Projection;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{
@@ -87,6 +89,11 @@ impl BoundOperation {
             .signature
             .requires
             .contains(&RuntimeOp::ContainerNamespace)
+            || self
+                .operation
+                .signature
+                .requires
+                .contains(&RuntimeOp::DecodeScopedCd)
             || !self
                 .operation
                 .signature
@@ -128,7 +135,7 @@ impl BoundOperation {
                     .collect::<io::Result<Vec<_>>>()?;
                 for d in &deps {
                     if let Some(remote) = d.remote()? {
-                        if !Arc::ptr_eq(&remote.owned.instance.runtime, &i.runtime) {
+                        if !Arc::ptr_eq(&remote.instance.runtime, &i.runtime) {
                             return Err(invalid());
                         }
                         remote.live()?;
@@ -187,8 +194,8 @@ impl BoundOperation {
                     }
                 }
                 let export = Arc::new(RemoteExport {
-                    owned: Arc::new(owned),
-                    member: None,
+                    instance: owned.instance.clone(),
+                    binding: ReaderBinding::Export(Arc::new(owned)),
                     length,
                     access,
                     plan,
@@ -205,9 +212,15 @@ impl BoundOperation {
     }
 }
 
+enum ReaderBinding {
+    Export(Arc<Owned>),
+    Member(Arc<Owned>, u32),
+    Projection(String, Projection),
+}
+
 pub(crate) struct RemoteExport {
-    owned: Arc<Owned>,
-    member: Option<u32>,
+    instance: Arc<Instance>,
+    binding: ReaderBinding,
     pub length: u64,
     pub access: Access,
     plan: Plan,
@@ -216,7 +229,7 @@ pub(crate) struct RemoteExport {
 }
 impl RemoteExport {
     fn live(&self) -> io::Result<()> {
-        self.owned.instance.process.live()?;
+        self.instance.process.live()?;
         for d in self.dependencies.values() {
             if let Some(remote) = d.remote()? {
                 remote.live()?;
@@ -225,7 +238,7 @@ impl RemoteExport {
         Ok(())
     }
     pub fn check(&self) -> io::Result<()> {
-        self.owned.instance.process.check()?;
+        self.instance.process.check()?;
         for d in self.dependencies.values() {
             if let Some(export) = d.remote()? {
                 export.check()?;
@@ -237,32 +250,38 @@ impl RemoteExport {
         &self,
         work: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
-        admission::run(&self.owned.instance.runtime, &self.plan, true, move |_| {
-            work()
-        })
+        admission::run(&self.instance.runtime, &self.plan, true, move |_| work())
     }
     pub fn open(self: &Arc<Self>, access: Access) -> io::Result<Box<dyn Reader>> {
         if access > self.access {
             return Err(invalid());
         }
         let export = self.clone();
-        admission::run(&self.owned.instance.runtime, &self.plan, true, move |ctx| {
-            let i = &export.owned.instance;
+        admission::run(&self.instance.runtime, &self.plan, true, move |ctx| {
+            let i = &export.instance;
             let charge = ctx.take_lease(i.generation)?;
             let mut readers = BTreeMap::new();
             for (&key, d) in &export.dependencies {
                 ctx.check()?;
                 readers.insert(key, d.open()?);
             }
-            let request = match export.member {
-                Some(member) => Request::OpenMember {
-                    namespace: export.owned.id,
-                    member,
+            let request = match &export.binding {
+                ReaderBinding::Member(owned, member) => Request::OpenMember {
+                    namespace: owned.id,
+                    member: *member,
                     mode: access.into(),
                 },
-                None => Request::Open {
-                    export: export.owned.id,
+                ReaderBinding::Export(owned) => Request::Open {
+                    export: owned.id,
                     mode: access.into(),
+                },
+                ReaderBinding::Projection(operation, projection) => Request::OpenProjection {
+                    operation: operation.clone(),
+                    projection: *projection,
+                    source: Offer {
+                        length: export.dependencies[&0].length(),
+                        mode: Mode::RandomAccess,
+                    },
                 },
             };
             let (id, frame) = i.process.call(ctx, request, |_| Err(invalid()))?;
@@ -272,12 +291,36 @@ impl RemoteExport {
                 lease: true,
                 _charge: charge,
             };
-            if let Some(selector) = export.member {
-                if !matches!(serde_json::from_slice(&frame.body)?, Reply::MemberOpened { namespace, member, length, mode } if namespace == export.owned.id && member == selector && length == export.length && mode == access.into())
-                {
-                    i.process.stop();
-                    return Err(invalid());
+            let reply = serde_json::from_slice(&frame.body)?;
+            let valid = match (&export.binding, reply) {
+                (
+                    ReaderBinding::Member(owner, selector),
+                    Reply::MemberOpened {
+                        namespace,
+                        member,
+                        length,
+                        mode,
+                    },
+                ) => {
+                    namespace == owner.id
+                        && member == *selector
+                        && length == export.length
+                        && mode == access.into()
                 }
+                (
+                    ReaderBinding::Projection(_, expected),
+                    Reply::ProjectionOpened {
+                        projection,
+                        dependency: 0,
+                        length,
+                    },
+                ) => projection == *expected && length == export.length,
+                (ReaderBinding::Export(_), Reply::Opened) => true,
+                _ => false,
+            };
+            if !valid {
+                i.process.stop();
+                return Err(invalid());
             }
             let state = Arc::new(Lease {
                 owned,
@@ -403,8 +446,9 @@ impl Reader for RemoteReader {
         }
         let data = self.state.run(move |state, ctx| {
             state.check_stable(ctx)?;
-            let mut invalid_archive_callback = false;
-            let (_, frame) = state.owned.instance.process.call(
+            let mut invalid_callback = false;
+            let mut source_error = None;
+            let terminal = state.owned.instance.process.call(
                 ctx,
                 Request::Read {
                     lease: state.owned.id,
@@ -412,19 +456,39 @@ impl Reader for RemoteReader {
                     count,
                 },
                 |up| {
-                    if state.export.member.is_some()
+                    if !matches!(state.export.binding, ReaderBinding::Export(_))
                         && (up.dependency != 0 || up.count == 0 || up.count as usize > MAX_READ)
                     {
-                        invalid_archive_callback = true;
+                        invalid_callback = true;
                         return Err(invalid());
                     }
-                    state.upstream(up)
+                    let projection = matches!(state.export.binding, ReaderBinding::Projection(..));
+                    if projection
+                        && up
+                            .offset
+                            .checked_add(u64::from(up.count))
+                            .is_none_or(|end| end > state.export.dependencies[&0].length())
+                    {
+                        invalid_callback = true;
+                        return Err(invalid());
+                    }
+                    match state.upstream(up) {
+                        Err(error) if projection => {
+                            source_error = Some(error);
+                            Err(invalid())
+                        }
+                        result => result,
+                    }
                 },
-            )?;
-            if invalid_archive_callback {
+            );
+            if invalid_callback {
                 state.owned.instance.process.stop();
                 return Err(invalid());
             }
+            if let Some(error) = source_error {
+                return Err(error);
+            }
+            let (_, frame) = terminal?;
             // The provider's cursor advanced even if this final check fails.
             Ok(state.check_stable(ctx).map(|()| frame.body))
         });

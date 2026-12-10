@@ -176,7 +176,7 @@ ZIP. [G2 acceptance and platform results](phase7g2-zip-container.md)
 | --- | --- | --- |
 | [H1. Identification and basic decoding](phase7h1-identification-basic-decoding.md) | G2 | Exercise each existing input family with identification evidence, invalid input, ambiguous candidates and explicit context. Preserve the basic ROM/bytes/text cases. Only operations that accept the selected identity can decode it. Remove each migrated host handler. |
 | [H2. Cooked ISO decoder](phase7h2-cooked-iso-decoder.md) | H1 | Under explicit media context, a PS2 DVD yields a logical sector view and a PS1 CD yields the existing single cooked track. Loose and stored-ZIP reads agree. Reject empty or partial-sector images and remove host ISO decoder registration. |
-| H3. CUE/BIN decoder and SBI discovery | H1 | Resolve track files and optional SBI in the granted namespace. Preserve data/audio bytes, both pregap forms and indexes. Mixed-mode PS1 succeeds while the strict OPL profile fails before grouping. Ambiguous or malformed sidecars fail explicitly. Remove the host CUE/BIN decoder path. |
+| [H3. CUE/BIN decoder and SBI discovery](phase7h3-cue-bin-decoder.md) | H1 | Resolve track files and optional SBI in the granted namespace. Preserve data/audio bytes, both pregap forms and indexes. Mixed-mode PS1 succeeds while the strict OPL profile fails before grouping. Ambiguous or malformed sidecars fail explicitly. Remove the host CUE/BIN decoder path. |
 | H4. CHD decoder and native binding | H1 | Export DVD logical sectors or CD tracks as applicable, and bind the original encoded object. Compare loose and archived native bytes, subchannel and SBI preservation, unaligned reads and the DuckStation all-parts fixture. Remove the host CHD decoder and codec library. |
 | H5. Audit all registrations | H2–H4 | Run the complete optical and basic suites with external operations only. Audit production and build dependency closures for all supported targets/features. Remove remaining host codec exceptions, format-specific lookup branches and migrated fallback dispatch. |
 
@@ -189,8 +189,14 @@ extents. H1 left three optical decoder bridges for subsequent cutovers.
 H2 completed local Linux acceptance across all ten live gates. The eighth provider decodes
 cooked ISO under explicit CD or DVD media. Both loose and stored-ZIP
 mounts retained their original backing and exact published bytes after the
-decoder exited. Only CUE and CHD retain transitional decoder registrations.
+decoder exited. H2 left CUE and CHD with transitional decoder registrations.
 [H2 acceptance and platform results](phase7h2-cooked-iso-decoder.md)
+
+H3 completed local Linux acceptance across all eleven live gates. The ninth
+provider decodes CUE/BIN and validates SBI. Mounted track slices survived the
+decoder's exit. OPL raw reads retained the selected decoder generation.
+CHD is the remaining transitional decoder.
+[H3 acceptance and platform results](phase7h3-cue-bin-decoder.md)
 
 ## 7I. Installed distribution, conformance and final cutover
 

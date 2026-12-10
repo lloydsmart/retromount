@@ -352,7 +352,9 @@ establishes the identity, applies the intake profile and selects a decoder
 for that exact identity. The native intake provider decodes ROM, bytes and
 text as full extents of the admitted source. The cooked ISO provider uses the effective media
 to return DVD logical sectors or CD logical sectors and a MODE1/2048 track.
-CUE and CHD use transitional optical decoders.
+The CUE decoder resolves BIN and SBI companions through the source namespace.
+It preserves encoded tracks and serves eligible raw tracks as live logical sectors.
+CHD uses the transitional optical decoder.
 Inspect shows the evidence and selected operations for each input.
 
 ### Normalized content
