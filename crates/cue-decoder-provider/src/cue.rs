@@ -70,7 +70,15 @@ pub fn parse_cue(cue_text: &str) -> io::Result<Vec<CueFileEntry>> {
             continue;
         }
 
-        if starts_with_keyword(trimmed, "INDEX") {
+        let directive = trimmed.split_whitespace().next().unwrap_or_default();
+        if directive.eq_ignore_ascii_case("POSTGAP") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("CUE line {}: unsupported POSTGAP directive", line_index + 1),
+            ));
+        }
+
+        if directive.eq_ignore_ascii_case("INDEX") {
             let index = parse_index_line(trimmed)
                 .ok_or_else(|| cue_error(line_index, "invalid INDEX directive"))?;
             let track = current_track_mut(&mut current_file, line_index)?;
@@ -81,10 +89,17 @@ pub fn parse_cue(cue_text: &str) -> io::Result<Vec<CueFileEntry>> {
             continue;
         }
 
-        if starts_with_keyword(trimmed, "PREGAP") {
+        if directive.eq_ignore_ascii_case("PREGAP") {
             let pregap = parse_pregap_line(trimmed)
                 .ok_or_else(|| cue_error(line_index, "invalid PREGAP directive"))?;
-            current_track_mut(&mut current_file, line_index)?.pregap_sectors = Some(pregap);
+            let track = current_track_mut(&mut current_file, line_index)?;
+            if track.pregap_sectors.is_some() {
+                return Err(cue_error(
+                    line_index,
+                    "duplicate PREGAP directive on this track",
+                ));
+            }
+            track.pregap_sectors = Some(pregap);
         }
     }
 
@@ -236,8 +251,12 @@ FILE "track02.bin" BINARY
         let cue = r#"
 FILE "game.bin" BINARY
   TRACK 01 MODE1/2352
+    pReGaP 00:00:00
     INDEX 00 00:00:00
-    INDEX 01 00:02:00
+    iNdEx 01 00:02:00
+    REM INDEX PREGAP POSTGAP
+    TITLE "PREGAP INDEX POSTGAP"
+    INDEX 02 00:02:01
   TRACK 02 AUDIO
     PREGAP 00:01:00
     INDEX 01 10:00:00
@@ -245,9 +264,68 @@ FILE "game.bin" BINARY
 
         let parsed = parse_cue(cue).unwrap();
 
-        assert_eq!(parsed[0].tracks[0].indexes[1].sector, 150);
+        assert_eq!(parsed[0].tracks[0].pregap_sectors, Some(0));
+        assert_eq!(
+            parsed[0].tracks[0].indexes,
+            [
+                CueIndexEntry {
+                    number: 0,
+                    sector: 0
+                },
+                CueIndexEntry {
+                    number: 1,
+                    sector: 150
+                },
+                CueIndexEntry {
+                    number: 2,
+                    sector: 151
+                },
+            ]
+        );
         assert_eq!(parsed[0].tracks[1].pregap_sectors, Some(75));
         assert_eq!(parsed[0].tracks[1].indexes[0].sector, 45_000);
+    }
+
+    #[test]
+    fn rejects_duplicate_pregaps_including_zero() {
+        for (first, second) in [(1, 2), (1, 1), (0, 1), (1, 0), (0, 0)] {
+            let sheet = format!("FILE a.bin BINARY\nTRACK 01 AUDIO\nPREGAP 00:00:{first:02}\npReGaP 00:00:{second:02}\nINDEX 01 00:00:00");
+            let error = parse_cue(&sheet).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("CUE line 4: duplicate PREGAP"));
+        }
+    }
+
+    #[test]
+    fn rejects_bare_timing_directives() {
+        for (line, keyword) in [("pReGaP", "PREGAP"), ("InDeX", "INDEX")] {
+            let sheet =
+                format!("FILE a.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n  {line}\r\n");
+            let error = parse_cue(&sheet).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                error.to_string(),
+                format!("CUE line 4: invalid {keyword} directive")
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_postgap_regardless_of_duration_or_syntax() {
+        let sheet = "FILE \"postgap.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
+        for directive in [
+            "POSTGAP 00:00:01",
+            "postgap\t00:00:00",
+            "PostGap invalid",
+            "POSTGAP",
+        ] {
+            let error = parse_cue(&format!("{sheet}    {directive}\r\n")).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(error
+                .to_string()
+                .contains("CUE line 4: unsupported POSTGAP"));
+        }
+        assert!(parse_cue(&format!("{sheet}REM POSTGAP 00:00:01")).is_ok());
     }
 
     #[test]
