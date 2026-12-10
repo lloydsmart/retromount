@@ -4,7 +4,6 @@ use log::info;
 
 use crate::engine::components::Composer;
 use crate::engine::pipeline::{run_pipeline_with_presentation_options, PipelineOptions};
-use crate::engine::preview::build_input_source;
 use crate::error::RetromountError;
 use crate::input::identify::InputIdentifier;
 use crate::input::intake::IntakeDecoder;
@@ -74,10 +73,7 @@ pub fn prepare_mount(
     composer: &Composer,
     plugins: Option<&PluginRegistry>,
 ) -> Result<MountSession, RetromountError> {
-    let source = build_input_source(input)?;
-    let trace = composer
-        .prepare(source.as_ref(), reference, plugins)
-        .map_err(|e| RetromountError::LoadError(e.to_string()))?;
+    let (_, trace) = composer.prepare_path(input, reference, plugins)?;
     if let Some(source) = &trace.source_binding {
         log::debug!(
             "mount source {} generation={} pid={}",

@@ -1,7 +1,7 @@
 //! Typed operation selection for native presentation and decoder requests.
 use super::bound_view::Authority;
 pub use super::bound_view::{BoundInput, BoundView};
-use super::catalogue::{Catalogue, DefinitionError};
+use super::catalogue::{Catalogue, DefinitionError, OpticalProduct};
 use super::{Binding, Session, Status};
 use crate::output::{capabilities::CapabilityFeature, presentation_spec::ArtifactSpec};
 use retromount_protocol::native::{artifact::ExtentRole, contracts::*, Operation, Role};
@@ -23,6 +23,11 @@ pub enum Target {
     Representation {
         contract: Contract<RepresentationId>,
         shape: Shape,
+    },
+    OpticalDecode {
+        identity: Contract<InputFormatId>,
+        product: Option<OpticalProduct>,
+        media: Option<retromount_protocol::native::intake::DiscMedia>,
     },
     Decode {
         identity: Contract<InputFormatId>,
@@ -49,6 +54,13 @@ impl Target {
                         "shape {shape:?} is outside this contract"
                     )));
                 }
+            }
+            Self::OpticalDecode { identity, .. } => {
+                return catalogue
+                    .inputs
+                    .get(identity)
+                    .err()
+                    .map(Outcome::Definition);
             }
             Self::Decode { identity, output } => {
                 if let Err(reason) = catalogue.inputs.get(identity) {
@@ -111,11 +123,29 @@ impl Target {
                     return Err(Rejection::Shape);
                 }
             }
-            (Self::Decode { identity, output }, Role::Decoder, Product::Semantic { view })
-                if view == output =>
-            {
+            (target, Role::Decoder, Product::Semantic { view }) => {
+                let identity = match target {
+                    Self::Decode { identity, output } if output == view => identity,
+                    Self::OpticalDecode {
+                        identity,
+                        product,
+                        media,
+                    } => {
+                        let offered = OpticalProduct::from_view(view).ok_or(Rejection::Nonmatch)?;
+                        if product.is_some_and(|p| p != offered)
+                            || matches!(view, View::CookedDisc { media: m } if media.is_some_and(|wanted| wanted != *m))
+                        {
+                            return Err(Rejection::Nonmatch);
+                        }
+                        identity
+                    }
+                    _ => return Err(Rejection::Nonmatch),
+                };
                 match &op.signature.input {
                     View::Identified { format } if format == identity => (),
+                    View::Identified { format } if format.id == identity.id => {
+                        return Err(Rejection::ContractMajor)
+                    }
                     _ => return Err(Rejection::Nonmatch),
                 }
             }
@@ -146,6 +176,7 @@ pub enum Rejection {
     Access,
     Auxiliary,
     Guarantees,
+    RequiresMedia,
     Pin,
     Runtime(String),
     Probe(String),
@@ -168,6 +199,7 @@ pub enum Outcome {
     Definition(DefinitionError),
     UnsupportedRequest(String),
     InvalidBinding(String),
+    RequiresMedia,
     MissingImplementation,
     NoEligibleImplementation,
     UnsatisfiedPin,
@@ -187,10 +219,9 @@ pub struct Resolution {
 
 fn ineligible(req: &Request, input: &BoundView, sig: &Signature) -> Option<Rejection> {
     if matches!(
-        &req.target,
-        Target::Decode {
-            output: View::DecodedChd {},
-            ..
+        sig.output,
+        Product::Semantic {
+            view: View::DecodedChd {}
         }
     ) && !sig.requires.contains(&RuntimeOp::ChdRawLogical)
     {
@@ -199,10 +230,9 @@ fn ineligible(req: &Request, input: &BoundView, sig: &Signature) -> Option<Rejec
         ));
     }
     if matches!(
-        &req.target,
-        Target::Decode {
-            output: View::DecodedChd {} | View::DecodedCd {},
-            ..
+        sig.output,
+        Product::Semantic {
+            view: View::DecodedChd {} | View::DecodedCd {}
         }
     ) && !sig.requires.contains(&RuntimeOp::ReadValidatedRaw)
     {
@@ -247,6 +277,16 @@ fn ineligible(req: &Request, input: &BoundView, sig: &Signature) -> Option<Rejec
             && !sig.guarantees.contains(&Guarantee::PreserveSbi)
     {
         return Some(Rejection::Guarantees);
+    }
+    if matches!(req.target, Target::OpticalDecode { media: None, .. })
+        && matches!(
+            sig.output,
+            Product::Semantic {
+                view: View::CookedDisc { .. }
+            }
+        )
+    {
+        return Some(Rejection::RequiresMedia);
     }
     None
 }
@@ -419,7 +459,9 @@ impl Session<'_> {
         {
             return Some(reason);
         }
-        if op.role != Role::Decoder && report.policy.pin.as_ref().is_some_and(|pin| pin != &op.id) {
+        if !matches!(report.request.target, Target::Decode { .. })
+            && report.policy.pin.as_ref().is_some_and(|pin| pin != &op.id)
+        {
             return Some(Rejection::Pin);
         }
         None
@@ -633,7 +675,26 @@ impl Session<'_> {
                     reason: e.to_string(),
                 },
             },
+            None if report.candidates.iter().any(|c| {
+                c.rejection == Some(Rejection::RequiresMedia)
+                    && policy.pin.as_ref().is_none_or(|pin| pin == &c.operation.id)
+            }) =>
+            {
+                Outcome::RequiresMedia
+            }
             None if policy.pin.is_some() => Outcome::UnsatisfiedPin,
+            // An unpinned cooked input needs context even in a partial installation.
+            None if matches!(
+                req.target,
+                Target::OpticalDecode {
+                    product: Some(OpticalProduct::CookedDisc),
+                    media: None,
+                    ..
+                }
+            ) =>
+            {
+                Outcome::RequiresMedia
+            }
             None if matching => Outcome::NoEligibleImplementation,
             None => Outcome::MissingImplementation,
         }

@@ -7,6 +7,7 @@ use crate::{
     },
     engine::components::{key, Composer},
     input::{decode::InputDecoder, identify::InputIdentity},
+    native::catalogue::OpticalProduct,
 };
 use std::io;
 
@@ -44,8 +45,14 @@ impl InputDecoder for IsoDiscDecoder {
             preparation.admit(&mut input)?;
         }
         let recognition = session.identify(&input, Some(&key("iso")?))?;
-        let (binding, mut disc) =
-            session.cooked_decode(&input, &recognition.identified, self.media)?;
+        let (binding, mut disc) = session
+            .optical_decode(
+                &input,
+                &recognition.identified,
+                Some(OpticalProduct::CookedDisc),
+                Some(self.media),
+            )?
+            .ok_or_else(|| io::Error::other("missing required disc media"))?;
         if needs_admission {
             // The caller owns the returned disc after this preparation retires.
             // Publish one checked grant for all of its original-backed views.

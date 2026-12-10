@@ -59,9 +59,12 @@ def run(work):
             bundle.rename(work / "removed")
         if state == "disabled":
             (work / "removed").rename(bundle)
-        obj, = inspect(loose, "flat", *options)["objects"]
-        recognized(obj)
-        require(obj["admission"] == "requires_media", str(obj))
+        if state == "pinned":
+            inspect(loose, "flat", *options, failure=["UnsatisfiedPin"])
+        else:
+            obj, = inspect(loose, "flat", *options)["objects"]
+            recognized(obj)
+            require(obj["admission"] == "requires_media", str(obj))
         for layout in ["opl", "duckstation"]:
             inspect(loose, layout, *options, failure=["decoder for retromount.iso@1", reason])
         require(inspect(basic, "flat", *options)["objects"][0]["decoder_binding"]["native"]["operation"]["id"]

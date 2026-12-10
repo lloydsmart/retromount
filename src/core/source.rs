@@ -1,4 +1,5 @@
 use crate::core::source_resolver::namespace::SourceNamespace;
+use retromount_protocol::native::contracts::{ContainerId, Contract};
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::fmt;
@@ -9,7 +10,21 @@ use crate::core::input_content::InputContent;
 
 /// Native identity. The historical string representation is display provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SourceRef(Arc<OsStr>);
+pub struct SourceRef(SourceIdentity);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SourceIdentity {
+    Locator(Arc<OsStr>),
+    Container(Arc<ContainerMember>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct ContainerMember {
+    pub contract: Contract<ContainerId>,
+    #[serde(serialize_with = "serialize_native_path")]
+    pub archive_path: PathBuf,
+    pub entry_name: String,
+}
 
 impl Serialize for SourceRef {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -19,19 +34,47 @@ impl Serialize for SourceRef {
 
 impl SourceRef {
     pub fn new(value: impl AsRef<str>) -> Self {
-        Self(OsStr::new(value.as_ref()).into())
+        Self(SourceIdentity::Locator(OsStr::new(value.as_ref()).into()))
     }
 
     pub(crate) fn filesystem(path: &std::path::Path) -> Self {
-        Self(path.as_os_str().into())
+        Self(SourceIdentity::Locator(path.as_os_str().into()))
+    }
+
+    pub(crate) fn container(member: Arc<ContainerMember>) -> Self {
+        Self(SourceIdentity::Container(member))
+    }
+
+    /// The logical member path is independent of its archive's display spelling.
+    pub(crate) fn container_member_path(&self) -> Option<&str> {
+        match &self.0 {
+            SourceIdentity::Container(member) => Some(&member.entry_name),
+            SourceIdentity::Locator(_) => None,
+        }
     }
 
     pub fn display_text(&self) -> std::borrow::Cow<'_, str> {
-        self.0.to_string_lossy()
+        match &self.0 {
+            SourceIdentity::Locator(path) => path.to_string_lossy(),
+            SourceIdentity::Container(m) => format!(
+                "{}@{}:{}#{}",
+                m.contract.id,
+                m.contract.major,
+                m.archive_path.display(),
+                m.entry_name
+            )
+            .into(),
+        }
     }
 
     pub(crate) fn legacy_locator(&self) -> std::io::Result<&str> {
-        self.0.to_str().ok_or_else(|| {
+        let SourceIdentity::Locator(path) = &self.0 else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "container member requires its admitted content binding",
+            ));
+        };
+        path.to_str().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "non-Unicode source cannot be a v1 string locator",
@@ -40,6 +83,13 @@ impl SourceRef {
     }
 
     pub fn file_name(&self) -> String {
+        if let Some(path) = self.container_member_path() {
+            return path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+        }
         let normalized = self.display_text().replace('\\', "/");
 
         let path = normalized
@@ -69,6 +119,7 @@ pub struct SourceObject {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub enum SourceOrigin {
     Filesystem(#[serde(serialize_with = "serialize_native_path")] PathBuf),
+    ContainerEntry(Arc<ContainerMember>),
     ZipEntry {
         archive_path: PathBuf,
         entry_name: String,
@@ -98,6 +149,31 @@ fn serialize_native_path<S: serde::Serializer>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_identity_compares_the_contract_archive_and_member_separately() {
+        let member = ContainerMember {
+            contract: crate::engine::components::key("example.archive").unwrap(),
+            archive_path: "a#b".into(),
+            entry_name: "c".into(),
+        };
+        let source = SourceRef::container(Arc::new(member.clone()));
+        assert_eq!(source, SourceRef::container(Arc::new(member.clone())));
+        let other = SourceRef::container(Arc::new(ContainerMember {
+            archive_path: "a".into(),
+            entry_name: "b#c".into(),
+            ..member.clone()
+        }));
+        assert_eq!(source.display_text(), other.display_text());
+        assert_ne!(source, other);
+        assert_ne!(
+            source,
+            SourceRef::container(Arc::new(ContainerMember {
+                contract: crate::engine::components::key("example.archive@2").unwrap(),
+                ..member
+            }))
+        );
+    }
 
     #[test]
     fn creates_source_ref() {

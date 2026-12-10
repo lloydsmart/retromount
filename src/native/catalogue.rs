@@ -76,7 +76,28 @@ pub struct Identity<I> {
     pub name: String,
 }
 
-/// Basic product requested after identification. Optical intake selects a disc product separately.
+/// The optical reply protocol an identified input requires. A cooked disc
+/// takes its media from the intake context, while structured discs describe it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpticalProduct {
+    CookedDisc,
+    DecodedCd,
+    DecodedChd,
+}
+
+impl OpticalProduct {
+    pub(super) fn from_view(view: &View) -> Option<Self> {
+        match view {
+            View::CookedDisc { .. } => Some(Self::CookedDisc),
+            View::DecodedCd {} => Some(Self::DecodedCd),
+            View::DecodedChd {} => Some(Self::DecodedChd),
+            _ => None,
+        }
+    }
+}
+
+/// A null default requests an optical operation for the established identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputDefinition {
@@ -87,10 +108,19 @@ pub struct InputDefinition {
     pub default_product: Option<BasicKind>,
     #[serde(default)]
     pub alternate_products: BTreeSet<BasicKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optical_product: Option<OpticalProduct>,
 }
 
 fn default_basic_product() -> Option<BasicKind> {
     Some(BasicKind::Bytes)
+}
+
+impl InputDefinition {
+    pub(crate) fn allows_product(&self, product: Option<BasicKind>) -> bool {
+        product == self.default_product
+            || product.is_some_and(|p| self.alternate_products.contains(&p))
+    }
 }
 
 impl Definition for InputDefinition {
@@ -99,11 +129,16 @@ impl Definition for InputDefinition {
         if self.name.trim().is_empty() {
             return Err("input definition requires a name");
         }
+        if self.optical_product.is_some()
+            && (self.default_product.is_some() || !self.alternate_products.is_empty())
+        {
+            return Err("optical inputs require a null default and no alternate basic products");
+        }
         Ok(&self.contract)
     }
 }
 
-/// A standard container may be selected by a case-insensitive filename extension.
+/// An installed container may be selected by a case-insensitive filename extension.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContainerDefinition {
@@ -113,6 +148,13 @@ pub struct ContainerDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
 }
+
+// The legacy ZIP facade and partial-install diagnostic name this standard contract.
+pub(crate) static STANDARD_ZIP: std::sync::LazyLock<Contract<ContainerId>> =
+    std::sync::LazyLock::new(|| Contract {
+        id: "retromount.zip".parse().expect("standard container ID"),
+        major: std::num::NonZeroU16::MIN,
+    });
 
 impl Definition for ContainerDefinition {
     type Id = ContainerId;
@@ -700,6 +742,42 @@ impl Catalogue {
         });
         catalogue.diagnostics.extend(errors);
         catalogue
+    }
+
+    pub(crate) fn container_for_extension(
+        &self,
+        extension: &str,
+    ) -> io::Result<Option<&Contract<ContainerId>>> {
+        let mut matches = Vec::new();
+        for (key, record) in &self.containers.0 {
+            if record.variants.iter().any(|v| {
+                v.definition
+                    .extension
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+            }) {
+                self.containers.require(key, "container")?;
+                matches.push(key);
+            }
+        }
+        match matches.as_slice() {
+            [one] => Ok(Some(one)),
+            [] => {
+                if extension.eq_ignore_ascii_case("zip") {
+                    if let Err(reason) = self.containers.get(&STANDARD_ZIP) {
+                        return Err(io::Error::other(format!("required container {}@{}: Definition({reason:?}); install the standard container definition", STANDARD_ZIP.id, STANDARD_ZIP.major)));
+                    }
+                }
+                Ok(None)
+            }
+            many => Err(io::Error::other(format!(
+                "ambiguous container extension .{extension}: {}",
+                many.iter()
+                    .map(|k| format!("{}@{}", k.id, k.major))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
     }
 
     pub(crate) fn has_document(&self, reference: &str) -> bool {

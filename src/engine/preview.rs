@@ -4,10 +4,7 @@ use std::path::Path;
 use crate::core::vfs::{VfsDirectory, VfsNode};
 use crate::engine::components::Composer;
 use crate::error::RetromountError;
-use crate::input::directory_source::DirectoryInputSource;
-use crate::input::file_source::FileInputSource;
-use crate::input::source::InputSource;
-use crate::input::ContainerInputSource;
+use crate::input::source::{select_source, InputSource};
 use crate::output::plugin_registry::PluginRegistry;
 
 pub fn run_phase3_preview(path: &Path) -> Result<(), RetromountError> {
@@ -26,11 +23,8 @@ pub fn preview(
     composer: &Composer,
     plugins: Option<&PluginRegistry>,
 ) -> Result<(), RetromountError> {
-    let source = build_input_source(path)?;
-    let root = composer
-        .prepare(source.as_ref(), reference, plugins)
-        .map_err(|e| RetromountError::LoadError(e.to_string()))?
-        .output_vfs;
+    let (_, trace) = composer.prepare_path(path, reference, plugins)?;
+    let root = trace.output_vfs;
     let stdout = io::stdout();
     let mut handle = stdout.lock();
     write_vfs_tree(&mut handle, &root)?;
@@ -39,19 +33,10 @@ pub fn preview(
 }
 
 pub fn build_input_source(path: &Path) -> Result<Box<dyn InputSource>, RetromountError> {
-    if path.is_dir() {
-        return Ok(Box::new(DirectoryInputSource::new(path)));
-    }
-
-    if path.is_file() {
-        if let Some(container) = ContainerInputSource::selected(path) {
-            return Ok(Box::new(container));
-        }
-
-        return Ok(Box::new(FileInputSource::new(path)));
-    }
-
-    Err(RetromountError::UnsupportedFormat)
+    let inventory = Composer::default()
+        .inventory()
+        .map_err(|e| RetromountError::LoadError(e.to_string()))?;
+    select_source(path, inventory.catalogue())
 }
 
 pub fn write_vfs_tree<W: Write>(writer: &mut W, root: &VfsDirectory) -> io::Result<()> {

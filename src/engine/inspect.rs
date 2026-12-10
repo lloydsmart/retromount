@@ -7,7 +7,7 @@ use crate::error::RetromountError;
 use crate::output::plugin_registry::PluginRegistry;
 
 use super::pipeline::PipelineTrace;
-use super::preview::{build_input_source, write_vfs_tree};
+use super::preview::write_vfs_tree;
 
 pub fn run_phase3_inspect(
     path: &Path,
@@ -39,11 +39,7 @@ pub fn inspect(
     composer: &Composer,
     plugins: Option<&PluginRegistry>,
 ) -> Result<(), RetromountError> {
-    let source = build_input_source(path)?;
-    let kind = source.kind();
-    let trace = composer
-        .prepare(source.as_ref(), reference, plugins)
-        .map_err(|e| RetromountError::LoadError(e.to_string()))?;
+    let (kind, trace) = composer.prepare_path(path, reference, plugins)?;
 
     if json {
         let output = serde_json::to_string_pretty(&trace)

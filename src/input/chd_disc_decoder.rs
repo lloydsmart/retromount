@@ -5,6 +5,7 @@ use crate::{
     },
     engine::components::{key, Composer},
     input::{decode::InputDecoder, identify::InputIdentity},
+    native::catalogue::OpticalProduct,
 };
 use std::{io, sync::Arc};
 
@@ -40,7 +41,14 @@ impl InputDecoder for ChdDiscDecoder {
         }
         session.use_input_runtime(&input.content)?;
         let recognition = session.identify(&input, Some(&key("chd")?))?;
-        let (binding, mut disc) = session.chd_decode(&input, &recognition.identified)?;
+        let (binding, mut disc) = session
+            .optical_decode(
+                &input,
+                &recognition.identified,
+                Some(OpticalProduct::DecodedChd),
+                None,
+            )?
+            .ok_or_else(|| io::Error::other("missing required disc media"))?;
         let mut publication = preparation.account.publication();
         disc.publish_optical_views(&mut publication)?;
         if needs_admission {

@@ -1,7 +1,8 @@
 //! The provider performs namespace queries. The preparation retains the
 //! enumerated bindings so a lookup cannot substitute different content.
 use super::*;
-use crate::native::{Archive, Binding, Session};
+use crate::core::source::ContainerMember;
+use crate::native::{catalogue::STANDARD_ZIP, Archive, Binding, Session};
 use retromount_protocol::native::{
     container::{lookup_key, Member, Query},
     contracts::{ContainerId, Contract},
@@ -10,6 +11,7 @@ use std::fmt;
 
 pub(super) struct Container {
     archive: Archive,
+    contract: Contract<ContainerId>,
     path: PathBuf,
     members: Vec<(Member, InputContent)>,
 }
@@ -25,17 +27,21 @@ impl Container {
         self.archive.check()
     }
     pub(super) fn member(&self, origin: &SourceOrigin) -> io::Result<&Member> {
-        if let SourceOrigin::ZipEntry {
-            archive_path,
-            entry_name,
-        } = origin
-        {
-            if archive_path == &self.path {
-                let key = lookup_key("", entry_name)?;
-                if let Ok(i) = self.members.binary_search_by(|(m, _)| m.key.cmp(&key)) {
-                    if self.members[i].0.decoded == *entry_name {
-                        return Ok(&self.members[i].0);
-                    }
+        let (path, name) = match origin {
+            SourceOrigin::ZipEntry {
+                archive_path,
+                entry_name,
+            } if self.contract == *STANDARD_ZIP => (archive_path, entry_name),
+            SourceOrigin::ContainerEntry(m) if m.contract == self.contract => {
+                (&m.archive_path, &m.entry_name)
+            }
+            _ => return Err(invalid("foreign archive member")),
+        };
+        if path == &self.path {
+            let key = lookup_key("", name)?;
+            if let Ok(i) = self.members.binary_search_by(|(m, _)| m.key.cmp(&key)) {
+                if self.members[i].0.decoded == *name {
+                    return Ok(&self.members[i].0);
                 }
             }
         }
@@ -43,13 +49,29 @@ impl Container {
     }
     fn object(&self, ns: &SourceNamespace, member: &Member) -> io::Result<SourceObject> {
         let content = self.validate(member)?;
-        let mut object = SourceObject {
-            name: member.decoded.clone(),
-            source: SourceRef::new(format!("zip:{}#{}", self.path.display(), member.decoded)),
-            origin: SourceOrigin::ZipEntry {
+        let (source, origin) = if self.contract == *STANDARD_ZIP {
+            (
+                SourceRef::new(format!("zip:{}#{}", self.path.display(), member.decoded)),
+                SourceOrigin::ZipEntry {
+                    archive_path: self.path.clone(),
+                    entry_name: member.decoded.clone(),
+                },
+            )
+        } else {
+            let member = Arc::new(ContainerMember {
+                contract: self.contract.clone(),
                 archive_path: self.path.clone(),
                 entry_name: member.decoded.clone(),
-            },
+            });
+            (
+                SourceRef::container(member.clone()),
+                SourceOrigin::ContainerEntry(member),
+            )
+        };
+        let mut object = SourceObject {
+            name: member.decoded.clone(),
+            source,
+            origin,
             content: content.clone(),
             namespace: ns.clone(),
         };
@@ -126,7 +148,7 @@ pub(crate) fn enumerate(
     let account = OwnedAccount::new(Arc::new(ContentBroker::default()))?;
     let archive = Archive::bind(
         session,
-        contract,
+        contract.clone(),
         &account.register(local.handle.clone(), local.size, local.mode())?,
     )?;
     let binding = archive.binding.clone();
@@ -140,6 +162,7 @@ pub(crate) fn enumerate(
         .collect::<io::Result<Vec<_>>>()?;
     let container = Arc::new(Container {
         archive,
+        contract,
         path: path.to_owned(),
         members,
     });

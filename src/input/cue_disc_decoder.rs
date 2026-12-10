@@ -5,6 +5,7 @@ use crate::{
     },
     engine::components::{key, Composer},
     input::{decode::InputDecoder, identify::InputIdentity},
+    native::catalogue::OpticalProduct,
 };
 use std::io;
 
@@ -45,7 +46,14 @@ impl InputDecoder for CueDiscDecoder {
             preparation.admit(&mut input)?;
         }
         let recognition = session.identify(&input, Some(&key("cue")?))?;
-        let (binding, mut disc) = session.cue_decode(&input, &recognition.identified)?;
+        let (binding, mut disc) = session
+            .optical_decode(
+                &input,
+                &recognition.identified,
+                Some(OpticalProduct::DecodedCd),
+                None,
+            )?
+            .ok_or_else(|| io::Error::other("missing required disc media"))?;
         if self.require_logical {
             super::intake::require_logical_disc(
                 &disc,

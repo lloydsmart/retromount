@@ -2,7 +2,7 @@
 use super::{
     cue_disc::sidecar,
     remote::optical::{chd_projection, Inspection},
-    Binding, BoundOperation, Session,
+    BoundOperation,
 };
 use crate::{
     core::{
@@ -12,46 +12,29 @@ use crate::{
         reader_handle::ReaderHandle,
         source::SourceObject,
     },
-    input::{disc_name::parse_disc_info_from_name, identity_resolution::Identified},
+    input::disc_name::parse_disc_info_from_name,
 };
 use retromount_protocol::native::{
     artifact::SectorFormat,
-    contracts::{Contract, InputFormatId, View},
+    contracts::{Contract, InputFormatId},
     optical::{Action, ChdMedia, ChdProjection, ChdTrack, Result as Outcome, Subchannel},
     serving::{invalid, Offer},
     source::NativePath,
 };
 use std::{io, path::Path, sync::Arc};
 
-impl Session<'_> {
-    pub(crate) fn chd_decode(
-        &self,
-        object: &SourceObject,
-        id: &Identified,
-    ) -> io::Result<(Binding, DecodedDiscContent)> {
-        let (binding, exec) = self
-            .resolve_decoder(object, id, View::DecodedChd {})
-            .map_err(|e| {
-                if object.content.mode() != Access::RandomAccess {
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        format!("{e}: CHD requires efficient random access"),
-                    )
-                } else {
-                    e
-                }
-            })?;
-        let preparation = object.namespace.preparation()?.ok_or_else(invalid)?;
-        let decoder = Decoder {
-            op: &exec.operation,
-            object,
-            account: &preparation.account,
-        };
-        let content = id
-            .decode_with(&binding.operation.id, |identity| decoder.decode(identity))
-            .map_err(|e| io::Error::new(e.source.kind(), e))?;
-        Ok((binding, content))
+pub(super) fn decode(
+    op: &BoundOperation,
+    object: &SourceObject,
+    identity: &Contract<InputFormatId>,
+) -> io::Result<DecodedDiscContent> {
+    let preparation = object.namespace.preparation()?.ok_or_else(invalid)?;
+    Decoder {
+        op,
+        object,
+        account: &preparation.account,
     }
+    .decode(identity)
 }
 
 struct Decoder<'a> {

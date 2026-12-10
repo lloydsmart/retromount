@@ -19,6 +19,15 @@ use std::sync::{
 };
 use std::{thread, time::Duration};
 
+// Test installations can describe a small table of slices in the offered archive.
+fn fixture_members(
+    bundle: &Path,
+) -> io::Result<Vec<retromount_protocol::native::container::Member>> {
+    Ok(serde_json::from_slice(&std::fs::read(
+        bundle.join("fixture-members"),
+    )?)?)
+}
+
 #[derive(Clone, Copy)]
 struct Export {
     length: u64,
@@ -363,7 +372,11 @@ impl Peer {
                 }
                 Reply::ArchiveBound {
                     namespace: id + u64::from(self.case == "foreign-archive"),
-                    total: 1,
+                    total: if self.case == "members" {
+                        fixture_members(&self.bundle)?.len() as u32
+                    } else {
+                        1
+                    },
                     dependency: u8::from(self.case == "foreign-dependency"),
                 }
             }
@@ -385,6 +398,39 @@ impl Peer {
                     .get(&namespace)
                     .ok_or_else(invalid)?
                     .length;
+                if self.case == "members" {
+                    use retromount_protocol::native::container::lookup_key;
+                    let mut entries = fixture_members(&self.bundle)?;
+                    match query {
+                        Query::All => (),
+                        Query::Resolve { from, reference } => {
+                            let source = entries.get(from as usize).ok_or_else(invalid)?;
+                            let parent = source.key.rsplit_once('/').map_or("", |(p, _)| p);
+                            let key = lookup_key(parent, &reference)?;
+                            entries.retain(|m| m.key == key);
+                        }
+                        Query::Siblings { from } => {
+                            let source = entries.get(from as usize).ok_or_else(invalid)?;
+                            let parent = Path::new(&source.key).parent().map(Path::to_owned);
+                            entries.retain(|m| Path::new(&m.key).parent() == parent.as_deref());
+                        }
+                    }
+                    if offset != 0 || entries.len() > retromount_protocol::native::source::MAX_PAGE
+                    {
+                        return Err(invalid());
+                    }
+                    let page = Page {
+                        namespace,
+                        offset,
+                        total: entries.len() as u32,
+                        next: None,
+                        entries,
+                    };
+                    return Ok((
+                        Kind::Reply,
+                        serde_json::to_vec(&Reply::ArchivePage { page })?,
+                    ));
+                }
                 let cue = self.case.contains("lease") || self.case == "changed-lookup";
                 let name = if cue { "disc.cue" } else { "sample.txt" };
                 let mut member = Member {

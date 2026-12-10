@@ -1,9 +1,9 @@
 //! Historical selected-ZIP facade. Enumeration always uses native resolution.
 use super::{
-    container_source::{ContainerInputSource, ZIP},
+    container_source::ContainerInputSource,
     source::{InputSource, InputSourceKind},
 };
-use crate::core::source::SourceObject;
+use crate::{core::source::SourceObject, native::catalogue::STANDARD_ZIP};
 use retromount_protocol::native::contracts::{ContainerId, Contract};
 use std::{
     io,
@@ -13,7 +13,7 @@ use std::{
 pub struct ZipInputSource(ContainerInputSource);
 impl ZipInputSource {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self(ContainerInputSource::new(path.into(), ZIP.contract.clone()))
+        Self(ContainerInputSource::new(path.into(), STANDARD_ZIP.clone()))
     }
     pub fn archive_path(&self) -> &Path {
         self.0.archive_path()

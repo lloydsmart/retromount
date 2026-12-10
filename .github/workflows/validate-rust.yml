@@ -175,6 +175,11 @@ jobs:
         timeout-minutes: 15
         run: python3 -B scripts/optical_startup_gate.py
 
+      - name: Route independent input and container contracts with a frozen host
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: python3 -B scripts/input_routing_gate.py
+
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'
         shell: bash
