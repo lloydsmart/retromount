@@ -257,7 +257,13 @@ fn check_intake_bindings(
         };
         for binding in object.recognition.bindings.iter().chain(decoder) {
             if checked.insert(binding.generation) {
-                session.check_binding(binding)?;
+                let identity = &object.recognition.identified.identity;
+                session.check_binding(binding).map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!("intake for {}@{}: {e}", identity.id, identity.major),
+                    )
+                })?;
             }
         }
     }

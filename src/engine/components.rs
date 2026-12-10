@@ -13,7 +13,6 @@ use crate::{
         cue_disc_decoder::CueDiscDecoder,
         decoder_registry::DecoderRegistry,
         intake::{InputIdentifier, IntakeDecoder, NativeIdentifier, TypedDecoder},
-        iso_disc_decoder::IsoDiscDecoder,
         source::InputSource,
     },
     native::{
@@ -271,14 +270,12 @@ impl Composer {
         decoder.register(CueDiscDecoder::with_logical_projection(
             profile.require_cue_logical_projection,
         ));
-        if let Some(media) = media {
-            decoder.register(IsoDiscDecoder::new(media));
-        }
         Ok(PipelineComponents {
             identifier: Box::new(NativeIdentifier(input)),
             decoder: Box::new(TypedDecoder {
                 formats: profile.formats.clone(),
                 optical: decoder,
+                media,
             }),
             presentation,
             normalization: NormalizationOptions { platform_hint },

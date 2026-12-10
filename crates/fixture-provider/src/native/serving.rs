@@ -171,6 +171,37 @@ impl Peer {
                     ));
                 }
             }
+            Request::DecodeCookedDisc {
+                media,
+                name,
+                original,
+                ..
+            } => {
+                use retromount_protocol::native::intake::DiscMedia;
+                use serde_json::json;
+                self.wait("cooked", id, cancel)?;
+                if self.case == "exit-cooked" {
+                    std::process::exit(17);
+                }
+                if self.case == "fail-cooked" {
+                    return Err(invalid());
+                }
+                if self.case == "reply-cooked" {
+                    return Ok((
+                        Kind::Reply,
+                        std::fs::read(self.bundle.join("cooked-reply"))?,
+                    ));
+                }
+                let sectors = original.length / 2048;
+                let track = (media == DiscMedia::Cd).then(|| json!({"number":1,"sector_format":"mode1_2048","sector_count":sectors,"index":[1,0]}));
+                let disc = json!({"id":name,"title":"Independent","disc_number":1,"media":media,
+                    "sector_size":2048,"sector_count":sectors,"track":track,
+                    "backing":{"offer":0,"offset":0,"length":original.length,"mode":original.mode}});
+                return Ok((
+                    Kind::Reply,
+                    serde_json::to_vec(&json!({"result":"decoded_cooked_disc","disc":disc}))?,
+                ));
+            }
             Request::DecodeOriginal {
                 original,
                 product,

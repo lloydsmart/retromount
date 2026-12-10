@@ -44,6 +44,7 @@ pub trait IntakeDecoder: Send + Sync {
 pub(crate) struct TypedDecoder {
     pub formats: BTreeSet<Contract<InputFormatId>>,
     pub optical: DecoderRegistry,
+    pub media: Option<crate::core::content::DiscMedia>,
 }
 
 impl IntakeDecoder for TypedDecoder {
@@ -65,10 +66,22 @@ impl IntakeDecoder for TypedDecoder {
         let optical = match identity {
             InputIdentity::DiscImage => Some("transitional/cue"),
             InputIdentity::ChdDisc => Some("transitional/chd"),
-            InputIdentity::IsoDisc => Some("transitional/iso"),
             _ => None,
         };
-        let (binding, decoded) = if let Some(op) = optical {
+        let (binding, decoded) = if identity == InputIdentity::IsoDisc {
+            let Some(media) = self.media else {
+                return Ok(DecodeOutcome {
+                    admission: "requires_media",
+                    binding: None,
+                    decoded: vec![],
+                });
+            };
+            let (binding, disc) = session.cooked_decode(object, identified, media)?;
+            (
+                DecoderBinding::Native(Box::new(binding)),
+                vec![DecodedContent::Disc(disc)],
+            )
+        } else if let Some(op) = optical {
             if let Some(pin) = session
                 .decoder_policies
                 .get(&identified.identity)
@@ -80,13 +93,6 @@ impl IntakeDecoder for TypedDecoder {
                         identified.identity
                     )));
                 }
-            }
-            if !self.optical.supports(&identity) {
-                return Ok(DecodeOutcome {
-                    admission: "requires_media",
-                    binding: None,
-                    decoded: vec![],
-                });
             }
             let decoded = identified
                 .decode_with(op, |_| self.optical.decode(object, &identity))

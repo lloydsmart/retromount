@@ -373,3 +373,6 @@ fn original_file_replacement_while_basic_decoder_runs_aborts_publication() {
     });
     settle(&b);
 }
+
+#[path = "cooked_disc.rs"]
+mod cooked_disc;

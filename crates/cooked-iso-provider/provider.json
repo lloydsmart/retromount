@@ -1,0 +1,78 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-cooked-iso-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.cooked-iso",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.cooked-iso/dvd",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.iso",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "cooked_disc",
+              "media": "dvd"
+            }
+          },
+          "access": "random_access",
+          "requires": [
+            "decode_cooked_disc"
+          ],
+          "guarantees": [
+            "lossless",
+            "original_extent"
+          ]
+        }
+      },
+      {
+        "id": "retromount.cooked-iso/cd",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.iso",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "cooked_disc",
+              "media": "cd"
+            }
+          },
+          "access": "random_access",
+          "requires": [
+            "decode_cooked_disc"
+          ],
+          "guarantees": [
+            "lossless",
+            "original_extent"
+          ]
+        }
+      }
+    ]
+  }
+}

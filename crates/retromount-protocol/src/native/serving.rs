@@ -43,6 +43,13 @@ pub enum Request {
         name: String,
         original: Offer,
     },
+    DecodeCookedDisc {
+        operation: String,
+        identity: super::Contract<super::contracts::InputFormatId>,
+        media: super::intake::DiscMedia,
+        name: String,
+        original: Offer,
+    },
     BindArchive {
         operation: String,
         archive: Offer,
@@ -99,6 +106,12 @@ pub enum Reply {
         product: super::intake::BasicKind,
         id: String,
         backing: super::intake::OriginalSlice,
+    },
+    DecodedCookedDisc {
+        disc: super::intake::CookedDisc,
+    },
+    CookedRejected {
+        reason: super::intake::CookedRejection,
     },
     ArchiveBound {
         namespace: u64,

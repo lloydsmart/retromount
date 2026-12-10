@@ -70,6 +70,9 @@ pub enum View {
     LogicalSectors {
         sector_size: NonZeroU32,
     },
+    CookedDisc {
+        media: super::intake::DiscMedia,
+    },
     NativeChd {},
     CdTracks {},
 }
@@ -84,7 +87,7 @@ impl View {
     }
 
     pub fn is_decoded_content(&self) -> bool {
-        self.is_content() || matches!(self, Self::Rom {} | Self::Text {})
+        self.is_content() || matches!(self, Self::Rom {} | Self::Text {} | Self::CookedDisc { .. })
     }
 }
 
@@ -114,6 +117,7 @@ pub enum RuntimeOp {
     CheckInput,
     IdentifyPrefix,
     DecodeOriginal,
+    DecodeCookedDisc,
     RenderFile,
     InlineUtf8,
     TrackSetUtf8,
@@ -221,18 +225,32 @@ impl Signature {
         {
             return Err("identify_prefix requires source_object to identified format");
         }
-        if self.requires.contains(&RuntimeOp::DecodeOriginal)
-            != self.guarantees.contains(&Guarantee::OriginalExtent)
-            || self.requires.contains(&RuntimeOp::DecodeOriginal)
-                && !(role == Role::Decoder
-                    && matches!(
-                        self.output,
-                        Product::Semantic {
-                            view: View::Bytes {} | View::Rom {} | View::Text {}
-                        }
-                    ))
+        let cooked = self.requires.contains(&RuntimeOp::DecodeCookedDisc);
+        let cooked_product = matches!(
+            self.output,
+            Product::Semantic {
+                view: View::CookedDisc { .. }
+            }
+        );
+        if cooked != cooked_product
+            || cooked && (role != Role::Decoder || self.access != Mode::RandomAccess)
         {
-            return Err("decode_original requires an original_extent basic decoder");
+            return Err("decode_cooked_disc requires a random-access cooked disc decoder");
+        }
+        let basic = self.requires.contains(&RuntimeOp::DecodeOriginal);
+        if (basic || cooked) != self.guarantees.contains(&Guarantee::OriginalExtent) {
+            return Err("original_extent must accompany an original-extent decoder capability");
+        }
+        if basic
+            && !(role == Role::Decoder
+                && matches!(
+                    self.output,
+                    Product::Semantic {
+                        view: View::Bytes {} | View::Rom {} | View::Text {}
+                    }
+                ))
+        {
+            return Err("decode_original requires a basic decoder product");
         }
         match (&self.output, role) {
             (Product::Representation { shape, .. }, Role::Encoder) => {
@@ -261,7 +279,8 @@ impl Signature {
             (Product::Semantic { .. }, Role::Source | Role::Decoder)
                 if !self.requires.contains(&RuntimeOp::BrokeredReads)
                     && !self.requires.contains(&RuntimeOp::FilesystemNamespace)
-                    && !self.requires.contains(&RuntimeOp::DecodeOriginal) =>
+                    && !basic
+                    && !cooked =>
             {
                 return Err("source and decoder operations require brokered_reads");
             }
@@ -279,6 +298,39 @@ impl Signature {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn original_extent_decoders_require_the_matching_capability_and_product() {
+        use crate::native::{intake::DiscMedia, Role};
+        let basic: Signature = serde_json::from_value(json!({"semantic_major":1,
+            "input":{"kind":"identified","format":{"id":"example.input","major":1}},
+            "output":{"kind":"semantic","view":{"kind":"bytes"}},"access":"random_access",
+            "requires":["decode_original"],"guarantees":["original_extent","lossless"]}))
+        .unwrap();
+        let mut cooked = basic.clone();
+        cooked.output = Product::Semantic {
+            view: View::CookedDisc {
+                media: DiscMedia::Cd,
+            },
+        };
+        cooked.requires = [RuntimeOp::DecodeCookedDisc].into();
+        for (signature, wrong) in [
+            (basic, RuntimeOp::DecodeCookedDisc),
+            (cooked.clone(), RuntimeOp::DecodeOriginal),
+        ] {
+            assert!(signature.validate(Role::Decoder).is_ok());
+            let mut missing = signature.clone();
+            missing.guarantees.remove(&Guarantee::OriginalExtent);
+            assert!(missing.validate(Role::Decoder).is_err());
+            let mut incompatible = signature;
+            incompatible.requires = [wrong].into();
+            assert!(incompatible.validate(Role::Decoder).is_err());
+            incompatible.requires = [RuntimeOp::BrokeredReads].into();
+            assert!(incompatible.validate(Role::Decoder).is_err());
+        }
+        cooked.access = Mode::Replay;
+        assert!(cooked.validate(Role::Decoder).is_err());
+    }
+
     #[test]
     fn contract_domains_and_operation_products_validate_on_the_wire() {
         assert!(serde_json::from_value::<Contract<InputFormatId>>(

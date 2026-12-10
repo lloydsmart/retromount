@@ -292,11 +292,16 @@ fn malformed_optics_keep_their_identity_and_context_refines_only_generic_input()
     let dir = tempfile::tempdir().unwrap();
     let mut composer = Composer::default();
     composer.context.media = Some(DiscMedia::Cd);
-    for (name, data, decoder) in [
-        ("bad.IsO", &b"partial sector"[..], "iso"),
-        ("bad.CuE", b"not a cue sheet", "cue"),
-        ("bad.CHD", b"invalid header", "chd"),
-        ("header.txt", b"MComprHD", "chd"),
+    for (name, data, format, operation) in [
+        (
+            "bad.IsO",
+            &b"partial sector"[..],
+            "iso",
+            "retromount.cooked-iso/cd",
+        ),
+        ("bad.CuE", b"not a cue sheet", "cue", "transitional/cue"),
+        ("bad.CHD", b"invalid header", "chd", "transitional/chd"),
+        ("header.txt", b"MComprHD", "chd", "transitional/chd"),
     ] {
         let path = dir.path().join(name);
         fs::write(&path, data).unwrap();
@@ -306,8 +311,7 @@ fn malformed_optics_keep_their_identity_and_context_refines_only_generic_input()
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains(&format!("transitional/{decoder}"))
-                && error.contains(&format!("retromount.{decoder}")),
+            error.contains(operation) && error.contains(&format!("retromount.{format}")),
             "{error}"
         );
     }

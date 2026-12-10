@@ -943,6 +943,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "retromount-cooked-iso-provider"
+version = "0.1.0"
+dependencies = [
+ "retromount-protocol",
+]
+
+[[package]]
 name = "retromount-cue-bin-provider"
 version = "0.1.0"
 dependencies = [

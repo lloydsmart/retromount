@@ -93,3 +93,59 @@ fn write_iso_zip(path: &std::path::Path, compression: CompressionMethod) {
 fn fixture_byte(offset: usize) -> u8 {
     ((offset * 31 + 5) % 251) as u8
 }
+
+#[test]
+fn published_optical_views_keep_only_their_checked_original_source() {
+    use retromount::{
+        core::content::DecodedContent, engine::components::Composer,
+        input::file_source::FileInputSource,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("library.zip");
+    write_iso_zip(&archive, CompressionMethod::Stored);
+    let loose = tmp.path().join("Unaffected.iso");
+    std::fs::write(&loose, vec![89; 4096]).unwrap();
+    let composer = Composer::default();
+    let cd = composer
+        .prepare(&ZipInputSource::new(&archive), "duckstation", None)
+        .unwrap();
+    let dvd = composer
+        .prepare(&FileInputSource::new(&loose), "opl", None)
+        .unwrap();
+    let obj = &cd.objects[0];
+    let DecodedContent::Disc(disc) = &obj.decoded[0] else {
+        panic!("expected cooked CD")
+    };
+    let original = disc.original.as_ref().unwrap();
+    assert_eq!(original, &obj.object.content);
+    assert_eq!(original.handle, disc.logical_disc.as_ref().unwrap().content);
+    let track = &disc.cd_disc.as_ref().unwrap().tracks[0];
+    assert_eq!(original.handle, track.encoded_content);
+    assert_eq!(Some(&original.handle), track.logical_content.as_ref());
+    assert_eq!(obj.object.source, disc.source);
+    assert_eq!(disc.source, track.source);
+    // Only the output VFS owns published grants after preparation. Keeping the
+    // complete inspect trace alive cannot revive the provisional handles.
+    assert!(original.open().is_err());
+    let bin = "PS1/Test Game/Test Game (Disc 1) (Track 01).bin";
+    let mut stored = open_file(&cd.output_vfs, bin).unwrap();
+    let mut dvd_reader = open_file(&dvd.output_vfs, "DVD/Unaffected.iso").unwrap();
+    let mut bytes = [0; 4];
+    assert_eq!(stored.read_at(2047, &mut bytes).unwrap(), 4);
+    assert_eq!(bytes, std::array::from_fn(|i| fixture_byte(2047 + i)));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_len(16)
+        .unwrap();
+    assert!(stored.read_at(0, &mut bytes).is_err());
+    assert!(open_file(&cd.output_vfs, bin).is_err());
+    assert_eq!(dvd_reader.read_at(2047, &mut bytes).unwrap(), 4);
+    assert_eq!(bytes, [89; 4]);
+    let replacement = tmp.path().join("replacement");
+    std::fs::write(&replacement, vec![11; 2048]).unwrap();
+    std::fs::rename(replacement, loose).unwrap();
+    assert!(dvd_reader.read_at(0, &mut bytes).is_err());
+    assert!(open_file(&dvd.output_vfs, "DVD/Unaffected.iso").is_err());
+}
