@@ -86,6 +86,17 @@ pub fn prepare_mount(
             source.pid
         );
     }
+    for object in &trace.objects {
+        if let Some(crate::input::intake::DecoderBinding::Native(binding)) = &object.decoder_binding
+        {
+            log::debug!(
+                "mount decoder {} generation={} pid={}",
+                binding.operation.id,
+                binding.generation,
+                binding.pid
+            );
+        }
+    }
     Ok(MountSession::from_root(&trace.output_vfs))
 }
 

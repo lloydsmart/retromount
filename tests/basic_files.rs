@@ -299,7 +299,12 @@ fn malformed_optics_keep_their_identity_and_context_refines_only_generic_input()
             "iso",
             "retromount.cooked-iso/cd",
         ),
-        ("bad.CuE", b"not a cue sheet", "cue", "transitional/cue"),
+        (
+            "bad.CuE",
+            b"not a cue sheet",
+            "cue",
+            "retromount.cue-decoder/cd",
+        ),
         ("bad.CHD", b"invalid header", "chd", "transitional/chd"),
         ("header.txt", b"MComprHD", "chd", "transitional/chd"),
     ] {

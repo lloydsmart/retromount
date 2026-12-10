@@ -1,5 +1,6 @@
 //! Synthetic roles share only short-lived registry locks. Waiting for an
 //! upstream reply occupies the decoder's worker, leaving stdin dispatch free.
+mod optical;
 use retromount_protocol::native::{
     serving::{
         invalid, Frame, Header, Kind, Mode, Reply, Request, Upstream, HEADER, MAX_DEPENDENCIES,
@@ -100,6 +101,37 @@ impl Peer {
     }
     fn work(&self, id: u64, request: Request, cancel: &AtomicBool) -> io::Result<(Kind, Vec<u8>)> {
         let reply = match request {
+            Request::Optical { action } => return self.optical(id, action, cancel),
+            Request::OpenProjection { projection, .. } => {
+                if self.case == "exit-projection" {
+                    std::process::exit(17);
+                }
+                let mut state = self.state.lock().unwrap();
+                state.exports.insert(
+                    id,
+                    Export {
+                        length: projection.playable * 2048,
+                        mode: Mode::RandomAccess,
+                        upstream: Some(0),
+                    },
+                );
+                state.leases.insert(
+                    id,
+                    Lease {
+                        export: id,
+                        mode: Mode::RandomAccess,
+                        next: 0,
+                        reads: 0,
+                    },
+                );
+                drop(state);
+                self.wait("projection", id, cancel)?;
+                Reply::ProjectionOpened {
+                    projection,
+                    dependency: u8::from(self.case == "projection-dependency"),
+                    length: projection.playable * 2048,
+                }
+            }
             Request::Identify {
                 operation, prefix, ..
             } => {
@@ -765,6 +797,8 @@ impl Peer {
                 match request {
                     Request::ReleaseLease { lease } => {
                         s.leases.remove(&lease).ok_or_else(invalid)?;
+                        // Synthetic projection leases own their private backing slot.
+                        s.exports.remove(&lease);
                         self.mark("released-lease", lease)?;
                     }
                     Request::ReleaseExport { export } => {

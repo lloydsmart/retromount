@@ -30,6 +30,8 @@ def verify(prefix, work):
         PROVIDERS / "logical-iso/provider.json": 0o644,
         PROVIDERS / "basic-files/retromount-basic-provider": 0o755,
         PROVIDERS / "basic-files/provider.json": 0o644,
+        PROVIDERS / "cue-decoder/provider.json": 0o644,
+        PROVIDERS / "cue-decoder/retromount-cue-decoder-provider": 0o755,
         PROVIDERS / "cooked-iso/provider.json": 0o644,
         PROVIDERS / "cooked-iso/retromount-cooked-iso-provider": 0o755,
         PROVIDERS / "intake/provider.json": 0o644,
@@ -76,6 +78,7 @@ def verify(prefix, work):
     command = [prefix / "bin/retromount", "providers"]
     inventory = json.loads(subprocess.check_output([*command, "inventory"], cwd=work, env=env))
     bundles = {"retromount.intake": ("intake", ['identify-file', 'decode-file-rom', 'decode-file-bytes', 'identify-bytes', 'decode-bytes-bytes', 'identify-text', 'decode-text-text', 'identify-cue', 'identify-iso', 'identify-chd']),
+               "retromount.cue-decoder": ("cue-decoder", ["cd"]),
                "retromount.cooked-iso": ("cooked-iso", ["cd", "dvd"]),
                "retromount.zip": ("zip", ["namespace"]),
                "retromount.filesystem": ("filesystem", ["namespace"]),

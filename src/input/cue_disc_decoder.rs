@@ -1,94 +1,24 @@
-use std::io;
-use std::path::Path;
-
-use crate::core::cd::{CdDisc, CdIndex, CdSectorFormat, CdTrack, CdTrackKind};
-use crate::core::content::{ContentId, DecodedContent, DecodedDiscContent, DiscMedia, LogicalDisc};
-use crate::core::cue::{read_cue, CueFileEntry, CueTrackEntry};
-use crate::core::input_content::InputContent;
-use crate::core::reader_handle::ReaderHandle;
-use crate::core::source::{SourceObject, SourceRef};
-use crate::input::decode::InputDecoder;
-use crate::input::disc_name::parse_disc_info_from_name;
-use crate::input::identify::InputIdentity;
-use crate::input::sbi_sidecar::discover_sbi_sidecar;
-use crate::readers::raw_cd_sector_reader::{
-    validate_raw_cd_track, RawCdDataMode, RawCdSectorReader,
+//! Compatibility entry point for callers that already have a source object.
+use crate::{
+    core::{
+        content::DecodedContent, source::SourceObject, source_resolver::namespace::Preparation,
+    },
+    engine::components::{key, Composer},
+    input::{decode::InputDecoder, identify::InputIdentity},
 };
+use std::io;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CueDiscDecoder {
-    require_logical_projection: bool,
+    require_logical: bool,
 }
 
 impl CueDiscDecoder {
     pub fn new() -> Self {
         Self::default()
     }
-
-    pub fn with_logical_projection(require_logical_projection: bool) -> Self {
-        Self {
-            require_logical_projection,
-        }
-    }
-
-    fn decode_cd(object: &SourceObject) -> io::Result<CdDisc> {
-        let files = read_cue(&object.content)?;
-        let mut tracks = Vec::new();
-        let mut previous_track_number = None;
-
-        for file in files {
-            if !file.file_type.eq_ignore_ascii_case("BINARY") {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!(
-                        "CUE file '{}' uses unsupported FILE type '{}'; expected BINARY",
-                        file.path.display(),
-                        file.file_type
-                    ),
-                ));
-            }
-            if file.tracks.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("CUE file '{}' contains no tracks", file.path.display()),
-                ));
-            }
-
-            let SourceObject {
-                source, content, ..
-            } = object.namespace.resolve(object, &file.path)?;
-            content.open_random_access().map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "CUE track source '{}' requires efficient random access: {error}",
-                        source
-                    ),
-                )
-            })?;
-
-            ensure_compatible_file_track_sizes(&file)?;
-
-            for (track_index, entry) in file.tracks.iter().enumerate() {
-                if previous_track_number.is_some_and(|number| entry.number <= number) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "CUE track numbers must be strictly increasing",
-                    ));
-                }
-                previous_track_number = Some(entry.number);
-
-                tracks.push(build_track(
-                    &file,
-                    track_index,
-                    entry,
-                    source.clone(),
-                    content.clone(),
-                )?);
-            }
-        }
-
-        Ok(CdDisc { tracks, sbi: None })
+    pub fn with_logical_projection(require_logical: bool) -> Self {
+        Self { require_logical }
     }
 }
 
@@ -101,256 +31,72 @@ impl InputDecoder for CueDiscDecoder {
         &self,
         object: &SourceObject,
         identity: &InputIdentity,
-    ) -> Result<Vec<DecodedContent>, io::Error> {
+    ) -> io::Result<Vec<DecodedContent>> {
         if !self.supports(identity) {
-            return Ok(Vec::new());
+            return Ok(vec![]);
         }
-
-        let mut cd_disc = Self::decode_cd(object)?;
-        cd_disc.sbi = discover_sbi_sidecar(object)?;
-        let logical_disc = cd_disc.lossless_logical_track().map(|track| LogicalDisc {
-            media: DiscMedia::Cd,
-            sector_size: 2048,
-            sector_count: track
-                .playable_sector_count()
-                .expect("OPL-compatible track must have INDEX 01"),
-            content: track
-                .logical_content
-                .clone()
-                .expect("OPL-compatible track must have logical content"),
-        });
-        if self.require_logical_projection && logical_disc.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "CUE/BIN disc contains mixed-mode, audio, Form 2, or multiple-track content without the required lossless 2048-byte ISO projection",
-            ));
+        let composer = Composer::default();
+        let inventory = composer.inventory()?;
+        let session = composer.session(&inventory, None)?;
+        let mut input = object.clone();
+        let preparation = Preparation::new()?;
+        let needs_admission = input.content.handle.grant().is_none();
+        if needs_admission {
+            preparation.admit(&mut input)?;
         }
-        let raw_title = Path::new(&object.name)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(&object.name)
-            .to_string();
-        let (title, disc_number) = parse_disc_info_from_name(&raw_title);
-        let mut consumed_sources = unique_track_sources(&cd_disc);
-        if let Some(sbi) = &cd_disc.sbi {
-            consumed_sources.push(sbi.source.clone());
+        let recognition = session.identify(&input, Some(&key("cue")?))?;
+        let (binding, mut disc) =
+            session.cue_decode(&input, &recognition.identified, self.require_logical)?;
+        if needs_admission {
+            let mut publication = preparation.account.publication();
+            if let Some(original) = &mut disc.original {
+                original.handle = publication.adopt(&original.handle, original.size)?;
+            }
+            if let Some(cd) = &mut disc.cd_disc {
+                for track in &mut cd.tracks {
+                    track.encoded_content =
+                        publication.adopt(&track.encoded_content, track.encoded_len().unwrap())?;
+                    if let Some(handle) = &track.logical_content {
+                        track.logical_content = Some(
+                            publication
+                                .adopt(handle, track.playable_sector_count().unwrap() * 2048)?,
+                        );
+                    }
+                }
+                if let Some(s) = &mut cd.sbi {
+                    s.content = publication.adopt(&s.content, s.size)?;
+                }
+                if let Some(logical) = &mut disc.logical_disc {
+                    logical.content = cd
+                        .lossless_logical_track()
+                        .unwrap()
+                        .logical_content
+                        .clone()
+                        .unwrap();
+                }
+            }
+            publication.check_providers()?;
         }
-
-        Ok(vec![DecodedContent::Disc(DecodedDiscContent {
-            original: Some(object.content.clone()),
-            native_chd: None,
-            id: ContentId::new(object.name.clone()),
-            source: object.source.clone(),
-            title,
-            disc_number,
-            consumed_sources,
-            cd_disc: Some(cd_disc),
-            logical_disc,
-        })])
-    }
-}
-
-fn build_track(
-    file: &CueFileEntry,
-    track_index: usize,
-    entry: &CueTrackEntry,
-    source: SourceRef,
-    content: InputContent,
-) -> io::Result<CdTrack> {
-    let (kind, sector_format) = track_format(&entry.mode)?;
-    let sector_size = u64::from(sector_format.encoded_sector_size());
-    let index_one = entry
-        .indexes
-        .iter()
-        .find(|index| index.number == 1)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("CUE track {:02} has no INDEX 01", entry.number),
-            )
-        })?
-        .sector;
-    let next_start = file
-        .tracks
-        .get(track_index + 1)
-        .and_then(track_start_sector);
-
-    if !content.size.is_multiple_of(sector_size) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "CUE source '{}' size is not a multiple of its {sector_size}-byte sectors",
-                source
-            ),
-        ));
-    }
-
-    let file_sectors = content.size / sector_size;
-    let extent_start = entry
-        .indexes
-        .iter()
-        .find(|index| index.number == 0)
-        .map(|index| index.sector)
-        .unwrap_or(index_one);
-    let end_sector = next_start.unwrap_or(file_sectors);
-    if extent_start > index_one || index_one >= end_sector || end_sector > file_sectors {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("CUE track {:02} has an invalid source range", entry.number),
-        ));
-    }
-
-    let sector_count = end_sector - extent_start;
-    let playable_sector_count = end_sector - index_one;
-    let source_offset = extent_start
-        .checked_mul(sector_size)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CUE track offset overflow"))?;
-    // The source extent was checked in sectors against the authoritative file length.
-    let encoded = content
-        .handle
-        .slice(source_offset, sector_count * sector_size)?;
-    let logical_content = logical_track_handle(
-        &encoded,
-        (index_one - extent_start) * sector_size,
-        playable_sector_count,
-        sector_format,
-    )?;
-    let file_backed_pregap = entry
-        .indexes
-        .iter()
-        .find(|index| index.number == 0)
-        .map(|index| {
-            index_one.checked_sub(index.sector).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("CUE track {:02} INDEX 00 follows INDEX 01", entry.number),
-                )
-            })
-        })
-        .transpose()?
-        .unwrap_or(0);
-    let declared_pregap_sectors = entry.pregap_sectors.unwrap_or(0);
-
-    Ok(CdTrack {
-        number: entry.number,
-        kind,
-        sector_format,
-        sector_count,
-        source,
-        source_offset,
-        encoded_content: encoded,
-        logical_content,
-        subchannel_content: None,
-        subchannel_format: None,
-        indexes: entry
-            .indexes
-            .iter()
-            .map(|index| {
-                Ok(CdIndex {
-                    number: index.number,
-                    sector: index.sector.checked_sub(extent_start).ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!(
-                                "CUE track {:02} index precedes its preserved extent",
-                                entry.number
-                            ),
-                        )
-                    })?,
-                })
-            })
-            .collect::<io::Result<Vec<_>>>()?,
-        file_backed_pregap_sectors: file_backed_pregap,
-        declared_pregap_sectors,
-    })
-}
-
-fn track_start_sector(track: &CueTrackEntry) -> Option<u64> {
-    track
-        .indexes
-        .iter()
-        .find(|index| index.number == 0)
-        .or_else(|| track.indexes.iter().find(|index| index.number == 1))
-        .map(|index| index.sector)
-}
-
-fn ensure_compatible_file_track_sizes(file: &CueFileEntry) -> io::Result<()> {
-    let mut sizes = file
-        .tracks
-        .iter()
-        .map(|track| track_format(&track.mode).map(|(_, format)| format.encoded_sector_size()));
-    let first = sizes.next().transpose()?.unwrap_or(0);
-
-    if sizes.any(|size| size.is_ok_and(|size| size != first)) {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "CUE file '{}' mixes encoded sector sizes in one source file",
-                file.path.display()
-            ),
-        ));
-    }
-
-    Ok(())
-}
-
-fn track_format(mode: &str) -> io::Result<(CdTrackKind, CdSectorFormat)> {
-    match mode.to_ascii_uppercase().as_str() {
-        "MODE1/2048" => Ok((CdTrackKind::Data, CdSectorFormat::Mode1_2048)),
-        "MODE1/2352" => Ok((CdTrackKind::Data, CdSectorFormat::Mode1_2352)),
-        "MODE2/2352" => Ok((CdTrackKind::Data, CdSectorFormat::Mode2_2352)),
-        "AUDIO" => Ok((CdTrackKind::Audio, CdSectorFormat::Audio2352)),
-        _ => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("unsupported CUE track mode '{mode}'"),
-        )),
-    }
-}
-
-fn logical_track_handle(
-    encoded: &ReaderHandle,
-    offset: u64,
-    sectors: u64,
-    format: CdSectorFormat,
-) -> io::Result<Option<ReaderHandle>> {
-    let mode = match format {
-        CdSectorFormat::Audio2352 => return Ok(None),
-        CdSectorFormat::Mode1_2048 => return Ok(Some(encoded.slice(offset, sectors * 2048)?)),
-        CdSectorFormat::Mode1_2352 => RawCdDataMode::Mode1,
-        CdSectorFormat::Mode2_2352 => RawCdDataMode::Mode2Form1,
-    };
-    if !validate_raw_cd_track(encoded.open()?, offset, sectors, mode)? {
-        return Ok(None);
-    }
-    Ok(Some(encoded.transform(
-        format!("cd-logical:{}", encoded.id()),
-        sectors * 2048,
-        move |reader| {
-            Ok(Box::new(RawCdSectorReader::new(
-                reader, offset, sectors, mode,
-            )?))
-        },
-    )?))
-}
-
-fn unique_track_sources(disc: &CdDisc) -> Vec<SourceRef> {
-    let mut sources = Vec::new();
-    for track in &disc.tracks {
-        if !sources.contains(&track.source) {
-            sources.push(track.source.clone());
+        preparation.check_sources()?;
+        for required in recognition.bindings.iter().chain([&binding]) {
+            session.check_binding(required)?;
         }
+        Ok(vec![DecodedContent::Disc(disc)])
     }
-    sources
 }
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::io::Write;
 
     use super::*;
+    use crate::core::{
+        cd::{CdSectorFormat, CdTrackKind},
+        content::DiscMedia,
+    };
     use crate::input::file_source::FileInputSource;
     use crate::input::source::InputSource;
+    use std::path::Path;
 
     const SYNC: [u8; 12] = [
         0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,

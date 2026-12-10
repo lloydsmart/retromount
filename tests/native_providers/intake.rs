@@ -56,12 +56,16 @@ fn installation(root: &Path) -> (Composer, FileInputSource) {
 }
 
 fn settle(bundle: &Path) {
+    settle_resources();
+    reaped(bundle);
+}
+
+fn settle_resources() {
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
         let usage = host_usage();
         if usage.slots == 0 && usage.management_slots == 0 || Instant::now() >= deadline {
             assert_clear(usage);
-            reaped(bundle);
             return;
         }
         thread::sleep(Duration::from_millis(1));
@@ -376,3 +380,6 @@ fn original_file_replacement_while_basic_decoder_runs_aborts_publication() {
 
 #[path = "cooked_disc.rs"]
 mod cooked_disc;
+
+#[path = "cue_decoder.rs"]
+mod cue_decoder;

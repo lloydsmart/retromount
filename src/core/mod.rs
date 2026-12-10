@@ -1,6 +1,7 @@
 pub mod cd;
 pub mod content;
 pub mod content_broker;
+#[cfg(test)]
 pub mod cue;
 pub mod input_content;
 pub mod normalizer;

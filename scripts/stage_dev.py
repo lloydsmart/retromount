@@ -61,7 +61,7 @@ def build_binary(name, timeout=None):
 
 
 PROVIDERS = Path("lib/retromount/providers")
-PRODUCTION_BUNDLES = {"cooked-iso": "cooked-iso-provider", "intake": "intake-provider", "zip": "zip-provider", "filesystem": "filesystem-provider", "basic-files": "basic-provider", "logical-iso": "logical-iso-provider",
+PRODUCTION_BUNDLES = {"cue-decoder": "cue-decoder-provider", "cooked-iso": "cooked-iso-provider", "intake": "intake-provider", "zip": "zip-provider", "filesystem": "filesystem-provider", "basic-files": "basic-provider", "logical-iso": "logical-iso-provider",
                       "cue-bin": "cue-bin-provider", "native-chd": "native-chd-provider"}
 
 

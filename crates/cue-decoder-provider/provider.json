@@ -1,0 +1,50 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-cue-decoder-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.cue-decoder",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.cue-decoder/cd",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.cue",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "decoded_cd"
+            }
+          },
+          "access": "sequential",
+          "requires": [
+            "decode_scoped_cd",
+            "brokered_reads",
+            "raw_projection"
+          ],
+          "guarantees": [
+            "lossless",
+            "original_extent"
+          ]
+        }
+      }
+    ]
+  }
+}

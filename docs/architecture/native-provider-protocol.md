@@ -891,3 +891,42 @@ are `empty` and `requires_random_access`. They preserve the invalid-data
 and unsupported-access error kinds. The provider never receives a source
 locator or reader. Publication checks the used serving generations and
 adopts the original handle under the existing broker rules.
+
+### Scoped track-aware CD decoding
+
+The `decoded_cd` semantic product requires `decode_scoped_cd`,
+`brokered_reads`, `raw_projection`, `lossless` and `original_extent` for the
+first-party CUE signature. The original extent is the complete CUE object.
+Track grants have independent lengths, provenance and access modes. An
+encoder consumes normalized `cd_tracks` later. The host chooses one decoder
+for the established input contract before starting any of the following requests.
+
+Every staged request has `op: optical` and an `action` tagged by `stage`.
+Success uses `result: optical` and an `outcome` tagged by `stage`.
+The ordinary correlated frames, callback ceiling and management lane apply.
+
+| Stage | Host authority and reply |
+| --- | --- |
+| `parse` | The host supplies the qualified operation, input identity, original offer, naming hint, exact native leaf and intake projection requirement. Dependency zero permits a forward scan of at most 1 MiB of metadata. `parsed` echoes the original extent, file count, sibling-discovery requirement, title, disc number and the creating request ID. The ID names parsed state until `release_export`. |
+| `reference` | The host requests FILE ordinal `file` on that disc. The reply names a relative reference and a positive track count. The host resolves it using the original object and opens its actual random-access grant. |
+| `track` | The request supplies the FILE ordinal, track ordinal and resolved source offer. The reply binds the same disc and ordinals to an encoded source offset, format, sector count, ordered local indexes and both pregaps. The host checks the range against that specific source. |
+| `verify_raw` | The request contains track ordinals, typed projection geometry, first playable sector and batch count. Dependency zero covers only the selected batch, starting at byte zero. The reply echoes the end sector and reports logical compatibility. |
+| `siblings` | The host pages exact native leaf names from the referrer's namespace. The decoder checks consecutive offsets and reports a single optional zero-based selection on the last page. The host uses the original enumerated leaf to obtain content. |
+| `verify_sbi` | The selected sibling, its actual offer, byte offset and window length identify the scan. Each successful reply confirms the same disc, sibling and exclusive end. The host adopts the complete selected grant after all windows succeed. |
+
+A scan callback names dependency zero and the next unread offset within
+the offered window. A positive short reply advances by its actual length.
+A successful scan requires full coverage and a stable upstream. Rejection
+carries a diagnostic and an `unsupported` flag. Parsing errors and unsupported
+formats preserve their decoding error classes. The caller retains the
+established identity and selected operation in its error.
+
+A raw projection uses `open_projection` on the selected generation. It
+carries the operation, one random-access encoded track offer, and
+`projection: {mode, pregap, playable}` in sectors. Its reply
+`projection_opened` echoes the geometry, binds dependency zero and gives
+the exact logical length. The host assigns the lease its creating request
+ID. Subsequent `read` and `release_lease` frames use the existing correlated
+binary reader protocol. Each lease owns its private upstream reader.
+Unopened projections retain their generation and immutable upstream
+dependency and require no provider export slot.

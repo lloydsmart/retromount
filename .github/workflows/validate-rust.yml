@@ -155,6 +155,11 @@ jobs:
         timeout-minutes: 10
         run: python3 -B scripts/cooked_iso_gate.py
 
+      - name: Check native CUE decoding, scoped companions and raw projection through FUSE
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: python3 -B scripts/cue_decoder_gate.py
+
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'
         shell: bash

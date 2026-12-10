@@ -10,7 +10,6 @@ use crate::{
     },
     input::{
         chd_disc_decoder::ChdDiscDecoder,
-        cue_disc_decoder::CueDiscDecoder,
         decoder_registry::DecoderRegistry,
         intake::{InputIdentifier, IntakeDecoder, NativeIdentifier, TypedDecoder},
         source::InputSource,
@@ -267,14 +266,12 @@ impl Composer {
         }
         let mut decoder = DecoderRegistry::new();
         decoder.register(ChdDiscDecoder::new());
-        decoder.register(CueDiscDecoder::with_logical_projection(
-            profile.require_cue_logical_projection,
-        ));
         Ok(PipelineComponents {
             identifier: Box::new(NativeIdentifier(input)),
             decoder: Box::new(TypedDecoder {
                 formats: profile.formats.clone(),
                 optical: decoder,
+                require_logical: profile.require_cue_logical_projection,
                 media,
             }),
             presentation,
