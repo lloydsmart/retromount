@@ -177,8 +177,9 @@ ZIP. [G2 acceptance and platform results](phase7g2-zip-container.md)
 | [H1. Identification and basic decoding](phase7h1-identification-basic-decoding.md) | G2 | Exercise each existing input family with identification evidence, invalid input, ambiguous candidates and explicit context. Preserve the basic ROM/bytes/text cases. Only operations that accept the selected identity can decode it. Remove each migrated host handler. |
 | [H2. Cooked ISO decoder](phase7h2-cooked-iso-decoder.md) | H1 | Under explicit media context, a PS2 DVD yields a logical sector view and a PS1 CD yields the existing single cooked track. Loose and stored-ZIP reads agree. Reject empty or partial-sector images and remove host ISO decoder registration. |
 | [H3. CUE/BIN decoder and SBI discovery](phase7h3-cue-bin-decoder.md) | H1 | Resolve track files and optional SBI in the granted namespace. Preserve data/audio bytes, both pregap forms and indexes. Mixed-mode PS1 succeeds while the strict OPL profile fails before grouping. Ambiguous or malformed sidecars fail explicitly. Remove the host CUE/BIN decoder path. |
-| H4. CHD decoder and native binding | H1 | Export DVD logical sectors or CD tracks as applicable, and bind the original encoded object. Compare loose and archived native bytes, subchannel and SBI preservation, unaligned reads and the DuckStation all-parts fixture. Remove the host CHD decoder and codec library. |
-| H5. Audit all registrations | H2–H4 | Run the complete optical and basic suites with external operations only. Audit production and build dependency closures for all supported targets/features. Remove remaining host codec exceptions, format-specific lookup branches and migrated fallback dispatch. |
+| H4. CHD decoder and native binding | H1, H3 | Export DVD logical sectors or CD tracks as applicable, and bind the original encoded object. Compare loose and archived native bytes, subchannel and SBI preservation, unaligned reads and the DuckStation all-parts fixture. Remove the host CHD decoder and codec library. |
+| [H4a. Optical semantic view parity](https://github.com/lloydsmart/retromount/issues/260) | H2–H4 | Equivalent ISO, CUE/BIN and CHD content exposes equivalent applicable canonical views. Add compatible CHD CD logical-sector projections, standardise whole-disc ISO eligibility and enforce format-independent logical-optical admission before grouping. Preserve track geometry, pregaps, indexes, SBI and subchannels. Compare complete logical bytes across equivalent fixtures and reject lossy projections. |
+| H5. Audit all registrations | H2–H4a | Run the complete optical and basic suites with external operations only. Audit production and build dependency closures for all supported targets/features. Remove remaining host codec exceptions, format-specific lookup branches and migrated fallback dispatch. Verify the optical semantic-view parity and admission policy accepted in H4a. |
 
 H1 completed local Linux acceptance across all nine live gates. The seventh
 installed provider supplies six recognizers and four basic decoding signatures.
@@ -198,13 +199,29 @@ decoder's exit. OPL raw reads retained the selected decoder generation.
 CHD is the remaining transitional decoder.
 [H3 acceptance and platform results](phase7h3-cue-bin-decoder.md)
 
+H4 preserves existing CHD media semantics while completing the decoder
+extraction. H4a subsequently standardises semantic views across the migrated
+ISO, CUE/BIN and CHD decoders.
+
+Distinguish per-track logical data from whole-disc ISO eligibility. Replace
+the CUE-specific logical-projection intake requirement with a format-independent
+semantic requirement, preserving supported configuration compatibility.
+Record explicit eligibility rules for audio, mixed-mode and Form 2 content,
+pregaps, indexes, SBI and subchannels.
+
+H4a requires equivalent-source fixtures, installed-provider byte comparisons,
+strict pre-grouping admission, bounded validation, lazy reader ownership and
+complete resource settlement. It is a mandatory Phase 7 completion package,
+not a new input format or deferred consumer expansion.
+
+
 ## 7I. Installed distribution, conformance and final cutover
 
 | Package | Depends on | Acceptance |
 | --- | --- | --- |
 | I1. Package the validated staging inventory | E3, H5 | Produce one complete Debian package and relocatable target archive. Check payload, modes, checksums, target/ABI and versions. Install in a clean environment or move the extracted prefix, change working directory and clear user roots. The documented inspect example and all four presentations work without checkout paths or extra flags. |
 | I2. Verify independent implementations and release behaviour | D3, E4, I1 | Publish language-independent wire and bundle documentation plus black-box conformance tests. Pass with an example provider independent of the Rust SDK. Repeat D3/E4 against the installed product. Compare preview, inspect, configured views, mount preparation and actual bytes from Linux FUSE on a capable runner. Check partial install, incompatible upgrade, removal, unmount and child cleanup. |
-| I3. End the transition | I2 | Remove IPC v1 unless a documented external obligation has gone back to the maintainer. Test missing providers with explicit-roots-only discovery and a clean environment. Inventory still works, required operations fail with actionable diagnostics, and no built-in supplies them. Publish supported presentation schema versions separately. |
+| I3. End the transition | I2, H4a | Remove IPC v1 unless a documented external obligation has gone back to the maintainer. Test missing providers with explicit-roots-only discovery and a clean environment. Inventory still works, required operations fail with actionable diagnostics, and no built-in supplies them. Publish supported presentation schema versions separately. Optical semantic-view parity must be accepted before Phase 7 closes. |
 
 For I2, freeze the installed host and record its digest. Install local
 definitions for previously unknown container, input-format and platform IDs,
