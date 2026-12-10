@@ -138,6 +138,18 @@ fn adopt(
             ))
         }
     };
+    let logical_disc = match &cd_disc {
+        Some(cd) => cd
+            .logical_disc()
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?,
+        None => LogicalDisc {
+            sector_compatibility: crate::core::content::SectorCompatibility::ByLayout,
+            media,
+            sector_size: disc.sector_size,
+            sector_count: disc.sector_count,
+            content: handle.clone(),
+        },
+    };
     Ok(DecodedDiscContent {
         original: Some(object.content.clone()),
         native_chd: None,
@@ -147,11 +159,6 @@ fn adopt(
         disc_number: disc.disc_number,
         consumed_sources: Vec::new(),
         cd_disc,
-        logical_disc: Some(LogicalDisc {
-            media,
-            sector_size: disc.sector_size,
-            sector_count: disc.sector_count,
-            content: handle.clone(),
-        }),
+        logical_disc: Some(logical_disc),
     })
 }

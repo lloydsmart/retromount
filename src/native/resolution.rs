@@ -186,6 +186,30 @@ pub struct Resolution {
 }
 
 fn ineligible(req: &Request, input: &BoundView, sig: &Signature) -> Option<Rejection> {
+    if matches!(
+        &req.target,
+        Target::Decode {
+            output: View::DecodedChd {},
+            ..
+        }
+    ) && !sig.requires.contains(&RuntimeOp::ChdRawLogical)
+    {
+        return Some(Rejection::Runtime(
+            "CHD decoder lacks chd_raw_logical".into(),
+        ));
+    }
+    if matches!(
+        &req.target,
+        Target::Decode {
+            output: View::DecodedChd {} | View::DecodedCd {},
+            ..
+        }
+    ) && !sig.requires.contains(&RuntimeOp::ReadValidatedRaw)
+    {
+        return Some(Rejection::Runtime(
+            "optical decoder lacks read_validated_raw".into(),
+        ));
+    }
     if sig.input != input.view {
         return Some(Rejection::View);
     }

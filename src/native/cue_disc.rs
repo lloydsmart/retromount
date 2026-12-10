@@ -7,7 +7,7 @@ use super::{
 use crate::{
     core::{
         cd::*,
-        content::{ContentId, DecodedDiscContent, DiscMedia, LogicalDisc},
+        content::{ContentId, DecodedDiscContent},
         content_broker::Access,
         input_content::InputContent,
         reader_handle::ReaderHandle,
@@ -19,10 +19,7 @@ use retromount_protocol::native::{
     artifact::SectorFormat,
     contracts::View,
     intake::MAX_NAME,
-    optical::{
-        Action, Projection, RawMode, Result as Outcome, Track, MAX_TEXT, MAX_TRACKS,
-        VALIDATION_SECTORS,
-    },
+    optical::{Action, Projection, RawMode, Result as Outcome, Track, MAX_TEXT, MAX_TRACKS},
     serving::{invalid, Offer, Request, MAX_READ},
     source::{NativePath, MAX_NAME_BYTES, MAX_OBJECTS, MAX_PAGE},
 };
@@ -170,16 +167,14 @@ impl Disc<'_> {
                 } else {
                     RawMode::Mode2
                 };
-                self.logical(
+                Some(self.logical(
                     &encoded,
-                    t.file,
-                    t.ordinal,
                     Projection {
                         mode,
                         pregap: t.file_pregap,
                         playable,
                     },
-                )?
+                )?)
             }
         };
         Ok(CdTrack {
@@ -206,65 +201,13 @@ impl Disc<'_> {
             file_backed_pregap_sectors: t.file_pregap,
         })
     }
-    fn logical(
-        &self,
-        encoded: &ReaderHandle,
-        file: u8,
-        ordinal: u8,
-        geometry: Projection,
-    ) -> io::Result<Option<ReaderHandle>> {
-        let scan = Inspection::new(encoded, Access::RandomAccess)?;
-        let disc = self.parsed.id();
-        let mut first = 0;
-        let mut compatible = true;
-        while first < geometry.playable {
-            let sectors = (geometry.playable - first).min(VALIDATION_SECTORS);
-            let action = Action::VerifyRaw {
-                disc,
-                file,
-                ordinal,
-                projection: geometry,
-                first,
-                sectors: sectors as u32,
-            };
-            let (
-                _,
-                Outcome::VerifiedRaw {
-                    disc: d,
-                    file: f,
-                    ordinal: o,
-                    end,
-                    logical,
-                },
-            ) = scan.scan(
-                self.op,
-                action,
-                (geometry.pregap + first) * 2352,
-                sectors * 2352,
-            )?
-            else {
-                return Err(bad());
-            };
-            if (d, f, o) != (disc, file, ordinal)
-                || end != first + sectors
-                || !logical && geometry.mode == RawMode::Mode1
-            {
-                return Err(bad());
-            }
-            compatible &= logical;
-            first = end;
-        }
-        if !compatible {
-            return Ok(None);
-        }
+    fn logical(&self, encoded: &ReaderHandle, geometry: Projection) -> io::Result<ReaderHandle> {
         let preparation = self.object.namespace.preparation()?.ok_or_else(invalid)?;
         let handle = projection(self.op, encoded, geometry)?;
-        Ok(Some(
-            preparation
-                .account
-                .register(handle, geometry.playable * 2048, Access::RandomAccess)?
-                .handle,
-        ))
+        Ok(preparation
+            .account
+            .register(handle, geometry.playable * 2048, Access::RandomAccess)?
+            .handle)
     }
 }
 pub(super) fn sidecar(
@@ -394,12 +337,11 @@ impl Session<'_> {
         &self,
         object: &SourceObject,
         id: &Identified,
-        require_logical: bool,
     ) -> io::Result<(Binding, DecodedDiscContent)> {
         let (binding, exec) = self.resolve_decoder(object, id, View::DecodedCd {})?;
         let content = id
             .decode_with(&binding.operation.id, |identity| {
-                decode(&exec.operation, object, identity, require_logical)
+                decode(&exec.operation, object, identity)
             })
             .map_err(|e| io::Error::new(e.source.kind(), e))?;
         Ok((binding, content))
@@ -412,7 +354,6 @@ fn decode(
     identity: &retromount_protocol::native::Contract<
         retromount_protocol::native::contracts::InputFormatId,
     >,
-    require_logical: bool,
 ) -> io::Result<DecodedDiscContent> {
     if object.content.size > MAX_TEXT as u64 {
         return Err(io::Error::new(
@@ -428,7 +369,7 @@ fn decode(
         original: offer(&object.content),
         name: object.name.clone(),
         leaf,
-        require_logical,
+        require_logical: false,
     };
     let scan = Inspection::new(&object.content.handle, object.content.mode())?;
     let (
@@ -465,15 +406,7 @@ fn decode(
             None
         },
     };
-    let logical_disc = cd.lossless_logical_track().map(|t| LogicalDisc {
-        media: DiscMedia::Cd,
-        sector_size: 2048,
-        sector_count: t.sector_count - t.file_backed_pregap_sectors,
-        content: t.logical_content.clone().unwrap(),
-    });
-    if require_logical && logical_disc.is_none() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported,"CUE/BIN disc contains mixed-mode, audio, Form 2, or multiple-track content without the required lossless 2048-byte ISO projection"));
-    }
+    let logical_disc = cd.logical_disc().ok();
     let mut consumed_sources = vec![];
     for track in &cd.tracks {
         if !consumed_sources.contains(&track.source) {

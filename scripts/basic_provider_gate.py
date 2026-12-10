@@ -1,5 +1,6 @@
 """Exercise F1 cutover and mounted bytes with a fresh, ordinary Linux installation."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -94,6 +95,29 @@ def run(work):
             {p: provider_id + ("/m3u" if p.endswith(".m3u") else "/source-disc") for p in expected},
             str(bindings))
     check_mount(host, work, env, media, ["--presentation", "flat", "--platform", "ps1", "--media", "cd"], expected)
+
+
+def log_text(stream):
+    return os.pread(stream.fileno(), os.fstat(stream.fileno()).st_size, 0).decode()
+
+
+@contextmanager
+def mounted(host, source, layout, work, env):
+    mountpoint = work / "mnt"
+    mountpoint.mkdir(exist_ok=True)
+    helper = shutil.which("fusermount3") or shutil.which("fusermount")
+    require(helper, "missing FUSE unmount helper")
+    start = time.monotonic()
+    with host_process([host, "mount", source, mountpoint, "--presentation", layout], work, env) as (proc, _, err):
+        try:
+            while not mountpoint.is_mount():
+                require(proc.poll() is None and time.monotonic() - start < 30, log_text(err))
+                time.sleep(.01)
+            yield mountpoint, err, time.monotonic() - start
+        finally:
+            if mountpoint.is_mount():
+                subprocess.run([helper, "-u", mountpoint], check=True, timeout=10)
+        require(proc.wait(timeout=10) == 0 and "unmounted native resources leases=0 exports=0 slots=0 bytes=0 generations=0" in log_text(err), log_text(err))
 
 
 def check_mount(host, work, env, media, options, expected, traverse=None, *, retained=(), inspect_children=None, before_reads=None, empty_directories=()):

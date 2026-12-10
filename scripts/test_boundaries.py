@@ -43,6 +43,15 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(len(self.check(f"0|{other} v1", "1|chd v1", "2|codec v1")), 2)
         self.assertTrue(self.check(f"0|{root} v1", "1|codec v1"))
 
+    def test_sector_and_sidecar_helper_is_exclusive_to_the_two_optical_decoders(self):
+        self.policy.update(migration={})
+        helper = "retromount-optical-sidecar"
+        edge = f"1|{helper} v1 ({self.protocol_dir.parent / 'optical-sidecar'})"
+        for member in (HOST, PROTOCOL, *PROVIDERS):
+            allowed = member in ("retromount-cue-decoder-provider", "retromount-chd-decoder-provider")
+            self.assertEqual(not self.check(f"0|{member} v1", edge), allowed, member)
+        self.assertTrue(self.check(f"0|{helper} v1", "1|serde v1"))
+
     def test_negotiation_dependencies_remain_independent(self):
         inventory = tomllib.loads((Path(__file__).resolve().parent / "dependency-inventory.toml").read_text())
         self.policy["protocol"] = set(inventory["protocol"].split())

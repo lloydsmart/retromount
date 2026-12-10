@@ -122,9 +122,24 @@ pub fn run(mode: &str) -> io::Result<()> {
             retromount_protocol::native::RuntimeOp::DecodeCookedDisc,
             retromount_protocol::native::RuntimeOp::DecodeScopedCd,
             retromount_protocol::native::RuntimeOp::RawProjection,
+            retromount_protocol::native::RuntimeOp::ReadValidatedRaw,
             retromount_protocol::native::RuntimeOp::DecodeChd,
             retromount_protocol::native::RuntimeOp::ChdProjection,
+            retromount_protocol::native::RuntimeOp::ChdRawLogical,
         ]);
+    }
+    if case == "no-read-validated-raw" {
+        advertisement
+            .runtime_operations
+            .remove(&retromount_protocol::native::RuntimeOp::ReadValidatedRaw);
+    }
+    if case == "single-chd-slot" {
+        advertisement.limits.in_flight = 1;
+    }
+    if case == "no-chd-raw-logical" {
+        advertisement
+            .runtime_operations
+            .remove(&retromount_protocol::native::RuntimeOp::ChdRawLogical);
     }
     if bundle.join("fixture-container-signature").exists() && case != "no-container" {
         advertisement

@@ -100,7 +100,9 @@ impl Reader for CheckedReader {
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         self.check_stable()?;
-        self.reader.read_at(offset, buf)
+        let n = self.reader.read_at(offset, buf)?;
+        log::trace!(target: "retromount::source_reads", "offset={offset} bytes={n} path={}", self.identity.path.display());
+        Ok(n)
     }
 
     fn len(&self) -> u64 {

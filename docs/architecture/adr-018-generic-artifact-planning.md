@@ -64,11 +64,13 @@ present malformed companion, an unfulfilled required reference or a selected
 encoder's contract violation fails the operation.
 
 Keep intake/composition profiles separate from presentation compilation.
-For OPL, apply the required lossless logical projection to admitted CUE input
-**before game grouping**. The decoder reports its assessment independently of
-the presentation name. Mixed-mode or unsupported multi-track CUE content must
-retain its explicit preparation error. A filter on available logical views
-alone would turn that error into an empty output.
+For OPL, apply the required lossless logical projection to every admitted
+optical disc **before game grouping**. Each decoder supplies canonical
+content independently of the presentation name. H4a extends the original
+CUE pre-grouping rule to ISO and CHD. A structurally incompatible disc
+produces a preparation error even when another disc in its game is compatible.
+A conditional raw logical view validates only the sectors a consumer reads.
+[H4a eligibility policy](../roadmap/phase7h4a-optical-semantic-parity.md)
 
 Ship flat, grouped, OPL and DuckStation as ordinary documents. Preserve correct
 file names, relative parents, all-parts selection, ordering, live bytes and

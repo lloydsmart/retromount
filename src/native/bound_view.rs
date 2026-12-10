@@ -31,6 +31,8 @@ pub enum BoundInput<'a> {
 #[derive(Clone, Debug, Serialize)]
 pub struct BoundView {
     pub view: View,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sector_compatibility: Option<crate::core::content::SectorCompatibility>,
     pub length: u64,
     pub access: Mode,
     pub sbi: bool,
@@ -83,6 +85,7 @@ fn logical(extents: &mut Extents, disc: &LogicalDisc) -> Result<BoundView, Strin
         .filter(|&n| n > 0)
         .ok_or("empty or overflowing logical sector extent")?;
     Ok(BoundView {
+        sector_compatibility: Some(disc.sector_compatibility),
         view: View::LogicalSectors { sector_size },
         length,
         access: extent(extents, ExtentRole::Content {}, &disc.content, length)?,
@@ -96,6 +99,7 @@ fn tracks(extents: &mut Extents, disc: &CdDisc) -> Result<BoundView, String> {
         return Err("empty track view".into());
     }
     let mut facts = BoundView {
+        sector_compatibility: None,
         view: View::CdTracks {},
         length: 0,
         access: Mode::RandomAccess,
@@ -191,6 +195,7 @@ impl BoundInput<'_> {
             }
             Self::Collection => (
                 BoundView {
+                    sector_compatibility: None,
                     view: View::Collection {},
                     length: 0,
                     access: Mode::Sequential,
@@ -221,6 +226,7 @@ impl BoundInput<'_> {
                 references = paths.to_vec();
                 (
                     BoundView {
+                        sector_compatibility: None,
                         view: View::OrderedPrimaries {},
                         length: paths.len() as u64,
                         access: Mode::RandomAccess,
@@ -232,6 +238,7 @@ impl BoundInput<'_> {
             }
             Self::Bytes(input) => (
                 BoundView {
+                    sector_compatibility: None,
                     view: View::Bytes {},
                     length: input.size,
                     access: original_extent(&mut extents, input)?,
@@ -246,6 +253,7 @@ impl BoundInput<'_> {
                 let original = binding.content();
                 (
                     BoundView {
+                        sector_compatibility: None,
                         view: View::NativeChd {},
                         length: original.size,
                         access: original_extent(&mut extents, original)?,

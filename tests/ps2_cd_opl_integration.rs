@@ -234,7 +234,7 @@ fn presents_single_track_cooked_cue_bin_as_cd() {
 }
 
 #[test]
-fn opl_validates_mode2_audio_and_pregap_before_emission() {
+fn opl_checks_structure_at_preparation_and_xa_form_on_read() {
     use std::io::ErrorKind;
 
     let directory = tempfile::tempdir().unwrap();
@@ -270,13 +270,18 @@ fn opl_validates_mode2_audio_and_pregap_before_emission() {
     raw[18] = 0x20; // XA Form 2, in both copies of the subheader.
     raw[22] = 0x20;
     fs::write(&bin, raw).unwrap();
+    let trace = prepare().unwrap();
+    let mut reader = retromount::core::vfs_reader::open_vfs_file(
+        trace.output_vfs.find_file("CD/XA.iso").unwrap(),
+    )
+    .unwrap();
+    assert!(reader
+        .read_at(0, &mut [0; 4])
+        .unwrap_err()
+        .to_string()
+        .contains("Form 2"));
+    drop((reader, trace));
     for (mode, indexes, kind, reason) in [
-        (
-            "MODE2/2352",
-            index,
-            ErrorKind::Unsupported,
-            "required lossless 2048-byte ISO projection",
-        ),
         (
             "AUDIO",
             index,

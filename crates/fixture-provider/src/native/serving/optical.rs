@@ -71,8 +71,11 @@ impl Peer {
                     },
                 );
                 self.wait("parsed", id, cancel)?;
-                let cd = self.bundle.join("fixture-chd-cd").exists();
-                let media = if cd {
+                let raw = self.bundle.join("fixture-chd-raw").exists();
+                let cd = raw || self.bundle.join("fixture-chd-cd").exists();
+                let media = if raw {
+                    json!({"kind":"cd","tracks":[{"number":1,"format":"mode1_2352","sectors":4,"file_pregap":0,"declared_pregap":0,"subchannel":null}]})
+                } else if cd {
                     json!({"kind":"cd","tracks":[{"number":1,"format":"audio2352","sectors":4,"file_pregap":1,"declared_pregap":0,"subchannel":"raw"}]})
                 } else {
                     json!({"kind":"dvd"})
@@ -117,19 +120,6 @@ impl Peer {
                     })
                     .map(|n| offset + n as u32);
                 json!({"stage":"siblings","disc":disc,"end":offset+names.len() as u32,"selected":selected})
-            }
-            Action::VerifyRaw {
-                disc,
-                file,
-                ordinal,
-                first,
-                sectors,
-                ..
-            } => {
-                if self.case != "skip-raw" {
-                    self.consume(id, u64::from(sectors) * 2352)?;
-                }
-                json!({"stage":"verified_raw","disc":disc,"file":file,"ordinal":ordinal,"end":first+u64::from(sectors),"logical":true})
             }
             Action::VerifySbi {
                 disc,

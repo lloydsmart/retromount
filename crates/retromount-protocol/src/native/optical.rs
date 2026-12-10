@@ -11,14 +11,12 @@ use serde::{Deserialize, Serialize};
 pub const MAX_TEXT: usize = 1024 * 1024;
 pub const MAX_TRACKS: usize = 99;
 pub const MAX_INDEXES: usize = 100;
-/// Sixteen bounded upstream transfers per validation operation.
-pub const VALIDATION_SECTORS: u64 = 16 * (super::serving::MAX_READ as u64 / 2352);
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[repr(u8)]
 pub enum RawMode {
-    Mode1,
-    Mode2,
+    Mode1 = 1,
+    Mode2 = 2,
 }
 
 /// The upstream grant is the complete encoded track, starting at byte zero.
@@ -70,14 +68,6 @@ pub enum Action {
         source: Offer,
         offset: u64,
         length: u32,
-    },
-    VerifyRaw {
-        disc: u64,
-        file: u8,
-        ordinal: u8,
-        projection: Projection,
-        first: u64,
-        sectors: u32,
     },
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -132,13 +122,6 @@ pub enum Result {
         sibling: u32,
         end: u64,
     },
-    VerifiedRaw {
-        disc: u64,
-        file: u8,
-        ordinal: u8,
-        end: u64,
-        logical: bool,
-    },
     Rejected {
         unsupported: bool,
         message: String,
@@ -173,6 +156,31 @@ pub struct ChdTrack {
     pub subchannel: Option<Subchannel>,
 }
 
+impl ChdTrack {
+    pub fn next_frame(&self, start: u64) -> Option<u64> {
+        self.sectors
+            .checked_add(self.declared_pregap)?
+            .checked_next_multiple_of(4)?
+            .checked_add(start)
+    }
+
+    pub fn raw_geometry(&self) -> Option<Projection> {
+        let mode = match self.format {
+            SectorFormat::Mode1_2352 => RawMode::Mode1,
+            SectorFormat::Mode2_2352 => RawMode::Mode2,
+            _ => return None,
+        };
+        Some(Projection {
+            mode,
+            pregap: self.file_pregap,
+            playable: self
+                .sectors
+                .checked_sub(self.file_pregap)
+                .filter(|n| *n != 0)?,
+        })
+    }
+}
+
 /// Offsets in the decompressed CHD stream are distinct from source provenance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -185,13 +193,20 @@ pub enum ChdProjection {
         sectors: u64,
         format: SectorFormat,
     },
+    /// First playable frame after file-backed pregap, and complete playable extent.
+    RawLogical {
+        frame: u64,
+        sectors: u64,
+        mode: RawMode,
+    },
     Subchannel {
         frame: u64,
         sectors: u64,
     },
 }
 impl ChdProjection {
-    /// First frame, count, stored stride, byte offset in frame, exposed width.
+    /// First frame, count, stored stride, input offset in frame, exposed width.
+    /// RawLogical starts at the sector header for validation before extracting payload.
     pub fn layout(self) -> (u64, u64, u64, u64, u64) {
         match self {
             Self::Dvd { sectors } => (0, sectors, 2048, 0, 2048),
@@ -210,11 +225,13 @@ impl ChdProjection {
                     2352
                 },
             ),
+            Self::RawLogical { frame, sectors, .. } => (frame, sectors, 2448, 0, 2048),
             Self::Subchannel { frame, sectors } => (frame, sectors, 2448, 2352, 96),
         }
     }
     pub fn length(self) -> Option<u64> {
-        let (_, sectors, _, _, width) = self.layout();
+        let (frame, sectors, stride, _, width) = self.layout();
+        frame.checked_add(sectors)?.checked_mul(stride)?;
         sectors.checked_mul(width).filter(|n| *n != 0)
     }
 }

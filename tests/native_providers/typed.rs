@@ -300,6 +300,7 @@ fn optical_signatures_require_bound_sector_geometry_and_complete_set_runtime() {
         .unwrap();
     let input = broker.input_content(r.id(), id).unwrap();
     let mut logical = LogicalDisc {
+        sector_compatibility: retromount::core::content::SectorCompatibility::ByLayout,
         content: input.handle.clone(),
         media: DiscMedia::Dvd,
         sector_count: 1,

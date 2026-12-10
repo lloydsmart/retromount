@@ -80,20 +80,16 @@ impl Decoder<'_> {
             return Err(invalid());
         }
         for t in tracks {
-            if t.number <= previous
+            if t.number > 99
+                || t.number <= previous
                 || t.file_pregap >= t.sectors
                 || (t.file_pregap != 0 && t.declared_pregap != 0)
             {
                 return Err(invalid());
             }
             previous = t.number;
-            let frames = t
-                .sectors
-                .checked_add(t.declared_pregap)
-                .and_then(|n| n.checked_next_multiple_of(4))
-                .ok_or_else(invalid)?;
-            let next = frames
-                .checked_add(frame)
+            let next = t
+                .next_frame(frame)
                 .filter(|n| *n <= logical / 2448)
                 .ok_or_else(invalid)?;
             let mut indexes = Vec::new();
@@ -109,6 +105,26 @@ impl Decoder<'_> {
             });
             let sectors = t.sectors;
             let format = t.format;
+            let encoded_content = self.projection(ChdProjection::Track {
+                frame,
+                sectors,
+                format,
+            })?;
+            let playable = sectors - t.file_pregap;
+            let logical_content = if format == SectorFormat::Mode1_2048 {
+                Some(encoded_content.slice(
+                    t.file_pregap.checked_mul(2048).ok_or_else(invalid)?,
+                    playable.checked_mul(2048).ok_or_else(invalid)?,
+                )?)
+            } else if let Some(geometry) = t.raw_geometry() {
+                Some(self.projection(ChdProjection::RawLogical {
+                    frame: frame.checked_add(t.file_pregap).ok_or_else(invalid)?,
+                    sectors: playable,
+                    mode: geometry.mode,
+                })?)
+            } else {
+                None
+            };
             result.push(CdTrack {
                 number: t.number,
                 sector_count: sectors,
@@ -125,11 +141,7 @@ impl Decoder<'_> {
                     SectorFormat::Mode2_2352 => CdSectorFormat::Mode2_2352,
                     SectorFormat::Audio2352 => CdSectorFormat::Audio2352,
                 },
-                encoded_content: self.projection(ChdProjection::Track {
-                    frame,
-                    sectors,
-                    format,
-                })?,
+                encoded_content,
                 subchannel_format: t.subchannel.map(|s| match s {
                     Subchannel::Normal => CdSubchannelFormat::Normal,
                     Subchannel::Raw => CdSubchannelFormat::Raw,
@@ -138,7 +150,7 @@ impl Decoder<'_> {
                     .subchannel
                     .map(|_| self.projection(ChdProjection::Subchannel { frame, sectors }))
                     .transpose()?,
-                logical_content: None,
+                logical_content,
                 indexes,
                 file_backed_pregap_sectors: t.file_pregap,
                 declared_pregap_sectors: t.declared_pregap,
@@ -191,6 +203,7 @@ impl Decoder<'_> {
                 (
                     None,
                     Some(LogicalDisc {
+                        sector_compatibility: crate::core::content::SectorCompatibility::ByLayout,
                         media: DiscMedia::Dvd,
                         sector_size: unit,
                         sector_count: sectors,
@@ -198,13 +211,14 @@ impl Decoder<'_> {
                     }),
                 )
             }
-            ChdMedia::Cd { tracks } if unit == 2448 && logical_bytes.is_multiple_of(2448) => (
-                Some(CdDisc {
+            ChdMedia::Cd { tracks } if unit == 2448 && logical_bytes.is_multiple_of(2448) => {
+                let cd = CdDisc {
                     tracks: self.tracks(tracks, logical_bytes)?,
                     sbi: sidecar(self.op, o, disc)?,
-                }),
-                None,
-            ),
+                };
+                let logical = cd.logical_disc().ok();
+                (Some(cd), logical)
+            }
             _ => return Err(invalid()),
         };
         let (title, disc_number) = parse_disc_info_from_name(

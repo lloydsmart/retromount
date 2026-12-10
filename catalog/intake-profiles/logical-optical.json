@@ -11,7 +11,7 @@
     },
     "media": "dvd"
   },
-  "require_cue_logical_projection": true,
+  "required_optical_view": "logical_sectors_2048",
   "formats": [
     {
       "id": "retromount.bytes",

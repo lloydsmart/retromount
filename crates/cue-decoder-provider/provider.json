@@ -37,6 +37,7 @@
           "requires": [
             "decode_scoped_cd",
             "brokered_reads",
+            "read_validated_raw",
             "raw_projection"
           ],
           "guarantees": [

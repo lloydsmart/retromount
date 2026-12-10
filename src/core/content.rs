@@ -9,8 +9,17 @@ use crate::core::source::SourceRef;
 
 pub use retromount_protocol::native::intake::DiscMedia;
 
+/// How the decoder establishes compatibility with the 2048-byte sector layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectorCompatibility {
+    ByLayout,
+    CheckOnRead,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LogicalDisc {
+    pub sector_compatibility: SectorCompatibility,
     pub media: DiscMedia,
     pub sector_size: u32,
     pub sector_count: u64,
@@ -258,6 +267,50 @@ pub struct DecodedDiscContent {
     pub consumed_sources: Vec<SourceRef>,
     pub cd_disc: Option<CdDisc>,
     pub logical_disc: Option<LogicalDisc>,
+}
+
+impl DecodedDiscContent {
+    /// Standalone decoder APIs publish the canonical views to their caller.
+    /// Pipeline preparation delegates only the extents selected by presentation.
+    pub(crate) fn publish_optical_views(
+        &mut self,
+        publication: &mut crate::core::content_broker::Publication<'_>,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        if let Some(cd) = &mut self.cd_disc {
+            for track in &mut cd.tracks {
+                let encoded = track.encoded_len().ok_or(ErrorKind::InvalidData)?;
+                track.encoded_content = publication.adopt(&track.encoded_content, encoded)?;
+                if let Some(content) = &track.logical_content {
+                    let length = track
+                        .playable_sector_count()
+                        .and_then(|n| n.checked_mul(2048))
+                        .ok_or(ErrorKind::InvalidData)?;
+                    track.logical_content = Some(publication.adopt(content, length)?);
+                }
+                if let Some(content) = &track.subchannel_content {
+                    let length = track
+                        .sector_count
+                        .checked_mul(96)
+                        .ok_or(ErrorKind::InvalidData)?;
+                    track.subchannel_content = Some(publication.adopt(content, length)?);
+                }
+            }
+            if let Some(sbi) = &mut cd.sbi {
+                sbi.content = publication.adopt(&sbi.content, sbi.size)?;
+            }
+            if self.logical_disc.is_some() {
+                self.logical_disc = Some(
+                    cd.logical_disc()
+                        .map_err(|reason| Error::new(ErrorKind::InvalidData, reason))?,
+                );
+            }
+        } else if let Some(dvd) = &mut self.logical_disc {
+            let length = dvd.byte_len().ok_or(ErrorKind::InvalidData)?;
+            dvd.content = publication.adopt(&dvd.content, length)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

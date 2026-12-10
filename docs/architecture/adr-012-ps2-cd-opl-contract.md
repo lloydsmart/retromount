@@ -100,7 +100,8 @@ They must not be ignored when doing so would alter track boundaries or timing.
 ### Raw sector mapping
 
 Raw data sectors may provide a live logical 2048-byte projection when their
-encoding makes that projection unambiguous:
+individual sectors have the following user-data layouts. H4a resolves raw
+compatibility on each read after publishing the checked geometry.
 
 | CUE track mode | Encoded bytes | Logical user bytes | Initial action |
 | --- | ---: | ---: | --- |
@@ -181,8 +182,8 @@ The selectors and encoder must fail closed:
 * PlayStation 2 DVDs appear only below `DVD/`;
 * OPL-compatible PlayStation 2 CDs appear only below `CD/`;
 * PlayStation 1 and unknown-platform CDs match neither OPL rule;
-* mixed-mode, audio, Form 2, and otherwise non-projectable CDs fail explicitly
-  rather than producing a partial ISO.
+* mixed-mode, audio and other structural incompatibilities fail before grouping;
+* a logical read touching Form 2 or malformed framing fails with a sector diagnostic.
 
 ### Declarative presentation change
 

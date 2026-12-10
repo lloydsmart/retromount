@@ -1,4 +1,6 @@
-//! Sidecar matching against exact native leaf names and bounded record validation.
+//! Provider-side SBI matching, SBI record checks and raw CD sector interpretation.
+pub mod raw;
+
 use std::{io, path::Path};
 
 pub fn matches(leaf: &Path, candidate: &Path) -> bool {

@@ -13,16 +13,18 @@ pub fn cd_chd_fixture(with_subchannel: bool) -> Vec<u8> {
 }
 
 pub fn two_track_image(metadata: &[Vec<u8>; 2], with_subchannel: bool) -> Vec<u8> {
+    cd_image(metadata, with_subchannel)
+}
+
+pub fn cd_image(metadata: &[Vec<u8>], with_subchannel: bool) -> Vec<u8> {
     const HEADER_SIZE: usize = 124;
     const FRAME_SIZE: usize = 2448;
     const FRAMES_PER_HUNK: usize = 4;
     const HUNK_SIZE: usize = FRAME_SIZE * FRAMES_PER_HUNK;
-    const HUNK_COUNT: usize = 2;
+    let hunk_count = metadata.len();
     const MAP_OFFSET: usize = HEADER_SIZE;
-    const METADATA_OFFSET: usize = MAP_OFFSET + HUNK_COUNT * 4;
+    let metadata_offset = MAP_OFFSET + hunk_count * 4;
     const DATA_OFFSET: usize = HUNK_SIZE;
-
-    let first_next = METADATA_OFFSET + 16 + metadata[0].len();
 
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"MComprHD");
@@ -31,22 +33,42 @@ pub fn two_track_image(metadata: &[Vec<u8>; 2], with_subchannel: bool) -> Vec<u8
     for _ in 0..4 {
         push_u32(&mut bytes, 0);
     }
-    push_u64(&mut bytes, (HUNK_SIZE * HUNK_COUNT) as u64);
+    push_u64(&mut bytes, (HUNK_SIZE * hunk_count) as u64);
     push_u64(&mut bytes, MAP_OFFSET as u64);
-    push_u64(&mut bytes, METADATA_OFFSET as u64);
+    push_u64(&mut bytes, metadata_offset as u64);
     push_u32(&mut bytes, HUNK_SIZE as u32);
     push_u32(&mut bytes, FRAME_SIZE as u32);
     bytes.resize(HEADER_SIZE, 0);
 
-    for hunk in 0..HUNK_COUNT {
+    for hunk in 0..hunk_count {
         push_u32(&mut bytes, (DATA_OFFSET / HUNK_SIZE + hunk) as u32);
     }
-    push_metadata(&mut bytes, *b"CHT2", &metadata[0], first_next as u64);
-    push_metadata(&mut bytes, *b"CHT2", &metadata[1], 0);
+    for (i, record) in metadata.iter().enumerate() {
+        let next = if i + 1 == metadata.len() {
+            0
+        } else {
+            (bytes.len() + 16 + record.len()) as u64
+        };
+        push_metadata(&mut bytes, *b"CHT2", record, next);
+    }
     bytes.resize(DATA_OFFSET, 0);
 
-    for frame in 0..HUNK_COUNT * FRAMES_PER_HUNK {
+    for frame in 0..hunk_count * FRAMES_PER_HUNK {
+        let start = bytes.len();
         bytes.extend((0..2352).map(|offset| chd_sector_byte(frame, offset)));
+        let meta = std::str::from_utf8(&metadata[0]).unwrap();
+        if frame < 4 && (meta.contains("TYPE:MODE1_RAW") || meta.contains("TYPE:MODE2_RAW")) {
+            let sector = &mut bytes[start..];
+            sector[..12].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0]);
+            sector[15] = if meta.contains("TYPE:MODE1_RAW") {
+                1
+            } else {
+                2
+            };
+            if sector[15] == 2 {
+                sector[16..24].fill(0);
+            }
+        }
         bytes.extend((0..96).map(|offset| {
             if with_subchannel && frame < 4 {
                 (offset as u8).wrapping_add(1)

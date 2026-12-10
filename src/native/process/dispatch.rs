@@ -251,7 +251,6 @@ impl Serving {
                 action,
                 retromount_protocol::native::optical::Action::Parse { .. }
                     | retromount_protocol::native::optical::Action::InspectChd { .. }
-                    | retromount_protocol::native::optical::Action::VerifyRaw { .. }
                     | retromount_protocol::native::optical::Action::VerifySbi { .. }
             )),
             Request::OpenProjection { .. } | Request::OpenChdProjection { .. } => {
@@ -471,6 +470,7 @@ impl Dispatcher {
         let p = self.pending.get(&h.request).ok_or_else(invalid)?;
         let ceiling = match p.expect {
             Expect::Identify => 2048,
+            Expect::Read(_) if h.kind == Kind::Reply => 256,
             Expect::Render(limit) => limit,
             _ => retromount_protocol::native::MAX_CONTROL_BYTES,
         };
@@ -484,7 +484,8 @@ impl Dispatcher {
             (Kind::Failed, _)
             | (
                 Kind::Reply,
-                Expect::Archive
+                Expect::Read(_)
+                | Expect::Archive
                 | Expect::ArchivePage
                 | Expect::Member
                 | Expect::Namespace
@@ -558,7 +559,8 @@ impl Dispatcher {
                     ) | (
                         Expect::ArchivePage,
                         Reply::ArchivePage { .. } | Reply::SourceError { .. }
-                    ) | (Expect::Identify, Reply::Nonmatch | Reply::Recognized { .. })
+                    ) | (Expect::Read(_), Reply::RawSectorError { .. })
+                        | (Expect::Identify, Reply::Nonmatch | Reply::Recognized { .. })
                         | (
                             Expect::CookedDisc,
                             Reply::DecodedCookedDisc { .. } | Reply::CookedRejected { .. }

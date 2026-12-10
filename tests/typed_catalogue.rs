@@ -255,3 +255,40 @@ fn complete_extent_definitions_require_unambiguous_role_sources() {
         );
     }
 }
+
+#[test]
+fn legacy_optical_profiles_coalesce_after_translation_and_reject_conflicts() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let current: Value = serde_json::from_str(include_str!(
+        "../catalog/intake-profiles/logical-optical.json"
+    ))
+    .unwrap();
+    let key = serde_json::from_value(current["contract"].clone()).unwrap();
+    let mut legacy = current.clone();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("required_optical_view");
+    legacy["require_cue_logical_projection"] = true.into();
+    put(root, "intake-profiles/current.json", current.clone());
+    put(root, "intake-profiles/legacy.json", legacy.clone());
+    let catalog = || isolated(&[root]).catalogue().unwrap();
+    assert!(catalog()
+        .profiles
+        .get(&key)
+        .unwrap()
+        .required_optical_view
+        .is_some());
+    legacy["require_cue_logical_projection"] = false.into();
+    put(root, "intake-profiles/legacy.json", legacy);
+    assert_eq!(catalog().profiles.get(&key), Err(DefinitionError::Conflict));
+    let mut contradictory = current;
+    contradictory["require_cue_logical_projection"] = false.into();
+    assert!(
+        serde_json::from_value::<retromount::native::catalogue::IntakeProfile>(contradictory)
+            .unwrap_err()
+            .to_string()
+            .contains("conflicts")
+    );
+}

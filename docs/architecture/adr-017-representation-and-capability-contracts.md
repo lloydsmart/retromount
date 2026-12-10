@@ -71,6 +71,19 @@ evidence. Provider priority, preference and ID cannot decide input identity.
    failure must surface as a decoding error for the established identity.
    Reclassifying the input as generic bytes would conceal that failure.
 
+### Logical sector compatibility (H4a amendment)
+
+`logical_sectors` identifies the user-data layout and authoritative extent.
+For a cooked layout, metadata establishes compatibility. For raw MODE1
+and MODE2, the host binds a conditional reader and reports `check_on_read`
+in canonical content and bound-view diagnostics. Each successful read must
+return the exact requested user bytes. `lossless` guarantees fidelity for
+the bound view on successful reads. It supplies no evidence of whole-payload
+verification. A profile requiring known compatibility excludes conditional
+raw views before grouping. A structural incompatibility fails at admission.
+A bad sector fails the read which touches it.
+[Optical eligibility](../roadmap/phase7h4a-optical-semantic-parity.md)
+
 ## Consequences
 
 A new output representation using existing canonical semantics can be

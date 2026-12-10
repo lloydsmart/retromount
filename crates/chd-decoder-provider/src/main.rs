@@ -2,7 +2,7 @@ mod disc;
 mod image;
 mod reader;
 mod source;
-use retromount_optical_sidecar as sbi;
+use retromount_optical_sidecar::{self as sbi, raw};
 use retromount_protocol::native::{
     intake::OriginalSlice,
     optical::{Action, ChdProjection, Result as Outcome},
@@ -55,7 +55,15 @@ impl Lease {
             if width != stride {
                 n = n.min((width - within) as usize);
             }
-            if reader.read_at(at, &mut result[done..done + n])? != n {
+            if let ChdProjection::RawLogical { mode, .. } = self.geometry {
+                let mut sector = [0; 2352];
+                if reader.read_at(at - within, &mut sector)? != sector.len() {
+                    return Err(invalid());
+                }
+                let payload = raw::user_offset(&sector, pos / width, mode as u8)?;
+                let begin = payload + within as usize;
+                result[done..done + n].copy_from_slice(&sector[begin..begin + n]);
+            } else if reader.read_at(at, &mut result[done..done + n])? != n {
                 return Err(invalid());
             }
             done += n;
@@ -63,10 +71,13 @@ impl Lease {
         Ok(result)
     }
 }
-fn window(call: &Call, length: usize) -> io::Result<Vec<u8>> {
+fn window(call: &Call, offset: u64, length: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(length);
     while bytes.len() < length {
-        bytes.extend(call.fetch(bytes.len() as u64, length - bytes.len())?);
+        bytes.extend(call.fetch(
+            offset.checked_add(bytes.len() as u64).ok_or_else(invalid)?,
+            (length - bytes.len()).min(MAX_READ),
+        )?);
     }
     Ok(bytes)
 }
@@ -157,7 +168,7 @@ impl State {
                 if !selected || length as usize > MAX_READ {
                     return Err(invalid());
                 }
-                sbi::validate(source.length, offset, &window(call, length as usize)?)?;
+                sbi::validate(source.length, offset, &window(call, 0, length as usize)?)?;
                 Ok(Outcome::VerifiedSbi { disc, sibling, end })
             }
             _ => Err(invalid()),
@@ -212,8 +223,21 @@ impl State {
                     .get(&lease)
                     .cloned()
                     .ok_or_else(invalid)?;
-                let bytes = reader.lock().unwrap().read(offset, count)?;
-                return Ok((Kind::Bytes, bytes));
+                let result = reader.lock().unwrap().read(offset, count);
+                match result {
+                    Ok(bytes) => return Ok((Kind::Bytes, bytes)),
+                    Err(error) => {
+                        let Some(sector) = error.get_ref().and_then(|e| {
+                            e.downcast_ref::<retromount_optical_sidecar::raw::SectorError>()
+                        }) else {
+                            return Err(error);
+                        };
+                        Reply::RawSectorError {
+                            sector: sector.sector,
+                            reason: sector.reason.into(),
+                        }
+                    }
+                }
             }
             Request::ReleaseExport { export } => {
                 self.discs
@@ -242,8 +266,10 @@ fn main() -> io::Result<()> {
         provider,
         limits: Limits::HOST,
         runtime_operations: [
+            RuntimeOp::ReadValidatedRaw,
             RuntimeOp::DecodeChd,
             RuntimeOp::ChdProjection,
+            RuntimeOp::ChdRawLogical,
             RuntimeOp::BrokeredReads,
         ]
         .into(),

@@ -23,7 +23,6 @@ fn setup(root: &Path, case: &str) -> (Composer, FileInputSource, PathBuf) {
         .providers
         .decoder_pins
         .insert("cue".into(), OP.into());
-    fs::write(root.join("Game.sbi"), b"SBI\0").unwrap();
     let cue = root.join("Game.cue");
     fs::write(&cue, b"fixture sheet").unwrap();
     fs::write(root.join("track.bin"), [0; 2352 * 2]).unwrap();
@@ -38,6 +37,16 @@ fn independent_stages_reject_foreign_authority_and_invalid_geometry() {
     let trace = composer.prepare(&source, "opl", None).unwrap();
     assert!(trace.output_vfs.find_file("CD/Independent.iso").is_some());
     drop(trace);
+    fs::write(tmp.path().join("Game.sbi"), b"SBI\0").unwrap();
+    let error = composer
+        .prepare(&source, "opl", None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("ISO cannot preserve SBI") && error.contains(OP),
+        "{error}"
+    );
+    drop(composer.prepare(&source, "duckstation", None).unwrap());
     let faults = [
         ("parse", "/original/offset", json!(1)),
         ("parse", "/original/offer", json!(1)),
@@ -63,9 +72,6 @@ fn independent_stages_reject_foreign_authority_and_invalid_geometry() {
         ("track", "/track/subchannel", json!("raw")),
         ("track", "/track/format", json!("mode2_2048")),
         ("track", "/consumed_sources", json!(["track.bin"])),
-        ("verify_raw", "/end", json!(1)),
-        ("verify_raw", "/file", json!(5)),
-        ("verify_raw", "/logical", json!(false)),
         ("verify_sbi", "/sibling", json!(99999)),
         ("verify_sbi", "/end", json!(1)),
         ("verify_sbi", "/disc", json!(0)),
@@ -80,7 +86,7 @@ fn independent_stages_reject_foreign_authority_and_invalid_geometry() {
         )
         .unwrap();
         let error = composer
-            .prepare(&source, "opl", None)
+            .prepare(&source, "duckstation", None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -91,17 +97,15 @@ fn independent_stages_reject_foreign_authority_and_invalid_geometry() {
     }
     fs::remove_file(bundle.join("optical-fault")).unwrap();
     for case in [
-        "skip-raw",
         "exit-parse",
         "exit-reference",
         "exit-track",
-        "exit-verify_raw",
         "exit-siblings",
         "exit-verify_sbi",
     ] {
         fs::write(bundle.join("fixture-case"), format!("serve-{case}")).unwrap();
         let error = composer
-            .prepare(&source, "opl", None)
+            .prepare(&source, "duckstation", None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -390,8 +394,7 @@ fn competing_cue_decoder_requires_exact_identity_major_and_capabilities() {
 }
 
 #[test]
-fn form_two_does_not_skip_a_malformed_sector_in_a_later_batch() {
-    use retromount_protocol::native::optical::VALIDATION_SECTORS;
+fn independent_reads_report_the_affected_raw_sector() {
     let _serial = PROCESS_TEST.lock().unwrap();
     let tmp = TempDir::new().unwrap();
     let cue = tmp.path().join("Late.cue");
@@ -405,19 +408,26 @@ fn form_two_does_not_skip_a_malformed_sector_in_a_later_batch() {
     sector[15] = 2;
     sector[18] = 0x20;
     sector[22] = 0x20;
-    let mut raw = sector.repeat(VALIDATION_SECTORS as usize);
+    let mut raw = sector.repeat(512);
     sector[20] = 1;
     raw.extend_from_slice(&sector);
     fs::write(tmp.path().join("track.bin"), raw).unwrap();
-    let error = Composer::default()
-        .prepare(&FileInputSource::new(cue), "duckstation", None)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains(&format!(
-            "raw CD sector {VALIDATION_SECTORS}: MODE2 subheader copies do not match"
-        )),
-        "{error}"
-    );
+    let trace = Composer::default()
+        .prepare(&FileInputSource::new(cue), "opl", None)
+        .unwrap();
+    let file = trace.output_vfs.find_file("CD/Late.iso").unwrap();
+    for (offset, expected) in [
+        (0, "raw CD sector 0: MODE2 Form 2"),
+        (512 * 2048, "raw CD sector 512: MODE2 subheader copies"),
+    ] {
+        let mut reader = retromount::core::vfs_reader::open_vfs_file(file).unwrap();
+        let mut dst = [42; 7];
+        for _ in 0..2 {
+            let err = reader.read_at(offset, &mut dst).unwrap_err();
+            assert!(err.to_string().contains(expected), "{err}");
+            assert_eq!(dst, [42; 7]);
+        }
+    }
+    drop(trace);
     settle_resources();
 }

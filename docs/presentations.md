@@ -224,10 +224,32 @@ and representation definitions are installed alongside them. Cargo supplies
 the development catalogue root explicitly. Missing installed data produces
 a diagnostic. [Standard documents](../catalog/presentations)
 
-The OPL presentation declares sibling `DVD/` and `CD/` rules. Its profile defaults to PS2 and DVD.
-Use `media: cd` for a cooked CD ISO. Track-aware CUE/BIN inputs provide CD
-media semantics directly, but mixed-mode, audio, and other layouts without a
-safe 2048-byte logical projection are rejected by the OPL composition.
+The OPL presentation declares sibling `DVD/` and `CD/` rules. Its
+`logical-optical` profile defaults to PS2 and DVD. Use `media: cd` for
+a cooked CD ISO. CUE/BIN and CHD supply media from the decoded disc.
+The profile declares `"required_optical_view": "logical_sectors_2048"`.
+Before grouping, each optical disc must have authoritative logical geometry.
+Audio, multiple tracks, positive pregaps, additional indexes, SBI or embedded
+subchannels require a track-aware presentation. For cooked CD or DVD data,
+inspection reports `sector_compatibility: by_layout`. For raw MODE1 and
+MODE2 it reports `check_on_read`. Preparation reads the metadata and leaves
+the payload in the source. A request touching a malformed or MODE2 Form 2
+sector fails with an I/O error. Other valid sectors remain readable. The
+mount log identifies the sector and reason when started with
+`RUST_LOG=retromount::mount::fuse_fs=warn`. DuckStation preserves the
+original CHD or encoded tracks, including those sectors.
+
+A profile that needs established sector compatibility can request
+`known_compatible_logical_sectors_2048`. A conditional raw projection
+cannot satisfy this requirement. Neither profile performs a whole-image
+integrity check.
+
+Catalogue readers translate legacy `require_cue_logical_projection: true`
+to the same optical view requirement. This broadens strict admission to
+CHD. False or omission imposes no requirement. A legacy false alongside
+an explicit required view is a catalogue error. Equivalent translated and
+current definitions coalesce. This requirement applies only to decoded discs.
+[Optical eligibility and evidence](roadmap/phase7h4a-optical-semantic-parity.md)
 
 The `duckstation` contract is defined by
 [ADR-013](architecture/adr-013-ps1-duckstation-presentation-contract.md).

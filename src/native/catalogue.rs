@@ -142,18 +142,63 @@ pub struct IntakeContext {
     pub media: Option<DiscMedia>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub enum RequiredOpticalView {
+    #[serde(rename = "logical_sectors_2048")]
+    LogicalSectors2048,
+    #[serde(rename = "known_compatible_logical_sectors_2048")]
+    KnownCompatibleLogicalSectors2048,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "IntakeProfileDefinition")]
 pub struct IntakeProfile {
     schema_version: u16,
     pub contract: Contract<IntakeProfileId>,
     pub formats: BTreeSet<Contract<InputFormatId>>,
-    #[serde(default)]
     pub defaults: IntakeContext,
-    #[serde(default)]
     pub requires: IntakeContext,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_optical_view: Option<RequiredOpticalView>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IntakeProfileDefinition {
+    schema_version: u16,
+    contract: Contract<IntakeProfileId>,
+    formats: BTreeSet<Contract<InputFormatId>>,
     #[serde(default)]
-    pub require_cue_logical_projection: bool,
+    defaults: IntakeContext,
+    #[serde(default)]
+    requires: IntakeContext,
+    required_optical_view: Option<RequiredOpticalView>,
+    require_cue_logical_projection: Option<bool>,
+}
+
+impl TryFrom<IntakeProfileDefinition> for IntakeProfile {
+    type Error = &'static str;
+
+    fn try_from(raw: IntakeProfileDefinition) -> Result<Self, Self::Error> {
+        if raw.required_optical_view.is_some_and(|view| {
+            raw.require_cue_logical_projection
+                .is_some_and(|legacy| !legacy || view != RequiredOpticalView::LogicalSectors2048)
+        }) {
+            return Err("required_optical_view conflicts with require_cue_logical_projection");
+        }
+        Ok(Self {
+            schema_version: raw.schema_version,
+            contract: raw.contract,
+            formats: raw.formats,
+            defaults: raw.defaults,
+            requires: raw.requires,
+            required_optical_view: raw.required_optical_view.or_else(|| {
+                raw.require_cue_logical_projection
+                    .unwrap_or(false)
+                    .then_some(RequiredOpticalView::LogicalSectors2048)
+            }),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

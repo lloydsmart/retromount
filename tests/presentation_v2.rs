@@ -180,6 +180,7 @@ fn required_optional_malformed_and_out_of_domain_are_distinct() {
         unreachable!()
     };
     d.logical_disc = Some(LogicalDisc {
+        sector_compatibility: retromount::core::content::SectorCompatibility::ByLayout,
         media: DiscMedia::Cd,
         sector_size: 1024,
         sector_count: 1,
