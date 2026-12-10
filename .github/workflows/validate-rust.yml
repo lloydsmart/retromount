@@ -160,6 +160,11 @@ jobs:
         timeout-minutes: 15
         run: python3 -B scripts/cue_decoder_gate.py
 
+      - name: Check installed CHD decoding, original bindings and live DVD projections
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: python3 -B scripts/chd_decoder_gate.py
+
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'
         shell: bash

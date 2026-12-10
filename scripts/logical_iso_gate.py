@@ -70,7 +70,7 @@ def run(work):
                         and binding["generation"] > 0, str(binding))
                 print("restored", path, OPERATION, flush=True)
     check_mount(host, work, env, media, ["--presentation", "opl"], expected,
-                retained=("retromount-cue-decoder-provider",))
+                retained=("retromount-cue-decoder-provider", "retromount-chd-decoder-provider"))
 
 
 if __name__ == "__main__":

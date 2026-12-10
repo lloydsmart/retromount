@@ -74,7 +74,7 @@ def run(work):
         for layout in ("duckstation", "opl"):
             inspect(control / "Game.cue", layout, *options, reject=["decoder for retromount.cue@1", reason])
         for path, layout, operation in [(basic, "flat", "retromount.intake/decode-file-rom"),
-                                        (control / "Test Game.chd", "opl", "transitional/chd"),
+                                        (control / "Test Game.chd", "opl", "retromount.chd-decoder/disc"),
                                         (loose / "Album (Disc 2).iso", "opl", "retromount.cooked-iso/dvd")]:
             obj, = inspect(path, layout, *options)["objects"]
             require(operation in json.dumps(obj["decoder_binding"]), str(obj))
@@ -124,7 +124,8 @@ def run(work):
 
     def killed(root, children):
         with (root / "CD/Game.iso").open("rb", buffering=0) as f:
-            os.kill(children[0], signal.SIGKILL)
+            pid, = [p for p in children if Path(f"/proc/{p}/exe").resolve().name == BUNDLE]
+            os.kill(pid, signal.SIGKILL)
             must_fail_read(f)
             require((root / "DVD/Test Game.iso").read_bytes() == outputs["DVD/Test Game.iso"], "unrelated ISO")
     zipped = work / "raw.zip"
@@ -133,13 +134,13 @@ def run(work):
             writer.write(path, path.name)
     for source in (control, zipped):
         bindings(inspect(source, "opl"))
-        verify_mount(source, "opl", outputs, [BUNDLE], killed)
+        verify_mount(source, "opl", outputs, [BUNDLE, "retromount-chd-decoder-provider"], killed)
 
     def truncated(root, _children):
         with (root / "CD/Game.iso").open("rb", buffering=0) as f:
             zipped.write_bytes(b"replaced archive")
             must_fail_read(f)
-    verify_mount(zipped, "opl", outputs, [BUNDLE], truncated)
+    verify_mount(zipped, "opl", outputs, [BUNDLE, "retromount-chd-decoder-provider"], truncated)
 
     malformed = work / "rejections"
     malformed.mkdir()

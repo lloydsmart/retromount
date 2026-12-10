@@ -305,8 +305,18 @@ fn malformed_optics_keep_their_identity_and_context_refines_only_generic_input()
             "cue",
             "retromount.cue-decoder/cd",
         ),
-        ("bad.CHD", b"invalid header", "chd", "transitional/chd"),
-        ("header.txt", b"MComprHD", "chd", "transitional/chd"),
+        (
+            "bad.CHD",
+            b"invalid header",
+            "chd",
+            "retromount.chd-decoder/disc",
+        ),
+        (
+            "header.txt",
+            b"MComprHD",
+            "chd",
+            "retromount.chd-decoder/disc",
+        ),
     ] {
         let path = dir.path().join(name);
         fs::write(&path, data).unwrap();

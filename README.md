@@ -193,6 +193,27 @@ The `ls` command should show `LICENSE.bin`. On a FUSE 2 system, use
 `fusermount -u /tmp/retromount` instead. After unmounting, the foreground
 Retromount process exits.
 
+### Reading mounted files
+
+ROMs, native CHDs, track BINs, logical ISOs and replay-backed ZIP members
+use live reader handles. Each open gets its own reader. Ordinary `read` and
+`pread` on these files use FUSE direct I/O, bypassing the kernel's file-data
+cache and read-ahead. A repeated read can therefore report an I/O error after
+the backing file changes or a required provider exits. Applications that issue
+many small reads can reduce the number of filesystem calls by buffering reads.
+Inline files such as generated playlists use the normal kernel cache.
+
+Read-only private mappings can fault pages from a live reader. Shared mappings
+of reader-backed files require kernel support for `FUSE_DIRECT_IO_ALLOW_MMAP`.
+RetroMount requests it when advertised. On kernels without it, applications
+that require shared mmap can fail to open the mapping. When a backing fails,
+a later page fault can deliver `SIGBUS`. Previously returned bytes and pages
+already resident in a mapping can remain readable. Use ordinary reads when
+your application needs to observe backing failures on subsequent access.
+Set `RUST_LOG=retromount::mount::fuse_fs=debug` when starting the mount to
+see whether the kernel and RetroMount negotiated shared direct-I/O mapping.
+[Linux FUSE I/O modes](https://docs.kernel.org/filesystems/fuse/fuse-io.html)
+
 ### Notes
 
 * FUSE mounting is Linux only
@@ -354,7 +375,8 @@ text as full extents of the admitted source. The cooked ISO provider uses the ef
 to return DVD logical sectors or CD logical sectors and a MODE1/2048 track.
 The CUE decoder resolves BIN and SBI companions through the source namespace.
 It preserves encoded tracks and serves eligible raw tracks as live logical sectors.
-CHD uses the transitional optical decoder.
+The CHD decoder reads metadata from the admitted original, supplies DVD logical
+sectors or CD tracks and subchannels, and binds the complete original for passthrough.
 Inspect shows the evidence and selected operations for each input.
 
 ### Normalized content
@@ -391,8 +413,8 @@ For every planned artifact, typed resolution checks the representation major,
 shape, guarantees and authoritative bound input. Local policy ranks eligible
 operations from the installed encoder bundles and explicitly configured IPC v1
 clients. All first-party production encoding runs in provider executables.
-The host still enumerates sources and decodes inputs. For a native CHD set,
-it publishes checked slices of the original CHD and its optional SBI.
+Installed source, container and decoder providers supply the input content.
+For a native CHD set, the host publishes checked slices of the original CHD and its optional SBI.
 
 The materialized entries become a read-only VFS tree. Inspection and preview
 commands report that tree directly. On Linux, the mount path indexes the same

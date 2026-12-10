@@ -214,7 +214,7 @@ pub struct DecodedRomContent {
     pub size: u64,
 }
 
-/// Original bytes attested by the host CHD decoder after media validation.
+/// Complete original grant bound after selected-decoder and canonical media validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ValidatedChd {
     origin: crate::core::source::SourceOrigin,
@@ -227,6 +227,15 @@ impl ValidatedChd {
             origin: object.origin.clone(),
             content: object.content.clone(),
         }
+    }
+
+    pub(crate) fn adopt(
+        &self,
+        publication: &mut crate::core::content_broker::Publication<'_>,
+    ) -> std::io::Result<Self> {
+        let mut result = self.clone();
+        result.content.handle = publication.adopt(&self.content.handle, self.content.size)?;
+        Ok(result)
     }
 
     pub fn origin(&self) -> &crate::core::source::SourceOrigin {

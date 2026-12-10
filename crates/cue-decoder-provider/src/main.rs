@@ -2,7 +2,7 @@ mod cue;
 mod disc;
 mod disc_name;
 mod raw;
-mod sbi;
+use retromount_optical_sidecar as sbi;
 
 use retromount_protocol::native::{
     intake::{OriginalSlice, MAX_NAME},
@@ -24,7 +24,7 @@ const OP: &str = "retromount.cue-decoder/cd";
 struct Sheet {
     files: Vec<cue::CueFileEntry>,
     leaf: PathBuf,
-    siblings: Mutex<(u32, Option<u32>, bool)>,
+    siblings: Mutex<sbi::Siblings>,
 }
 #[derive(Default)]
 struct State {
@@ -42,6 +42,7 @@ impl State {
     }
     fn optical(&self, call: &Call, action: Action) -> io::Result<Outcome> {
         match action {
+            Action::InspectChd { .. } => Err(invalid()),
             Action::Parse {
                 operation,
                 identity,
@@ -130,24 +131,16 @@ impl State {
                 last,
             } => {
                 let sheet = self.sheet(disc)?;
-                let mut progress = sheet.siblings.lock().unwrap();
-                if progress.0 != offset || progress.2 {
-                    return Err(invalid());
-                }
-                for name in names {
-                    let index = progress.0;
-                    if sbi::matches(&sheet.leaf, &name.member()?)
-                        && progress.1.replace(index).is_some()
-                    {
-                        return Err(disc::data("disc has multiple matching SBI sidecars"));
-                    }
-                    progress.0 = progress.0.checked_add(1).ok_or_else(invalid)?;
-                }
-                progress.2 = last;
+                let (end, selected) = sheet.siblings.lock().unwrap().page(
+                    &sheet.leaf,
+                    offset,
+                    names.iter().map(|n| n.member()),
+                    last,
+                )?;
                 Ok(Outcome::Siblings {
                     disc,
-                    end: progress.0,
-                    selected: if last { progress.1 } else { None },
+                    end,
+                    selected,
                 })
             }
             Action::VerifySbi {
@@ -158,12 +151,12 @@ impl State {
                 length,
             } => {
                 let sheet = self.sheet(disc)?;
-                let (_, selected, complete) = *sheet.siblings.lock().unwrap();
+                let selected = sheet.siblings.lock().unwrap().selected(sibling);
                 let end = offset
                     .checked_add(length.into())
                     .filter(|e| *e <= source.length)
                     .ok_or_else(invalid)?;
-                if !complete || selected != Some(sibling) || length as usize > MAX_READ {
+                if !selected || length as usize > MAX_READ {
                     return Err(invalid());
                 }
                 sbi::validate(

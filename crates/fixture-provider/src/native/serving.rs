@@ -99,37 +99,54 @@ impl Peer {
             .try_send(Frame::new(kind, self.generation, id, child, body))
             .map_err(|_| invalid())
     }
+    fn projection_lease(&self, id: u64, length: u64, cancel: &AtomicBool) -> io::Result<()> {
+        if self.case == "exit-projection" {
+            std::process::exit(17);
+        }
+        let mut state = self.state.lock().unwrap();
+        state.exports.insert(
+            id,
+            Export {
+                length,
+                mode: Mode::RandomAccess,
+                upstream: Some(0),
+            },
+        );
+        state.leases.insert(
+            id,
+            Lease {
+                export: id,
+                mode: Mode::RandomAccess,
+                next: 0,
+                reads: 0,
+            },
+        );
+        drop(state);
+        self.wait("projection", id, cancel)
+    }
     fn work(&self, id: u64, request: Request, cancel: &AtomicBool) -> io::Result<(Kind, Vec<u8>)> {
         let reply = match request {
             Request::Optical { action } => return self.optical(id, action, cancel),
-            Request::OpenProjection { projection, .. } => {
-                if self.case == "exit-projection" {
-                    std::process::exit(17);
+            Request::OpenChdProjection { projection, .. } => {
+                let length = projection.length().ok_or_else(invalid)?;
+                self.projection_lease(id, length, cancel)?;
+                Reply::ChdProjectionOpened {
+                    projection: if self.case == "projection-geometry" {
+                        retromount_protocol::native::optical::ChdProjection::Dvd { sectors: 7 }
+                    } else {
+                        projection
+                    },
+                    dependency: u8::from(self.case == "projection-dependency"),
+                    length: length + u64::from(self.case == "projection-length"),
                 }
-                let mut state = self.state.lock().unwrap();
-                state.exports.insert(
-                    id,
-                    Export {
-                        length: projection.playable * 2048,
-                        mode: Mode::RandomAccess,
-                        upstream: Some(0),
-                    },
-                );
-                state.leases.insert(
-                    id,
-                    Lease {
-                        export: id,
-                        mode: Mode::RandomAccess,
-                        next: 0,
-                        reads: 0,
-                    },
-                );
-                drop(state);
-                self.wait("projection", id, cancel)?;
+            }
+            Request::OpenProjection { projection, .. } => {
+                let length = projection.playable * 2048;
+                self.projection_lease(id, length, cancel)?;
                 Reply::ProjectionOpened {
                     projection,
                     dependency: u8::from(self.case == "projection-dependency"),
-                    length: projection.playable * 2048,
+                    length,
                 }
             }
             Request::Identify {
@@ -688,7 +705,11 @@ impl Peer {
                     }
                     let up = Upstream {
                         dependency,
-                        offset,
+                        offset: if self.case == "archive-read-range" {
+                            u64::MAX
+                        } else {
+                            offset
+                        },
                         count: match self.case.as_str() {
                             "archive-read-oversized" => MAX_READ as u32 + 1,
                             "archive-read-zero" => 0,
@@ -719,6 +740,7 @@ impl Peer {
                                 self.case.as_str(),
                                 "archive-read-foreign"
                                     | "archive-read-oversized"
+                                    | "archive-read-range"
                                     | "archive-read-zero"
                             ) =>
                         {

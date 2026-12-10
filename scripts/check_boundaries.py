@@ -7,6 +7,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "retromount"
+SIDECAR = "retromount-optical-sidecar"
 PROTOCOL = "retromount-protocol"
 INVENTORY = tomllib.loads((ROOT / "scripts/dependency-inventory.toml").read_text())
 PROVIDERS = INVENTORY["providers"]
@@ -24,7 +25,7 @@ def production_tree(root, package):
 def violations(tree, policy, protocol_dir):
     path = []
     errors = set()
-    migrations = policy["migration"]
+    migrations = policy.get("migration", {})
     seen_migrations = set()
     for line in tree.splitlines():
         depth, package = line.split("|", 1)
@@ -42,10 +43,17 @@ def violations(tree, policy, protocol_dir):
         if (member in (HOST, *PROVIDERS) and depth == 1 and name == PROTOCOL
                 and source == f"({protocol_dir})"):
             continue
-        if member == PROTOCOL or branch == PROTOCOL:
+        if (depth == 1 and name == SIDECAR and member in ("retromount-cue-decoder-provider", "retromount-chd-decoder-provider")
+                and source == f"({protocol_dir.parent / 'optical-sidecar'})"):
+            continue
+        if member == SIDECAR or branch == SIDECAR:
+            allowed = set()
+        elif member == PROTOCOL or branch == PROTOCOL:
             allowed = policy["protocol"]
         elif member == "retromount-zip-provider" and branch == "zip":
             allowed = policy.get("zip", set())
+        elif member == "retromount-chd-decoder-provider" and branch == "chd":
+            allowed = policy.get("chd", set())
         elif member in PROVIDERS:
             allowed = policy["provider"]
         elif member == HOST and branch in migrations:
@@ -63,10 +71,9 @@ def violations(tree, policy, protocol_dir):
 
 def main():
     policy = {k: set(INVENTORY[k].split()) for k in ("host", "provider", "protocol")}
-    policy["migration"] = {k: set(v.split()) for k, v in INVENTORY["migration"].items()}
-    policy["zip"] = set(INVENTORY["provider_codecs"]["zip"].split())
+    policy.update({k: set(v.split()) for k, v in INVENTORY["provider_codecs"].items()})
     errors = []
-    for package in (HOST, PROTOCOL, *PROVIDERS):
+    for package in (HOST, PROTOCOL, SIDECAR, *PROVIDERS):
         errors.extend(violations(production_tree(ROOT, package), policy, ROOT / "crates" / PROTOCOL))
     if errors:
         sys.exit("Dependency boundary violations:\n" + "\n".join(errors))

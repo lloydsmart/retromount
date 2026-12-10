@@ -31,6 +31,8 @@ host. All members use the root `Cargo.lock` and release profile.
 | `crates/retromount-protocol` | Legacy v1 wire types and validation, plus native descriptors, frames and negotiation under `native`. The host re-exports v1 at `retromount::output::plugin_protocol`. |
 | `crates/zip-provider` | Production container for brokered archives, checked member slices and replay readers. |
 | `crates/filesystem-provider` | Production source for file and directory enumeration, scoped companion lookup and sibling names. |
+| `crates/chd-decoder-provider` | CHD media inspection, decompression and live DVD, CD track and subchannel readers. |
+| `crates/optical-sidecar` | Dependency-free SBI name matching and validation shared by the two optical providers. |
 | `crates/cue-decoder-provider` | Scoped CUE/BIN and SBI decoding and live raw-sector projection. |
 | `crates/cooked-iso-provider` | Media-specific cooked ISO decoding over original broker extents. |
 | `crates/intake-provider` | Standard recognition and original-extent ROM, bytes and text decoding. |
@@ -49,6 +51,10 @@ cargo build --locked -p retromount-filesystem-provider
 cargo build --locked -p retromount-basic-provider
 cargo build --locked -p retromount-logical-iso-provider
 cargo build --locked -p retromount-cue-bin-provider
+cargo build --locked -p retromount-intake-provider
+cargo build --locked -p retromount-cooked-iso-provider
+cargo build --locked -p retromount-cue-decoder-provider
+cargo build --locked -p retromount-chd-decoder-provider
 cargo build --locked -p retromount-native-chd-provider
 cargo build --locked -p retromount-fixture-provider
 ```
@@ -82,13 +88,10 @@ dependency update, inspect the path in the diagnostic, then use
 `cargo tree --locked -p retromount --target all --all-features -e normal,build`
 to review the host graph before editing the inventory.
 
-| Temporary host edge | Codec and format dependencies | Remove when |
-| --- | --- | --- |
-| `chd` | FLAC (`claxon`), Zstandard (`zrip` family), DEFLATE and LZMA | H4 moves CHD decoding and the native binding to the decoder provider. |
-
-The inventory lists the exact additional names for each exception. A direct
-host dependency on a codec from the codec list fails the check. Remove each
-exception at its cutover and retain shared dependencies only where still needed.
+The host production graph has no CHD or ZIP codec exception. The inventory
+permits the reviewed codec closures through the CHD decoder's direct `chd`
+edge and the ZIP container's direct ZIP edge. The two optical decoders may
+import the standalone SBI utility. The graph tests exercise each edge rule.
 
 ### Development installation (Linux)
 
@@ -103,8 +106,8 @@ python3 -B scripts/smoke_stage.py "$work/prefix"
 ```
 
 The stage contains the host under `bin/` and the standard data under
-`share/retromount/catalog/`. Under `lib/retromount/providers/`, the nine
-production bundles are `cue-decoder/`, `cooked-iso/`, `intake/`, `zip/`, `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
+`share/retromount/catalog/`. Under `lib/retromount/providers/`, the ten
+production bundles are `chd-decoder/`, `cue-decoder/`, `cooked-iso/`, `intake/`, `zip/`, `filesystem/`, `basic-files/`, `logical-iso/`, `cue-bin/`
 and `native-chd/`. The same directory contains the test-only `inline-fixture/`
 bundle. Executables have mode 0755 and data files 0644.
 The stager lists every asset explicitly and requires a fresh prefix.
@@ -115,7 +118,7 @@ empty PATH and isolated user data. It checks each presentation by alias, ID
 and file, removes the profiles from a copy to test the diagnostic, verifies
 the native serving generation and checks the exact IPC v1 fixture bytes.
 Cargo sets absolute catalogue and provider roots for the checkout. Run
-`just dev-provider` after provider changes. `just test` stages all nine production bundles before
+`just dev-provider` after provider changes. `just test` stages all ten production bundles before
 testing. Direct host invocations can select both roots with `--catalogue-root`
 and `--provider-root` or run from an installed prefix.
 [Native provider contract](docs/architecture/native-provider-protocol.md)
@@ -158,6 +161,11 @@ Run `python3 -B scripts/filesystem_source_gate.py` on Linux with FUSE to check
 source removal, disablement and restoration, directory reads and a selected
 CUE with adjacent companions.
 [Phase 7G1 acceptance](docs/roadmap/phase7g1-filesystem-source.md)
+
+Run `python3 -B scripts/chd_decoder_gate.py` on Linux with FUSE to verify
+decoder selection, complete mounted DVD bytes, decoded CD tracks and
+subchannels, and native CHD passthrough after the decoder exits.
+[Phase 7H4 acceptance](docs/roadmap/phase7h4-chd-decoder.md)
 
 ## Submitting changes
 

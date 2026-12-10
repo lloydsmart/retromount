@@ -1,7 +1,7 @@
 //! Typed intake boundary shared by all presentation and mount preparation APIs.
 use crate::{
     core::{content::DecodedContent, source::SourceObject},
-    input::{decode::InputDecoder, decoder_registry::DecoderRegistry, identify::InputIdentity},
+    input::identify::InputIdentity,
     native::{intake::Recognition, Binding, Session},
 };
 use retromount_protocol::native::contracts::{Contract, InputFormatId};
@@ -23,7 +23,6 @@ impl InputIdentifier for NativeIdentifier {
 #[serde(rename_all = "snake_case")]
 pub enum DecoderBinding {
     Native(Box<Binding>),
-    Transitional(String),
 }
 
 pub struct DecodeOutcome {
@@ -44,7 +43,6 @@ pub trait IntakeDecoder: Send + Sync {
 pub(crate) struct TypedDecoder {
     pub formats: BTreeSet<Contract<InputFormatId>>,
     pub require_logical: bool,
-    pub optical: DecoderRegistry,
     pub media: Option<crate::core::content::DiscMedia>,
 }
 
@@ -64,10 +62,6 @@ impl IntakeDecoder for TypedDecoder {
             });
         }
         let identity = InputIdentity::from_contract(&identified.identity);
-        let optical = match identity {
-            InputIdentity::ChdDisc => Some("transitional/chd"),
-            _ => None,
-        };
         let (binding, decoded) = if identity == InputIdentity::IsoDisc {
             let Some(media) = self.media else {
                 return Ok(DecodeOutcome {
@@ -87,23 +81,12 @@ impl IntakeDecoder for TypedDecoder {
                 DecoderBinding::Native(Box::new(binding)),
                 vec![DecodedContent::Disc(disc)],
             )
-        } else if let Some(op) = optical {
-            if let Some(pin) = session
-                .decoder_policies
-                .get(&identified.identity)
-                .and_then(|p| p.pin.as_ref())
-            {
-                if pin != op {
-                    return Err(io::Error::other(format!(
-                        "UnsatisfiedPin {pin} for {:?}",
-                        identified.identity
-                    )));
-                }
-            }
-            let decoded = identified
-                .decode_with(op, |_| self.optical.decode(object, &identity))
-                .map_err(|e| io::Error::new(e.source.kind(), e))?;
-            (DecoderBinding::Transitional(op.into()), decoded)
+        } else if identity == InputIdentity::ChdDisc {
+            let (binding, disc) = session.chd_decode(object, identified)?;
+            (
+                DecoderBinding::Native(Box::new(binding)),
+                vec![DecodedContent::Disc(disc)],
+            )
         } else {
             let (binding, decoded) = session.basic_decode(object, recognition)?;
             (DecoderBinding::Native(Box::new(binding)), decoded)

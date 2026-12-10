@@ -80,6 +80,12 @@ impl SourceNamespace {
             .transpose()
     }
 
+    pub(crate) fn scope_companions(&mut self, preparation: &Arc<Preparation>) -> io::Result<()> {
+        self.preparation()?;
+        self.admission = Some(Arc::downgrade(preparation));
+        Ok(())
+    }
+
     fn origin<'a>(&self, object: &'a SourceObject) -> io::Result<&'a SourceOrigin> {
         if !Arc::ptr_eq(&self.root, &object.namespace.root) {
             return Err(invalid("foreign source namespace"));

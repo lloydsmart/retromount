@@ -80,6 +80,7 @@ impl ReaderHandle {
 
     /// Build an efficient random-access view. The codec receives a fresh,
     /// bounded dependency reader for each open.
+    #[cfg(test)]
     pub(crate) fn transform(
         &self,
         id: String,

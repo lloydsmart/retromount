@@ -126,7 +126,7 @@ def run(work):
     for fixture in (generic, special, decoder):
         fixture.rename(work / fixture.name)
     removed.rename(bundle)
-    rejected(chd, "transitional/chd")
+    rejected(chd, "retromount.chd-decoder/disc")
     rejected(loose / "Manual.MD", "conflicts with", "--input-format", "bytes")
 
     for path in (loose, archive):
