@@ -1,5 +1,6 @@
 //! Local contract data. Only explicit provider roots can introduce executables.
 use retromount_protocol::native::contracts::*;
+use retromount_protocol::native::intake::BasicKind;
 use retromount_protocol::native::MAX_CONTROL_BYTES;
 use serde::{de::DeserializeOwned, Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +74,33 @@ pub struct Identity<I> {
     pub schema_version: u16,
     pub contract: Contract<I>,
     pub name: String,
+}
+
+/// Basic product requested after identification. Optical contracts use their transitional bridge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputDefinition {
+    pub schema_version: u16,
+    pub contract: Contract<InputFormatId>,
+    pub name: String,
+    #[serde(default = "default_basic_product")]
+    pub default_product: Option<BasicKind>,
+    #[serde(default)]
+    pub alternate_products: BTreeSet<BasicKind>,
+}
+
+fn default_basic_product() -> Option<BasicKind> {
+    Some(BasicKind::Bytes)
+}
+
+impl Definition for InputDefinition {
+    type Id = InputFormatId;
+    fn validate(&self) -> Result<&Contract<InputFormatId>, &'static str> {
+        if self.name.trim().is_empty() {
+            return Err("input definition requires a name");
+        }
+        Ok(&self.contract)
+    }
 }
 
 /// A standard container may be selected by a case-insensitive filename extension.
@@ -450,7 +478,7 @@ pub struct Catalogue {
     pub(super) roots: Vec<Root>,
     pub representations: Definitions<RepresentationId, Representation>,
     pub containers: Definitions<ContainerId, ContainerDefinition>,
-    pub inputs: Definitions<InputFormatId, Identity<InputFormatId>>,
+    pub inputs: Definitions<InputFormatId, InputDefinition>,
     pub platforms: Definitions<PlatformId, Identity<PlatformId>>,
     pub presentations: Definitions<PresentationId, PresentationSpec>,
     pub profiles: Definitions<IntakeProfileId, IntakeProfile>,

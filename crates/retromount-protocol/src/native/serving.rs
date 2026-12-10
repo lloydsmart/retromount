@@ -29,6 +29,20 @@ pub struct Offer {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Identify {
+        operation: String,
+        name: String,
+        original: Offer,
+        #[serde(deserialize_with = "super::artifact::bounded::<_, _, {super::intake::PREFIX}>")]
+        prefix: Vec<u8>,
+    },
+    DecodeOriginal {
+        operation: String,
+        identity: super::Contract<super::contracts::InputFormatId>,
+        product: super::intake::BasicKind,
+        name: String,
+        original: Offer,
+    },
     BindArchive {
         operation: String,
         archive: Offer,
@@ -77,6 +91,15 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    Nonmatch,
+    Recognized {
+        evidence: super::intake::Observation,
+    },
+    DecodedOriginal {
+        product: super::intake::BasicKind,
+        id: String,
+        backing: super::intake::OriginalSlice,
+    },
     ArchiveBound {
         namespace: u64,
         total: u32,

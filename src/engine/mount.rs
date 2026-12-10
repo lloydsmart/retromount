@@ -6,8 +6,8 @@ use crate::engine::components::Composer;
 use crate::engine::pipeline::{run_pipeline_with_presentation_options, PipelineOptions};
 use crate::engine::preview::build_input_source;
 use crate::error::RetromountError;
-use crate::input::decode::InputDecoder;
 use crate::input::identify::InputIdentifier;
+use crate::input::intake::IntakeDecoder;
 use crate::input::source::InputSource;
 use crate::mount::session::MountSession;
 use crate::output::plugin_registry::PluginRegistry;
@@ -92,7 +92,7 @@ pub fn prepare_mount(
 pub fn prepare_mount_session_from_presentation(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     presentation: &crate::output::presentation_spec::PresentationSpec,
     policy: &PolicySet,
     plugin_registry: Option<&PluginRegistry>,
@@ -111,7 +111,7 @@ pub fn prepare_mount_session_from_presentation(
 fn prepare_mount_session_from_presentation_with_normalization(
     source: &dyn InputSource,
     identifier: &dyn InputIdentifier,
-    decoder: &dyn InputDecoder,
+    decoder: &dyn IntakeDecoder,
     presentation: &crate::output::presentation_spec::PresentationSpec,
     policy: &PolicySet,
     plugin_registry: Option<&PluginRegistry>,

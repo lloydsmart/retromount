@@ -347,12 +347,12 @@ metadata and byte access needed by later pipeline stages.
 At this stage ZIP is a discovery concern: it determines what input objects are
 available, not what those objects mean.
 
-Each object is then identified and passed to a decoder that understands its
-source format. CUE, CHD, and ISO semantics are handled here, including disc
-layout and any safe track-aware or contiguous views of the media. Ordinary ROM,
-text, and byte content follows the same identify-and-decode boundary. Discovery
-therefore answers "what content is available?", while decoding answers "what
-does this content represent?"
+Installed recognizers send evidence for typed input formats. The host
+establishes the identity, applies the intake profile and selects a decoder
+for that exact identity. The native intake provider decodes ROM, bytes and
+text as full extents of the admitted source. CUE, CHD and ISO still use
+transitional optical decoders for disc layout, tracks and logical sectors.
+Inspect shows the evidence and selected operations for each input.
 
 ### Normalized content
 

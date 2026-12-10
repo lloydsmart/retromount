@@ -4,5 +4,8 @@
     "id": "retromount.file",
     "major": 1
   },
-  "name": "file"
+  "name": "file",
+  "alternate_products": [
+    "rom"
+  ]
 }

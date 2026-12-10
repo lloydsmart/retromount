@@ -25,7 +25,8 @@ use retromount::engine::pipeline::{
     run_pipeline_with_plan_builder, run_pipeline_with_presentation_options, PipelineOptions,
 };
 use retromount::input::directory_source::DirectoryInputSource;
-use retromount::input::{decode::InputDecoder, identify::InputIdentity};
+use retromount::input::intake::{DecodeOutcome, IntakeDecoder};
+use retromount::native::{intake::Recognition, Session};
 use retromount::output::capabilities::Format;
 use retromount::output::plan::{GeneratedArtifact, PlanEntry, PlannedArtifactKind};
 use retromount::output::presentation_spec::{LayoutSpec, PresentationSpec, SelectSpec};
@@ -665,22 +666,19 @@ fn preserves_chd_subchannel_data_via_native_passthrough() {
 }
 
 struct ChangeDisc<F> {
-    decoder: Box<dyn InputDecoder>,
+    decoder: Box<dyn IntakeDecoder>,
     change: F,
 }
 
-impl<F: Fn(&mut DecodedDiscContent) + Send + Sync> InputDecoder for ChangeDisc<F> {
-    fn supports(&self, identity: &InputIdentity) -> bool {
-        self.decoder.supports(identity)
-    }
-
+impl<F: Fn(&mut DecodedDiscContent) + Send + Sync> IntakeDecoder for ChangeDisc<F> {
     fn decode(
         &self,
+        session: &Session<'_>,
         object: &SourceObject,
-        identity: &InputIdentity,
-    ) -> std::io::Result<Vec<DecodedContent>> {
-        let mut content = self.decoder.decode(object, identity)?;
-        for item in &mut content {
+        recognition: &Recognition,
+    ) -> std::io::Result<DecodeOutcome> {
+        let mut content = self.decoder.decode(session, object, recognition)?;
+        for item in &mut content.decoded {
             if let DecodedContent::Disc(disc) = item {
                 (self.change)(disc);
             }
@@ -761,14 +759,14 @@ fn native_chd_bytes_are_independent_of_track_provenance_and_decoded_views() {
 #[test]
 fn selected_zip_cue_resolves_scoped_companions_and_bounds_nested_track_views() {
     use retromount::core::source::SourceObject;
-    use retromount::input::identify::{InputIdentifier, InputIdentity};
+    use retromount::input::identify::InputIdentifier;
     use retromount::input::source::{InputSource, InputSourceKind};
     use retromount::input::zip_source::ZipInputSource;
     use std::io::{self, ErrorKind};
 
     struct CheckLiveLookup<'a>(&'a dyn InputIdentifier);
     impl InputIdentifier for CheckLiveLookup<'_> {
-        fn identify(&self, cue: &SourceObject) -> io::Result<InputIdentity> {
+        fn identify(&self, session: &Session<'_>, cue: &SourceObject) -> io::Result<Recognition> {
             let lookup = |reference: &str| cue.namespace.resolve(cue, Path::new(reference));
             for reference in ["../tracks/audio.bin", r"..\tracks\audio.bin"] {
                 assert_eq!(lookup(reference)?.name, "tracks/audio.bin");
@@ -780,7 +778,7 @@ fn selected_zip_cue_resolves_scoped_companions_and_bounds_nested_track_views() {
             ] {
                 assert_eq!(lookup(reference).unwrap_err().kind(), kind, "{reference}");
             }
-            self.0.identify(cue)
+            self.0.identify(session, cue)
         }
     }
 

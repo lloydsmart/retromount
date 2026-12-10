@@ -4,5 +4,6 @@
     "id": "retromount.chd",
     "major": 1
   },
-  "name": "chd"
+  "name": "chd",
+  "default_product": null
 }

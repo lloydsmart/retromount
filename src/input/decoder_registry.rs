@@ -73,7 +73,7 @@ mod tests {
     use crate::core::input_content::{InputAccess, InputContent};
     use crate::core::reader_handle::ReaderHandle;
     use crate::core::source::{SourceOrigin, SourceRef};
-    use crate::input::basic_decoder::BasicInputDecoder;
+    use crate::input::reference_decoder::BasicInputDecoder;
     use crate::readers::dir_reader::DirReader;
 
     fn object_for(path: &std::path::Path, name: &str) -> SourceObject {

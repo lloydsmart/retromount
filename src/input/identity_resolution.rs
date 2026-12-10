@@ -3,12 +3,8 @@ use retromount_protocol::native::contracts::{Contract, InputFormatId};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub enum Strength {
-    Generic,
-    Hint,
-    Structural,
-}
+use retromount_protocol::native::intake::BasicKind;
+pub use retromount_protocol::native::intake::Strength;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Evidence {
@@ -16,6 +12,8 @@ pub struct Evidence {
     pub strength: Strength,
     pub source: String,
     pub observation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<BasicKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -41,11 +39,25 @@ pub fn recognize(
     context: Option<&Contract<InputFormatId>>,
 ) -> Result<Identified, IdentificationError> {
     let mut evidence: Vec<_> = evidence.into_iter().collect();
+    let tier = evidence.iter().map(|e| e.strength).max();
     if let Some(identity) = context {
+        if let Some(strongest) = tier.filter(|s| *s > Strength::Generic) {
+            if !evidence
+                .iter()
+                .any(|e| e.strength == strongest && &e.identity == identity)
+            {
+                evidence.sort();
+                return Err(IdentificationError::ConflictingContext {
+                    context: identity.clone(),
+                    evidence,
+                });
+            }
+        }
         evidence.push(Evidence {
             identity: identity.clone(),
             strength: Strength::Hint,
             source: "local context".into(),
+            product: None,
             observation: "explicit input format".into(),
         });
     }
@@ -54,10 +66,14 @@ pub fn recognize(
         .map(|e| e.strength)
         .max()
         .ok_or(IdentificationError::Nonmatch)?;
-    evidence.retain(|e| e.strength == strongest);
+
     evidence.sort();
     evidence.dedup();
-    let identities: BTreeSet<_> = evidence.iter().map(|e| &e.identity).collect();
+    let identities: BTreeSet<_> = evidence
+        .iter()
+        .filter(|e| e.strength == strongest)
+        .map(|e| &e.identity)
+        .collect();
     let identity = match context {
         Some(id) if identities.contains(id) => id.clone(),
         Some(id) => {
@@ -66,8 +82,15 @@ pub fn recognize(
                 evidence,
             })
         }
-        None if identities.len() == 1 => evidence[0].identity.clone(),
-        None => return Err(IdentificationError::Ambiguous(evidence)),
+        None if identities.len() == 1 => (*identities.first().unwrap()).clone(),
+        None => {
+            return Err(IdentificationError::Ambiguous(
+                evidence
+                    .into_iter()
+                    .filter(|e| e.strength == strongest)
+                    .collect(),
+            ))
+        }
     };
     Ok(Identified { identity, evidence })
 }
@@ -107,6 +130,7 @@ mod tests {
             },
             strength,
             source: "fixture.recognizer/check".into(),
+            product: None,
             observation: observation.into(),
         }
     }

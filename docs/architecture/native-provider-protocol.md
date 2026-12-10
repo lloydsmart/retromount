@@ -771,3 +771,83 @@ use the retained index and need no callbacks. Reads use the ordinary bounded
 remote dependency plan, one outstanding correlated callback and the existing
 settlement deadline. Late successful bind and open replies create RAII owners
 on the settling worker so cancellation releases the allocated resource.
+
+## Input identification and original-extent decoding
+
+Protocol 2 negotiates `identify_prefix` and `decode_original` independently.
+The descriptor, probe and serving advertisement must agree. Existing reader
+exports and encoder operations retain their existing messages.
+
+### Recognition requests
+
+An identification operation accepts `source_object` and advertises one
+`semantic` product with an `identified` view and an exact input contract.
+The host checks the input definition, canonical major, operation requirements,
+access mode, minimum length and local enablement. Each admitted object requires
+coverage of all six standard format contracts, including formats its intake
+profile will exclude. This permits the host to diagnose incomplete standard
+installations before a generic observation could win. Independent formats can
+contribute eligible recognizers alongside the standard ones.
+
+The `identify` request contains the qualified `operation`, UTF-8 display
+`name`, an `original` offer with authoritative `length` and `mode`, and a
+`prefix` byte array. The host reads bytes 0 through 7 once per object with
+at least eight bytes. For shorter objects the array is empty. It completes
+this read on the existing broker before dispatch. Compressed archive reads
+use their normal dependency reservations. Intake operations have no reader
+callbacks or namespace authority.
+
+There are at most 32 candidate runtime probes and recognition requests per
+object, with up to 8,192 UTF-8 name bytes per request. Each operation can
+return one positive observation or an explicit nonmatch. The host caps
+recognition reply frames at 2,048 bytes and observation text at 256 UTF-8
+bytes. Both intake replies have an additional JSON complexity bound. The
+ordinary negotiated control ceiling, admission, deadlines and cancellation
+also apply.
+
+```json
+{"result":"recognized","evidence":{"identity":{"id":"retromount.file","major":1},"strength":"generic","observation":"file with extension","product":"rom"}}
+```
+
+A negative observation is `{"result":"nonmatch"}`. Failure frames, process
+exit, invalid observations and unsolicited callbacks abort the operation.
+The host records the negotiated qualified operation as evidence attribution.
+The returned identity must equal the one declared by the operation.
+Evidence strength is `structural`, `hint` or `generic`, in descending order.
+The resolver collects all eligible observations before choosing the strongest
+tier. A specific explicit format can refine generic evidence. When a hint or
+structural observation exists, explicit context must agree with an identity
+in the strongest tier. Equal competing identities without such context are
+reported together. Profiles compare the resulting exact typed identity.
+
+An input definition can specify a `default_product` and a set of
+`alternate_products`. The basic products are `bytes`, `rom` and `text`.
+The default is bytes for existing schema 1 input definitions. Standard optical
+definitions use a null default. The optional evidence `product` must be
+permitted by the definition. The strongest observations for the winning
+identity must agree on the requested basic product. When explicit context
+alone supplies the winning identity its definition supplies the default.
+
+### Basic decoder requests
+
+The operation accepts `identified` with the exact established input contract
+and produces one canonical semantic view. Basic intake requires both
+`lossless` and `original_extent`, and the `decode_original` runtime capability.
+The host resolves eligible decoders with local preference and pin policy.
+
+```json
+{"op":"decode_original","operation":"retromount.intake/decode-file-rom","identity":{"id":"retromount.file","major":1},"product":"rom","name":"Game.nes","original":{"length":6,"mode":"replay"}}
+```
+
+```json
+{"result":"decoded_original","product":"rom","id":"Game.nes","backing":{"offer":0,"offset":0,"length":6,"mode":"replay"}}
+```
+
+The reply carries a nonempty semantic content ID bounded by the name limit.
+The host requires the requested product, offer zero, offset zero, the full
+length and the original mode. A successful reply describes the admitted
+handle. The host retains its original native provenance, upstream dependencies
+and independent opens. The name and content ID convey no read authority.
+The intake process owns no reader export. Publication verifies the serving
+generations used in intake and the stability of admitted filesystem and
+archive backings. Failure preserves the established identity and operation.

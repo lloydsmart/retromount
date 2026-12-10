@@ -35,6 +35,8 @@ struct Pending {
 }
 #[derive(Clone, Copy)]
 enum Expect {
+    Identify,
+    Decode,
     Archive,
     ArchivePage,
     Member,
@@ -206,7 +208,11 @@ impl Serving {
         mut child: impl FnMut(Upstream) -> io::Result<Vec<u8>>,
     ) -> io::Result<(u64, Frame)> {
         let body = match &request {
-            Request::Render { .. } | Request::Namespace { .. } | Request::ArchivePage { .. } => {
+            Request::Identify { .. }
+            | Request::DecodeOriginal { .. }
+            | Request::Render { .. }
+            | Request::Namespace { .. }
+            | Request::ArchivePage { .. } => {
                 // Serialize directly into a fixed, admitted control buffer. Long
                 // track/index tables cannot grow it or be transmitted partially.
                 let limit = (self.limits.control_bytes as usize).min(match &request {
@@ -236,6 +242,8 @@ impl Serving {
             }
         };
         let expect = match request {
+            Request::Identify { .. } => Expect::Identify,
+            Request::DecodeOriginal { .. } => Expect::Decode,
             Request::BindArchive { .. } => Expect::Archive,
             Request::ArchivePage { .. } => Expect::ArchivePage,
             Request::OpenMember { .. } => Expect::Member,
@@ -446,6 +454,7 @@ impl Dispatcher {
     fn check_header(&self, h: Header) -> io::Result<()> {
         let p = self.pending.get(&h.request).ok_or_else(invalid)?;
         let ceiling = match p.expect {
+            Expect::Identify => 2048,
             Expect::Render(limit) => limit,
             _ => retromount_protocol::native::MAX_CONTROL_BYTES,
         };
@@ -463,6 +472,8 @@ impl Dispatcher {
                 | Expect::ArchivePage
                 | Expect::Member
                 | Expect::Namespace
+                | Expect::Identify
+                | Expect::Decode
                 | Expect::Render(_)
                 | Expect::Export
                 | Expect::Open
@@ -506,6 +517,8 @@ impl Dispatcher {
                     Expect::Render(retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL)
                 ) {
                     check_reply_complexity(&frame.body, 8192)?;
+                } else if matches!(p.expect, Expect::Identify | Expect::Decode) {
+                    check_reply_complexity(&frame.body, 64)?;
                 } else if matches!(p.expect, Expect::ArchivePage) {
                     check_reply_complexity(&frame.body, 2048)?;
                 } else if matches!(p.expect, Expect::Namespace) {
@@ -523,7 +536,9 @@ impl Dispatcher {
                     ) | (
                         Expect::ArchivePage,
                         Reply::ArchivePage { .. } | Reply::SourceError { .. }
-                    ) | (Expect::Member, Reply::MemberOpened { .. })
+                    ) | (Expect::Identify, Reply::Nonmatch | Reply::Recognized { .. })
+                        | (Expect::Decode, Reply::DecodedOriginal { .. })
+                        | (Expect::Member, Reply::MemberOpened { .. })
                         | (Expect::Render(_), Reply::Rendered { .. })
                         | (Expect::Export, Reply::Exported { .. })
                         | (Expect::Open, Reply::Opened)

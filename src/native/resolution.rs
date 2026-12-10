@@ -54,7 +54,7 @@ impl Target {
                 if let Err(reason) = catalogue.inputs.get(identity) {
                     return Some(Outcome::Definition(reason));
                 }
-                if !output.is_content() {
+                if !output.is_decoded_content() {
                     return Some(Outcome::UnsupportedRequest(format!(
                         "invalid decoder product {output:?}"
                     )));
@@ -395,7 +395,7 @@ impl Session<'_> {
         {
             return Some(reason);
         }
-        if report.policy.pin.as_ref().is_some_and(|pin| pin != &op.id) {
+        if op.role != Role::Decoder && report.policy.pin.as_ref().is_some_and(|pin| pin != &op.id) {
             return Some(Rejection::Pin);
         }
         None
@@ -554,6 +554,13 @@ impl Session<'_> {
                         Rejection::Probe(e.to_string())
                     }
                 });
+        }
+        if let (Target::Decode { .. }, Some(pin)) = (&req.target, &policy.pin) {
+            for candidate in &mut report.candidates {
+                if candidate.rejection.is_none() && &candidate.operation.id != pin {
+                    candidate.rejection = Some(Rejection::Pin);
+                }
+            }
         }
         report.candidates.sort_by(|a, b| {
             (&a.provider, &a.operation.id, &a.origin).cmp(&(

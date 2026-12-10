@@ -100,6 +100,115 @@ impl Peer {
     }
     fn work(&self, id: u64, request: Request, cancel: &AtomicBool) -> io::Result<(Kind, Vec<u8>)> {
         let reply = match request {
+            Request::Identify {
+                operation, prefix, ..
+            } => {
+                use retromount_protocol::native::contracts::{Product, View};
+                self.wait("identify", id, cancel)?;
+                if self.case == "exit-identify" {
+                    std::process::exit(17);
+                }
+                if self.case == "fail-identify" {
+                    return Err(invalid());
+                }
+                if self.case == "callback-identify" {
+                    self.send(
+                        Kind::Upstream,
+                        id,
+                        1,
+                        serde_json::to_vec(&Upstream {
+                            dependency: 0,
+                            offset: 0,
+                            count: 1,
+                        })?,
+                    )?;
+                }
+                let op = self
+                    .operations
+                    .iter()
+                    .find(|op| op.id == operation)
+                    .ok_or_else(invalid)?;
+                let Product::Semantic {
+                    view: View::Identified { format },
+                } = &op.signature.output
+                else {
+                    return Err(invalid());
+                };
+                // The staged removal gate pins the synthetic observation independently
+                // of the decoder inventory, including when testing a missing decoder.
+                let canned = if self.case == "file" {
+                    Some(serde_json::from_slice::<serde_json::Value>(
+                        &std::fs::read(self.bundle.join("fixture-observation"))?,
+                    )?)
+                } else {
+                    None
+                };
+                if self.case == "nonmatch"
+                    || canned.as_ref().map_or(prefix != b"H1INPUT!", |obs| {
+                        obs["identity"] != serde_json::json!(format)
+                    })
+                {
+                    Reply::Nonmatch
+                } else {
+                    let mut observation = canned.unwrap_or_else(|| serde_json::json!({"identity":format,"strength":"structural","observation":"fixture header"}));
+                    match self.case.as_str() {
+                        "hint" => observation["strength"] = "hint".into(),
+                        "bad-strength" => observation["strength"] = "certain".into(),
+                        "wrong-major" => observation["identity"]["major"] = 2.into(),
+                        "foreign-identity" => {
+                            observation["identity"]["id"] = "retromount.iso".into()
+                        }
+                        "forged" => observation["source"] = "other.provider/check".into(),
+                        "oversize" => observation["observation"] = "x".repeat(257).into(),
+                        "many" => observation = serde_json::json!(vec![observation; 40]),
+                        _ => (),
+                    }
+                    return Ok((
+                        Kind::Reply,
+                        serde_json::to_vec(
+                            &serde_json::json!({"result":"recognized","evidence":observation}),
+                        )?,
+                    ));
+                }
+            }
+            Request::DecodeOriginal {
+                original,
+                product,
+                name,
+                ..
+            } => {
+                use retromount_protocol::native::intake::{BasicKind, OriginalSlice};
+                self.wait("decode", id, cancel)?;
+                if self.case == "exit-decode" {
+                    std::process::exit(17);
+                }
+                if self.case == "fail-decode" {
+                    return Err(invalid());
+                }
+                let mut backing = OriginalSlice {
+                    offer: 0,
+                    offset: 0,
+                    length: original.length,
+                    mode: original.mode,
+                };
+                match self.case.as_str() {
+                    "foreign-offer" => backing.offer = 1,
+                    "short" => backing.length -= 1,
+                    "long" => backing.length += 1,
+                    "offset" => backing.offset = 1,
+                    "access" => backing.mode = Mode::Sequential,
+                    _ => (),
+                }
+                Reply::DecodedOriginal {
+                    backing,
+                    product: if self.case == "product" {
+                        BasicKind::Text
+                    } else {
+                        product
+                    },
+                    id: name,
+                }
+            }
             Request::BindArchive { operation, archive } => {
                 if !self
                     .operations

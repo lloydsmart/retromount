@@ -65,6 +65,8 @@ pub enum View {
         format: Contract<InputFormatId>,
     },
     Bytes {},
+    Rom {},
+    Text {},
     LogicalSectors {
         sector_size: NonZeroU32,
     },
@@ -73,11 +75,16 @@ pub enum View {
 }
 
 impl View {
+    /// Views that can bind directly to an encoder after normalization.
     pub fn is_content(&self) -> bool {
         matches!(
             self,
             Self::Bytes {} | Self::LogicalSectors { .. } | Self::NativeChd {} | Self::CdTracks {}
         )
+    }
+
+    pub fn is_decoded_content(&self) -> bool {
+        self.is_content() || matches!(self, Self::Rom {} | Self::Text {})
     }
 }
 
@@ -92,6 +99,7 @@ pub enum Shape {
 #[serde(rename_all = "snake_case")]
 pub enum Guarantee {
     Lossless,
+    OriginalExtent,
     PreserveSbi,
     PreserveSubchannel,
 }
@@ -104,6 +112,8 @@ pub enum RuntimeOp {
     BrokeredReads,
     CompleteSet,
     CheckInput,
+    IdentifyPrefix,
+    DecodeOriginal,
     RenderFile,
     InlineUtf8,
     TrackSetUtf8,
@@ -199,6 +209,31 @@ impl Signature {
         {
             return Err("container_namespace requires a brokered random-access archive and collection product");
         }
+        if self.requires.contains(&RuntimeOp::IdentifyPrefix)
+            && !(role == Role::Identification
+                && self.input == (View::SourceObject {})
+                && matches!(
+                    self.output,
+                    Product::Semantic {
+                        view: View::Identified { .. }
+                    }
+                ))
+        {
+            return Err("identify_prefix requires source_object to identified format");
+        }
+        if self.requires.contains(&RuntimeOp::DecodeOriginal)
+            != self.guarantees.contains(&Guarantee::OriginalExtent)
+            || self.requires.contains(&RuntimeOp::DecodeOriginal)
+                && !(role == Role::Decoder
+                    && matches!(
+                        self.output,
+                        Product::Semantic {
+                            view: View::Bytes {} | View::Rom {} | View::Text {}
+                        }
+                    ))
+        {
+            return Err("decode_original requires an original_extent basic decoder");
+        }
         match (&self.output, role) {
             (Product::Representation { shape, .. }, Role::Encoder) => {
                 let required = match shape {
@@ -219,13 +254,14 @@ impl Signature {
                 return Err("representation output requires the encoder role");
             }
             (Product::Semantic { view }, Role::Decoder)
-                if !view.is_content() || !matches!(self.input, View::Identified { .. }) =>
+                if !view.is_decoded_content() || !matches!(self.input, View::Identified { .. }) =>
             {
                 return Err("decoder requires an identified input and canonical content output");
             }
             (Product::Semantic { .. }, Role::Source | Role::Decoder)
                 if !self.requires.contains(&RuntimeOp::BrokeredReads)
-                    && !self.requires.contains(&RuntimeOp::FilesystemNamespace) =>
+                    && !self.requires.contains(&RuntimeOp::FilesystemNamespace)
+                    && !self.requires.contains(&RuntimeOp::DecodeOriginal) =>
             {
                 return Err("source and decoder operations require brokered_reads");
             }

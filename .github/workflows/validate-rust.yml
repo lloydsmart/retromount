@@ -145,6 +145,11 @@ jobs:
         timeout-minutes: 10
         run: python3 -B scripts/zip_container_gate.py
 
+      - name: Check native input identification, basic decoding and mounted content
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: python3 -B scripts/intake_gate.py
+
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'
         shell: bash

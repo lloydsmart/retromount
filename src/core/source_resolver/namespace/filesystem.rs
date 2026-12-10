@@ -19,6 +19,14 @@ pub(super) struct Filesystem {
 }
 
 impl Filesystem {
+    pub(super) fn check(&self) -> io::Result<()> {
+        let known: Vec<_> = self.known.lock().unwrap().values().cloned().collect();
+        for content in known {
+            content.open()?.check_stable()?;
+        }
+        self.client.check()
+    }
+
     pub(super) fn member(&self, origin: &SourceOrigin) -> io::Result<PathBuf> {
         if let SourceOrigin::Filesystem(path) = origin {
             if let Ok(member) = path.strip_prefix(&self.root) {

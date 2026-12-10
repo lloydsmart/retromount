@@ -184,7 +184,7 @@ impl Preparation {
             container.check()?;
         }
         for source in self.sources.lock().unwrap().values() {
-            source.client.check()?;
+            source.check()?;
         }
         Ok(())
     }

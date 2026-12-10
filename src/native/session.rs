@@ -133,6 +133,12 @@ impl Slot<'_> {
 /// slots. Exports can retain an instance after preparation drops the session.
 pub struct Session<'a> {
     pub(super) inventory: &'a Inventory,
+    pub(crate) decoder_policies: BTreeMap<
+        retromount_protocol::native::Contract<
+            retromount_protocol::native::contracts::InputFormatId,
+        >,
+        super::resolution::Policy,
+    >,
     pub(crate) container_policy: super::resolution::Policy,
     pub(crate) source_policy: super::resolution::Policy,
     pub(crate) adapters: Vec<crate::output::v2::adapters::Adapter>,
@@ -166,6 +172,7 @@ impl<'a> Session<'a> {
         Self {
             inventory,
             adapters: vec![],
+            decoder_policies: Default::default(),
             container_policy: Default::default(),
             source_policy: Default::default(),
             slots,
@@ -279,6 +286,20 @@ impl<'a> Session<'a> {
             return Err(io::Error::other("provider lacks brokered reads"));
         }
         Ok(BoundOperation::new(instance.clone(), operation.clone()))
+    }
+
+    pub(crate) fn check_binding(&self, binding: &Binding) -> io::Result<()> {
+        let slot = self.slot(&binding.provider_id)?;
+        let instance = slot
+            .serving
+            .get()
+            .and_then(|r| r.as_ref().ok())
+            .filter(|i| i.generation == binding.generation)
+            .ok_or_else(|| io::Error::other("intake generation retired"))?;
+        instance
+            .process
+            .check()
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", binding.operation.id)))
     }
 
     pub fn accounting(&self) -> Accounting {

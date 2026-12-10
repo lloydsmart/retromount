@@ -7,16 +7,12 @@ use crate::{
     core::{
         content::{DiscMedia, Platform},
         normalizer::NormalizationOptions,
-        source::SourceObject,
     },
     input::{
-        basic_decoder::BasicInputDecoder,
-        basic_identifier::BasicInputIdentifier,
         chd_disc_decoder::ChdDiscDecoder,
         cue_disc_decoder::CueDiscDecoder,
-        decode::InputDecoder,
         decoder_registry::DecoderRegistry,
-        identify::{InputIdentifier, InputIdentity},
+        intake::{InputIdentifier, IntakeDecoder, NativeIdentifier, TypedDecoder},
         iso_disc_decoder::IsoDiscDecoder,
         source::InputSource,
     },
@@ -41,7 +37,7 @@ use std::{
 
 pub struct PipelineComponents {
     pub identifier: Box<dyn InputIdentifier>,
-    pub decoder: Box<dyn InputDecoder>,
+    pub decoder: Box<dyn IntakeDecoder>,
     pub presentation: PresentationSpec,
     pub normalization: NormalizationOptions,
     pub policy: PolicySet,
@@ -52,6 +48,8 @@ pub struct PipelineComponents {
 pub struct ProviderPolicy {
     pub enabled: BTreeMap<String, bool>,
     pub preferred: BTreeMap<String, String>,
+    pub preferred_decoders: BTreeMap<String, String>,
+    pub decoder_pins: BTreeMap<String, String>,
     pub preferred_container: Option<String>,
     pub container_pin: Option<String>,
     pub preferred_source: Option<String>,
@@ -161,6 +159,27 @@ impl Composer {
         session.container_policy.pin = self.providers.container_pin.clone();
         session.container_policy.preferred_provider = self.providers.preferred_container.clone();
         session.source_policy.pin = self.providers.source_pin.clone();
+        for (policies, strict) in [
+            (&self.providers.preferred_decoders, false),
+            (&self.providers.decoder_pins, true),
+        ] {
+            for (format, value) in policies {
+                let format = key(format)?;
+                inventory
+                    .catalogue()
+                    .inputs
+                    .require(&format, "decoder policy input")?;
+                let policy = session.decoder_policies.entry(format).or_default();
+                let slot = if strict {
+                    &mut policy.pin
+                } else {
+                    &mut policy.preferred_provider
+                };
+                if slot.replace(value.clone()).is_some() {
+                    return Err(io::Error::other("duplicate decoder policy"));
+                }
+            }
+        }
         session.adapters = adapters(plugins)?;
         for adapter in &mut session.adapters {
             adapter.enabled = self.providers.enabled.get(&adapter.provider) != Some(&false)
@@ -231,47 +250,23 @@ impl Composer {
                 )
             })
             .transpose()?;
-        let local_identity = |format: &Contract<InputFormatId>| {
-            catalogue
-                .inputs
-                .get(format)
-                .map_err(|e| io::Error::other(format!("{e:?} input definition {format:?}")))?;
-            match (format.id.to_string().as_str(), format.major.get()) {
-                ("retromount.bytes", 1) => Ok(InputIdentity::Unknown),
-                ("retromount.file", 1) => Ok(InputIdentity::File),
-                ("retromount.iso", 1) => Ok(InputIdentity::IsoDisc),
-                ("retromount.cue", 1) => Ok(InputIdentity::DiscImage),
-                ("retromount.chd", 1) => Ok(InputIdentity::ChdDisc),
-                ("retromount.text", 1) => Ok(InputIdentity::Text),
-                _ => Err(io::Error::other(format!(
-                    "unsupported input context {format:?} in the local intake implementation"
-                ))),
+        for format in &profile.formats {
+            catalogue.inputs.require(format, "intake profile format")?;
+        }
+        if let Some(format) = &input {
+            if !profile.formats.contains(format) {
+                return Err(io::Error::other(format!(
+                    "input context {format:?} outside intake profile {}",
+                    profile.contract.id
+                )));
             }
-        };
-        let admitted = profile
-            .formats
-            .iter()
-            .map(local_identity)
-            .collect::<io::Result<_>>()?;
-        let forced = input
-            .as_ref()
-            .map(|format| {
-                if !profile.formats.contains(format) {
-                    return Err(io::Error::other(format!(
-                        "input context {format:?} outside intake profile {}",
-                        profile.contract.id
-                    )));
-                }
-                let identity = local_identity(format)?;
-                if identity == InputIdentity::IsoDisc && media.is_none() {
-                    return Err(io::Error::other(
-                        "cooked ISO input context requires explicit media",
-                    ));
-                }
-                Ok(identity)
-            })
-            .transpose()?;
-        let mut decoder = DecoderRegistry::admitting(admitted);
+            if format == &key("iso")? && media.is_none() {
+                return Err(io::Error::other(
+                    "cooked ISO input context requires explicit media",
+                ));
+            }
+        }
+        let mut decoder = DecoderRegistry::new();
         decoder.register(ChdDiscDecoder::new());
         decoder.register(CueDiscDecoder::with_logical_projection(
             profile.require_cue_logical_projection,
@@ -279,10 +274,12 @@ impl Composer {
         if let Some(media) = media {
             decoder.register(IsoDiscDecoder::new(media));
         }
-        decoder.register(BasicInputDecoder::new());
         Ok(PipelineComponents {
-            identifier: Box::new(ContextIdentifier(forced)),
-            decoder: Box::new(decoder),
+            identifier: Box::new(NativeIdentifier(input)),
+            decoder: Box::new(TypedDecoder {
+                formats: profile.formats.clone(),
+                optical: decoder,
+            }),
             presentation,
             normalization: NormalizationOptions { platform_hint },
             policy: Default::default(),
@@ -304,26 +301,6 @@ fn context_value<T: Clone + PartialEq + std::fmt::Debug>(
     }
     Ok(value.cloned())
 }
-struct ContextIdentifier(Option<InputIdentity>);
-impl InputIdentifier for ContextIdentifier {
-    fn identify(&self, object: &SourceObject) -> io::Result<InputIdentity> {
-        let observed = BasicInputIdentifier.identify(object)?;
-        match &self.0 {
-            Some(context)
-                if matches!(observed, InputIdentity::File | InputIdentity::Unknown)
-                    || *context == observed =>
-            {
-                Ok(context.clone())
-            }
-            Some(context) => Err(io::Error::other(format!(
-                "input context {context:?} conflicts with {observed:?} for {}",
-                object.name
-            ))),
-            None => Ok(observed),
-        }
-    }
-}
-
 pub fn default_pipeline_components() -> Result<PipelineComponents, RetromountError> {
     pipeline_components("grouped")
 }

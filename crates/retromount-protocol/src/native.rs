@@ -6,6 +6,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 pub mod artifact;
 pub mod container;
 pub mod contracts;
+pub mod intake;
 pub use contracts::{Contract, RuntimeOp, Signature};
 
 pub const SCHEMA: u16 = 2;
