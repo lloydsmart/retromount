@@ -23,12 +23,16 @@ impl Peer {
                 id,
                 child,
                 serde_json::to_vec(&Upstream {
-                    dependency: 0,
+                    dependency: u8::from(self.case == "denied-chd-inspection"),
                     offset,
                     count,
                 })?,
             )?;
             let frame = recv.recv().map_err(|_| invalid())?;
+            if frame.header.kind == Kind::UpstreamFailed && self.case == "denied-chd-inspection" {
+                self.mark("rejected-callback-returning-success", id)?;
+                return Ok(());
+            }
             if frame.header.kind != Kind::UpstreamBytes || frame.body.is_empty() {
                 return Err(invalid());
             }
@@ -56,6 +60,25 @@ impl Peer {
             std::process::exit(17);
         }
         let mut reply = match action {
+            Action::InspectChd { original, .. } => {
+                self.consume(id, 1)?;
+                self.state.lock().unwrap().exports.insert(
+                    id,
+                    Export {
+                        length: original.length,
+                        mode: original.mode,
+                        upstream: None,
+                    },
+                );
+                self.wait("parsed", id, cancel)?;
+                let cd = self.bundle.join("fixture-chd-cd").exists();
+                let media = if cd {
+                    json!({"kind":"cd","tracks":[{"number":1,"format":"audio2352","sectors":4,"file_pregap":1,"declared_pregap":0,"subchannel":"raw"}]})
+                } else {
+                    json!({"kind":"dvd"})
+                };
+                json!({"stage":"chd","disc":id,"original":{"offer":0,"offset":0,"length":original.length,"mode":original.mode},"media":media,"unit":if cd {2448} else {2048},"logical_bytes":if cd {9792} else {4096}})
+            }
             Action::Parse { original, .. } => {
                 self.consume(id, original.length)?;
                 self.state.lock().unwrap().exports.insert(

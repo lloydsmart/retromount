@@ -122,6 +122,8 @@ pub fn run(mode: &str) -> io::Result<()> {
             retromount_protocol::native::RuntimeOp::DecodeCookedDisc,
             retromount_protocol::native::RuntimeOp::DecodeScopedCd,
             retromount_protocol::native::RuntimeOp::RawProjection,
+            retromount_protocol::native::RuntimeOp::DecodeChd,
+            retromount_protocol::native::RuntimeOp::ChdProjection,
         ]);
     }
     if bundle.join("fixture-container-signature").exists() && case != "no-container" {

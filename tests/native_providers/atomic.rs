@@ -2,7 +2,7 @@ use super::*;
 use retromount::{
     core::{vfs::VfsDirectory, vfs_reader::open_vfs_file},
     engine::pipeline::{run_pipeline_v2, NativePresentation},
-    input::intake::{DecodeOutcome, DecoderBinding, InputIdentifier, IntakeDecoder},
+    input::intake::{DecodeOutcome, InputIdentifier, IntakeDecoder},
     native::intake::Recognition,
     native::resolution::{Outcome, Policy, Resolution},
     output::v2::PresentationSpec,
@@ -58,7 +58,7 @@ impl IntakeDecoder for FixtureInput {
             };
         Ok(DecodeOutcome {
             admission: "admitted",
-            binding: Some(DecoderBinding::Transitional("fixture/input".into())),
+            binding: None,
             decoded: vec![content],
         })
     }

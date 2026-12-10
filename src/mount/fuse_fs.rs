@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use fuser::{
     mount, Config, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
-    KernelConfig, LockOwner, OpenAccMode, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyOpen, Request,
+    InitFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, ReplyAttr, ReplyData,
+    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, Request,
 };
 
 use crate::core::{reader::Reader, vfs_reader::open_vfs_file};
@@ -150,7 +150,15 @@ impl FilesystemAdapter for RetromountFuseFs {
 }
 
 impl Filesystem for RetromountFuseFs {
-    fn init(&mut self, _req: &Request, _config: &mut KernelConfig) -> io::Result<()> {
+    fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> io::Result<()> {
+        let mmap = InitFlags::FUSE_DIRECT_IO_ALLOW_MMAP;
+        let allow_mmap = config.capabilities().contains(mmap);
+        if allow_mmap {
+            config
+                .add_capabilities(mmap)
+                .map_err(|_| io::Error::other("failed to negotiate direct I/O mmap"))?;
+        }
+        log::debug!("FUSE_DIRECT_IO_ALLOW_MMAP negotiated={allow_mmap}");
         Ok(())
     }
 
@@ -188,7 +196,14 @@ impl Filesystem for RetromountFuseFs {
         reply: ReplyOpen,
     ) {
         match self.open_file(ino.0, flags) {
-            Ok(fh) => reply.opened(fh, FopenFlags::empty()),
+            Ok(fh) => {
+                // Kernel page-cache hits bypass Reader::check_stable and generation retirement.
+                let flags = match self.session.file(ino.0).map(|file| &file.backing) {
+                    Some(crate::core::vfs::FileBacking::Reader(_)) => FopenFlags::FOPEN_DIRECT_IO,
+                    _ => FopenFlags::empty(),
+                };
+                reply.opened(fh, flags)
+            }
             Err(err) => reply.error(err),
         }
     }

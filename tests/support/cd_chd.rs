@@ -1,14 +1,5 @@
 //! Deterministic PS1 CD CHD with two tracks and optional raw subchannels.
 pub fn cd_chd_fixture(with_subchannel: bool) -> Vec<u8> {
-    const HEADER_SIZE: usize = 124;
-    const FRAME_SIZE: usize = 2448;
-    const FRAMES_PER_HUNK: usize = 4;
-    const HUNK_SIZE: usize = FRAME_SIZE * FRAMES_PER_HUNK;
-    const HUNK_COUNT: usize = 2;
-    const MAP_OFFSET: usize = HEADER_SIZE;
-    const METADATA_OFFSET: usize = MAP_OFFSET + HUNK_COUNT * 4;
-    const DATA_OFFSET: usize = HUNK_SIZE;
-
     let subtype = if with_subchannel { "RW_RAW" } else { "NONE" };
     let metadata = [
         format!(
@@ -18,6 +9,19 @@ pub fn cd_chd_fixture(with_subchannel: bool) -> Vec<u8> {
         b"TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:4 PREGAP:1 PGTYPE:VAUDIO PGSUB:NONE POSTGAP:0\0"
             .to_vec(),
     ];
+    two_track_image(&metadata, with_subchannel)
+}
+
+pub fn two_track_image(metadata: &[Vec<u8>; 2], with_subchannel: bool) -> Vec<u8> {
+    const HEADER_SIZE: usize = 124;
+    const FRAME_SIZE: usize = 2448;
+    const FRAMES_PER_HUNK: usize = 4;
+    const HUNK_SIZE: usize = FRAME_SIZE * FRAMES_PER_HUNK;
+    const HUNK_COUNT: usize = 2;
+    const MAP_OFFSET: usize = HEADER_SIZE;
+    const METADATA_OFFSET: usize = MAP_OFFSET + HUNK_COUNT * 4;
+    const DATA_OFFSET: usize = HUNK_SIZE;
+
     let first_next = METADATA_OFFSET + 16 + metadata[0].len();
 
     let mut bytes = Vec::new();

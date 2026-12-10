@@ -177,7 +177,7 @@ ZIP. [G2 acceptance and platform results](phase7g2-zip-container.md)
 | [H1. Identification and basic decoding](phase7h1-identification-basic-decoding.md) | G2 | Exercise each existing input family with identification evidence, invalid input, ambiguous candidates and explicit context. Preserve the basic ROM/bytes/text cases. Only operations that accept the selected identity can decode it. Remove each migrated host handler. |
 | [H2. Cooked ISO decoder](phase7h2-cooked-iso-decoder.md) | H1 | Under explicit media context, a PS2 DVD yields a logical sector view and a PS1 CD yields the existing single cooked track. Loose and stored-ZIP reads agree. Reject empty or partial-sector images and remove host ISO decoder registration. |
 | [H3. CUE/BIN decoder and SBI discovery](phase7h3-cue-bin-decoder.md) | H1 | Resolve track files and optional SBI in the granted namespace. Preserve data/audio bytes, both pregap forms and indexes. Mixed-mode PS1 succeeds while the strict OPL profile fails before grouping. Ambiguous or malformed sidecars fail explicitly. Remove the host CUE/BIN decoder path. |
-| H4. CHD decoder and native binding | H1, H3 | Export DVD logical sectors or CD tracks as applicable, and bind the original encoded object. Compare loose and archived native bytes, subchannel and SBI preservation, unaligned reads and the DuckStation all-parts fixture. Remove the host CHD decoder and codec library. |
+| [H4. CHD decoder and native binding](phase7h4-chd-decoder.md) | H1, H3 | Export DVD logical sectors or CD tracks as applicable, and bind the original encoded object. Compare loose and archived native bytes, subchannel and SBI preservation, unaligned reads and the DuckStation all-parts fixture. Remove the host CHD decoder and codec library. |
 | [H4a. Optical semantic view parity](https://github.com/lloydsmart/retromount/issues/260) | H2–H4 | Equivalent ISO, CUE/BIN and CHD content exposes equivalent applicable canonical views. Add compatible CHD CD logical-sector projections, standardise whole-disc ISO eligibility and enforce format-independent logical-optical admission before grouping. Preserve track geometry, pregaps, indexes, SBI and subchannels. Compare complete logical bytes across equivalent fixtures and reject lossy projections. |
 | H5. Audit all registrations | H2–H4a | Run the complete optical and basic suites with external operations only. Audit production and build dependency closures for all supported targets/features. Remove remaining host codec exceptions, format-specific lookup branches and migrated fallback dispatch. Verify the optical semantic-view parity and admission policy accepted in H4a. |
 
@@ -196,12 +196,15 @@ decoder exited. H2 left CUE and CHD with transitional decoder registrations.
 H3 completed local Linux acceptance across all eleven live gates. The ninth
 provider decodes CUE/BIN and validates SBI. Mounted track slices survived the
 decoder's exit. OPL raw reads retained the selected decoder generation.
-CHD is the remaining transitional decoder.
+H3 left the CHD decoder for H4.
 [H3 acceptance and platform results](phase7h3-cue-bin-decoder.md)
 
-H4 preserves existing CHD media semantics while completing the decoder
-extraction. H4a subsequently standardises semantic views across the migrated
-ISO, CUE/BIN and CHD decoders.
+H4 completed local Linux acceptance across all twelve live gates. The tenth
+provider owns the CHD codec. Mounted DVD logical reads retained the decoder,
+and DuckStation read both original CHDs after it exited. The host production
+graph cleared its last codec exception. H4a subsequently standardises semantic
+views across the migrated ISO, CUE/BIN and CHD decoders.
+[H4 acceptance and platform results](phase7h4-chd-decoder.md)
 
 Distinguish per-track logical data from whole-disc ISO eligibility. Replace
 the CUE-specific logical-projection intake requirement with a format-independent

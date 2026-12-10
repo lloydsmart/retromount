@@ -33,6 +33,12 @@ pub struct Projection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    InspectChd {
+        operation: String,
+        identity: Contract<InputFormatId>,
+        original: Offer,
+        leaf: NativePath,
+    },
     Parse {
         operation: String,
         identity: Contract<InputFormatId>,
@@ -91,6 +97,13 @@ pub struct Track {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Result {
+    Chd {
+        disc: u64,
+        original: OriginalSlice,
+        unit: u32,
+        logical_bytes: u64,
+        media: ChdMedia,
+    },
     Parsed {
         disc: u64,
         original: OriginalSlice,
@@ -130,4 +143,78 @@ pub enum Result {
         unsupported: bool,
         message: String,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChdMedia {
+    Dvd {},
+    Cd {
+        #[serde(deserialize_with = "super::artifact::bounded::<_, _, MAX_TRACKS>")]
+        tracks: Vec<ChdTrack>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subchannel {
+    Normal,
+    Raw,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChdTrack {
+    pub number: u8,
+    pub format: SectorFormat,
+    pub sectors: u64,
+    pub file_pregap: u64,
+    pub declared_pregap: u64,
+    pub subchannel: Option<Subchannel>,
+}
+
+/// Offsets in the decompressed CHD stream are distinct from source provenance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChdProjection {
+    Dvd {
+        sectors: u64,
+    },
+    Track {
+        frame: u64,
+        sectors: u64,
+        format: SectorFormat,
+    },
+    Subchannel {
+        frame: u64,
+        sectors: u64,
+    },
+}
+impl ChdProjection {
+    /// First frame, count, stored stride, byte offset in frame, exposed width.
+    pub fn layout(self) -> (u64, u64, u64, u64, u64) {
+        match self {
+            Self::Dvd { sectors } => (0, sectors, 2048, 0, 2048),
+            Self::Track {
+                frame,
+                sectors,
+                format,
+            } => (
+                frame,
+                sectors,
+                2448,
+                0,
+                if matches!(format, SectorFormat::Mode1_2048) {
+                    2048
+                } else {
+                    2352
+                },
+            ),
+            Self::Subchannel { frame, sectors } => (frame, sectors, 2448, 2352, 96),
+        }
+    }
+    pub fn length(self) -> Option<u64> {
+        let (_, sectors, _, _, width) = self.layout();
+        sectors.checked_mul(width).filter(|n| *n != 0)
+    }
 }

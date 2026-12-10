@@ -3,7 +3,7 @@
 //! Retained dependencies hold immutable content snapshots, never accounts.
 pub(crate) mod archive;
 pub(super) mod optical;
-use retromount_protocol::native::optical::Projection;
+use retromount_protocol::native::optical::{ChdProjection, Projection};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{
@@ -94,6 +94,11 @@ impl BoundOperation {
                 .signature
                 .requires
                 .contains(&RuntimeOp::DecodeScopedCd)
+            || self
+                .operation
+                .signature
+                .requires
+                .contains(&RuntimeOp::DecodeChd)
             || !self
                 .operation
                 .signature
@@ -216,6 +221,7 @@ enum ReaderBinding {
     Export(Arc<Owned>),
     Member(Arc<Owned>, u32),
     Projection(String, Projection),
+    Chd(String, ChdProjection),
 }
 
 pub(crate) struct RemoteExport {
@@ -228,6 +234,9 @@ pub(crate) struct RemoteExport {
     dependencies: BTreeMap<u8, Dependency>,
 }
 impl RemoteExport {
+    pub(super) fn runtime(&self) -> Arc<admission::Runtime> {
+        self.instance.runtime.clone()
+    }
     fn live(&self) -> io::Result<()> {
         self.instance.process.live()?;
         for d in self.dependencies.values() {
@@ -275,6 +284,14 @@ impl RemoteExport {
                     export: owned.id,
                     mode: access.into(),
                 },
+                ReaderBinding::Chd(operation, projection) => Request::OpenChdProjection {
+                    operation: operation.clone(),
+                    projection: *projection,
+                    source: Offer {
+                        length: export.dependencies[&0].length(),
+                        mode: Mode::RandomAccess,
+                    },
+                },
                 ReaderBinding::Projection(operation, projection) => Request::OpenProjection {
                     operation: operation.clone(),
                     projection: *projection,
@@ -310,6 +327,14 @@ impl RemoteExport {
                 (
                     ReaderBinding::Projection(_, expected),
                     Reply::ProjectionOpened {
+                        projection,
+                        dependency: 0,
+                        length,
+                    },
+                ) => projection == *expected && length == export.length,
+                (
+                    ReaderBinding::Chd(_, expected),
+                    Reply::ChdProjectionOpened {
                         projection,
                         dependency: 0,
                         length,
@@ -462,7 +487,10 @@ impl Reader for RemoteReader {
                         invalid_callback = true;
                         return Err(invalid());
                     }
-                    let projection = matches!(state.export.binding, ReaderBinding::Projection(..));
+                    let projection = matches!(
+                        state.export.binding,
+                        ReaderBinding::Projection(..) | ReaderBinding::Chd(..)
+                    );
                     if projection
                         && up
                             .offset

@@ -35,6 +35,14 @@ class BoundaryTests(unittest.TestCase):
         self.assertTrue(self.check(f"0|{zip_provider} v1", "1|codec v1"))
         self.assertTrue(self.check(f"0|{HOST} v1", "1|serde v1", "2|codec v1"))
 
+    def test_chd_codec_edge_is_exclusive(self):
+        self.policy.update(migration={}, chd={"chd", "codec"})
+        root = "retromount-chd-decoder-provider"
+        self.assertFalse(self.check(f"0|{root} v1", "1|chd v1", "2|codec v1"))
+        for other in [HOST, PROTOCOL, *(p for p in PROVIDERS if p != root)]:
+            self.assertEqual(len(self.check(f"0|{other} v1", "1|chd v1", "2|codec v1")), 2)
+        self.assertTrue(self.check(f"0|{root} v1", "1|codec v1"))
+
     def test_negotiation_dependencies_remain_independent(self):
         inventory = tomllib.loads((Path(__file__).resolve().parent / "dependency-inventory.toml").read_text())
         self.policy["protocol"] = set(inventory["protocol"].split())
@@ -47,7 +55,7 @@ class BoundaryTests(unittest.TestCase):
             "cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
         ], cwd=ROOT))
         members = {p["name"] for p in metadata["packages"] if p["id"] in metadata["workspace_members"]}
-        self.assertEqual(members, {HOST, PROTOCOL, *PROVIDERS})
+        self.assertEqual(members, {HOST, PROTOCOL, "retromount-optical-sidecar", *PROVIDERS})
 
     def test_exception_only_under_own_root(self):
         errors = self.check(f"0|{HOST} v1", "1|zip v9", "2|codec v1", "2|new-codec v1",

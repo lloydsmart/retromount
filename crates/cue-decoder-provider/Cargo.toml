@@ -6,5 +6,6 @@ license = "GPL-3.0-only"
 description = "Native CUE/BIN decoder for Retromount"
 
 [dependencies]
+retromount-optical-sidecar = { path = "../optical-sidecar" }
 retromount-protocol = { version = "0.1.0", path = "../retromount-protocol" }
 serde_json = "1"

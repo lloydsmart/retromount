@@ -9,10 +9,6 @@ pub struct ReaderCursor {
 }
 
 impl ReaderCursor {
-    pub(crate) fn check_stable(&mut self) -> io::Result<()> {
-        self.reader.check_stable()
-    }
-
     pub fn new(reader: Box<dyn Reader>) -> Self {
         Self {
             reader,

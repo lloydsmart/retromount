@@ -76,6 +76,7 @@ pub enum View {
     NativeChd {},
     CdTracks {},
     DecodedCd {},
+    DecodedChd {},
 }
 
 impl View {
@@ -91,7 +92,11 @@ impl View {
         self.is_content()
             || matches!(
                 self,
-                Self::Rom {} | Self::Text {} | Self::CookedDisc { .. } | Self::DecodedCd {}
+                Self::Rom {}
+                    | Self::Text {}
+                    | Self::CookedDisc { .. }
+                    | Self::DecodedCd {}
+                    | Self::DecodedChd {}
             )
     }
 }
@@ -124,6 +129,8 @@ pub enum RuntimeOp {
     DecodeOriginal,
     DecodeCookedDisc,
     DecodeScopedCd,
+    DecodeChd,
+    ChdProjection,
     RawProjection,
     RenderFile,
     InlineUtf8,
@@ -259,7 +266,28 @@ impl Signature {
             return Err("decoded_cd requires scoped decoding and brokered raw projection");
         }
         let basic = self.requires.contains(&RuntimeOp::DecodeOriginal);
-        if (basic || cooked || scoped) != self.guarantees.contains(&Guarantee::OriginalExtent) {
+        let chd = self.requires.contains(&RuntimeOp::DecodeChd);
+        if chd
+            != matches!(
+                self.output,
+                Product::Semantic {
+                    view: View::DecodedChd {}
+                }
+            )
+            || chd != self.requires.contains(&RuntimeOp::ChdProjection)
+            || chd
+                && (role != Role::Decoder
+                    || self.access != Mode::RandomAccess
+                    || !self.requires.contains(&RuntimeOp::BrokeredReads)
+                    || !matches!(&self.input, View::Identified {format} if format.id.to_string() == "retromount.chd" && format.major.get()==1))
+        {
+            return Err(
+                "decoded_chd requires identified CHD and brokered random-access projection",
+            );
+        }
+        if (basic || cooked || scoped || chd)
+            != self.guarantees.contains(&Guarantee::OriginalExtent)
+        {
             return Err("original_extent must accompany an original-extent decoder capability");
         }
         if basic

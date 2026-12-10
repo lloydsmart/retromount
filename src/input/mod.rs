@@ -1,5 +1,5 @@
 mod container_source;
-mod disc_name;
+pub(crate) mod disc_name;
 pub mod intake;
 #[cfg(test)]
 mod reference_decoder;
@@ -13,6 +13,7 @@ pub mod file_source;
 pub mod identify;
 pub mod identity_resolution;
 pub mod iso_disc_decoder;
-pub mod sbi_sidecar;
+#[cfg(test)]
+mod sbi_sidecar;
 pub mod source;
 pub mod zip_source;

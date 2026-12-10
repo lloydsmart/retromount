@@ -1,4 +1,4 @@
-//! A metadata/validation request sees exactly one checked, forward-only byte window.
+//! Optical scans use a forward-only window. CHD inspection uses positioned reads on the original grant.
 //! A projection holds a generation and a dependency. Only an open creates provider state.
 use super::*;
 use retromount_protocol::native::optical::{Action, Result as Outcome};
@@ -33,11 +33,11 @@ fn dependency(handle: &ReaderHandle, access: Access) -> io::Result<Dependency> {
     let (caller, id) = handle.grant().ok_or_else(invalid)?.credentials();
     caller.dependency(id, access)
 }
-pub(in crate::native) struct Scan {
+pub(in crate::native) struct Inspection {
     reader: Arc<Mutex<Box<dyn Reader>>>,
     dep: Dependency,
 }
-impl Scan {
+impl Inspection {
     pub(in crate::native) fn new(handle: &ReaderHandle, access: Access) -> io::Result<Self> {
         let dep = dependency(handle, access)?;
         Ok(Self {
@@ -45,12 +45,42 @@ impl Scan {
             dep,
         })
     }
-    pub(in crate::native) fn run(
+    pub(in crate::native) fn positioned(
+        &self,
+        op: &BoundOperation,
+        action: Action,
+    ) -> io::Result<(Option<Parsed>, Outcome)> {
+        let Action::InspectChd { ref original, .. } = action else {
+            return Err(invalid());
+        };
+        if original.length != self.dep.length()
+            || self.dep.access != Access::RandomAccess
+            || original.mode != Mode::RandomAccess
+        {
+            return Err(invalid());
+        }
+        self.run(op, action, 0, self.dep.length(), true)
+    }
+
+    pub(in crate::native) fn scan(
         &self,
         op: &BoundOperation,
         action: Action,
         start: u64,
         length: u64,
+    ) -> io::Result<(Option<Parsed>, Outcome)> {
+        if matches!(action, Action::InspectChd { .. }) {
+            return Err(invalid());
+        }
+        self.run(op, action, start, length, false)
+    }
+    fn run(
+        &self,
+        op: &BoundOperation,
+        action: Action,
+        start: u64,
+        length: u64,
+        positioned: bool,
     ) -> io::Result<(Option<Parsed>, Outcome)> {
         let end = start
             .checked_add(length)
@@ -69,7 +99,7 @@ impl Scan {
             } else {
                 // Standalone API callers can bring a member from an earlier enumeration session.
                 // Finish that bounded metadata read before admitting this provider operation.
-                if length > retromount_protocol::native::optical::MAX_TEXT as u64 {
+                if positioned || length > retromount_protocol::native::optical::MAX_TEXT as u64 {
                     return Err(invalid());
                 }
                 let mut bytes = vec![0; length as usize];
@@ -90,7 +120,7 @@ impl Scan {
                 base = 0;
             }
         }
-        let parse = matches!(action, Action::Parse { .. });
+        let parse = matches!(action, Action::Parse { .. } | Action::InspectChd { .. });
         admission::run(&i.runtime.clone(), &plan, false, move |ctx| {
             let charge = if parse {
                 Some(Resource::export(&i.runtime, i.generation)?)
@@ -105,16 +135,19 @@ impl Scan {
             let terminal = i.process.call(ctx, Request::Optical { action }, |up| {
                 let count = usize::try_from(up.count).map_err(|_| invalid())?;
                 if up.dependency != 0
-                    || up.offset != cursor
+                    || (!positioned && up.offset != cursor)
                     || count == 0
                     || count > MAX_READ
-                    || u64::from(up.count) > length - cursor
+                    || up
+                        .offset
+                        .checked_add(u64::from(up.count))
+                        .is_none_or(|n| n > length)
                 {
                     malformed = true;
                     return Err(invalid());
                 }
                 let mut bytes = vec![0; count];
-                let n = match source.read_at(base + cursor, &mut bytes) {
+                let n = match source.read_at(base + up.offset, &mut bytes) {
                     Ok(n) if n > 0 && n <= count => n,
                     Ok(_) => {
                         source_error = Some(io::Error::new(
@@ -129,7 +162,7 @@ impl Scan {
                     }
                 };
                 bytes.truncate(n);
-                cursor += n as u64;
+                cursor = up.offset + n as u64;
                 Ok(bytes)
             });
             if malformed {
@@ -154,7 +187,7 @@ impl Scan {
             if let Some(error) = source_error {
                 return Err(error);
             }
-            if start + cursor != end {
+            if (!positioned && start + cursor != end) || (positioned && cursor == 0) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "incomplete optical validation",
@@ -180,6 +213,33 @@ pub(in crate::native) fn projection(
     {
         return Err(invalid());
     }
+    lazy_projection(
+        op,
+        dep,
+        ReaderBinding::Projection(op.operation.id.clone(), geometry),
+        geometry.playable.checked_mul(2048).ok_or_else(invalid)?,
+    )
+}
+
+pub(in crate::native) fn chd_projection(
+    op: &BoundOperation,
+    encoded: &ReaderHandle,
+    geometry: ChdProjection,
+) -> io::Result<ReaderHandle> {
+    lazy_projection(
+        op,
+        dependency(encoded, Access::RandomAccess)?,
+        ReaderBinding::Chd(op.operation.id.clone(), geometry),
+        geometry.length().ok_or_else(invalid)?,
+    )
+}
+
+fn lazy_projection(
+    op: &BoundOperation,
+    dep: Dependency,
+    binding: ReaderBinding,
+    length: u64,
+) -> io::Result<ReaderHandle> {
     let i = &op.instance;
     let mut plan = vec![(i.generation, i.limits.in_flight)];
     let mut depth = 1;
@@ -196,8 +256,8 @@ pub(in crate::native) fn projection(
     }
     Ok(ReaderHandle::from_remote(Arc::new(RemoteExport {
         instance: i.clone(),
-        binding: ReaderBinding::Projection(op.operation.id.clone(), geometry),
-        length: geometry.playable * 2048,
+        binding,
+        length,
         access: Access::RandomAccess,
         plan,
         depth,

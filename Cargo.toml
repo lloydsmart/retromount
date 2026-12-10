@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/retromount-protocol", "crates/fixture-provider", "crates/basic-provider", "crates/logical-iso-provider", "crates/cue-bin-provider", "crates/native-chd-provider", "crates/filesystem-provider", "crates/zip-provider", "crates/intake-provider", "crates/cooked-iso-provider", "crates/cue-decoder-provider"]
+members = ["crates/retromount-protocol", "crates/fixture-provider", "crates/basic-provider", "crates/logical-iso-provider", "crates/cue-bin-provider", "crates/native-chd-provider", "crates/filesystem-provider", "crates/zip-provider", "crates/intake-provider", "crates/cooked-iso-provider", "crates/cue-decoder-provider", "crates/chd-decoder-provider", "crates/optical-sidecar"]
 default-members = ["."]
 resolver = "2"
 
@@ -25,7 +25,6 @@ serde_yaml = "0.9"
 log = "0.4"
 env_logger = "0.11.10"
 thiserror = "2.0"                                        # For custom error types
-chd = "0.4.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = "0.19"

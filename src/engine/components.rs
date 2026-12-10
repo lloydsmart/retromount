@@ -9,8 +9,6 @@ use crate::{
         normalizer::NormalizationOptions,
     },
     input::{
-        chd_disc_decoder::ChdDiscDecoder,
-        decoder_registry::DecoderRegistry,
         intake::{InputIdentifier, IntakeDecoder, NativeIdentifier, TypedDecoder},
         source::InputSource,
     },
@@ -264,13 +262,10 @@ impl Composer {
                 ));
             }
         }
-        let mut decoder = DecoderRegistry::new();
-        decoder.register(ChdDiscDecoder::new());
         Ok(PipelineComponents {
             identifier: Box::new(NativeIdentifier(input)),
             decoder: Box::new(TypedDecoder {
                 formats: profile.formats.clone(),
-                optical: decoder,
                 require_logical: profile.require_cue_logical_projection,
                 media,
             }),

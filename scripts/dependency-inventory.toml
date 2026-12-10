@@ -3,7 +3,7 @@ protocol = """
 itoa memchr proc-macro2 quote semver serde serde_core serde_derive serde_json syn unicode-ident zmij
 """
 # Independently audited standalone provider packages.
-providers = ["retromount-cue-decoder-provider", "retromount-cooked-iso-provider", "retromount-intake-provider", "retromount-zip-provider", "retromount-filesystem-provider", "retromount-basic-provider", "retromount-logical-iso-provider", "retromount-cue-bin-provider", "retromount-native-chd-provider", "retromount-fixture-provider"]
+providers = ["retromount-chd-decoder-provider", "retromount-cue-decoder-provider", "retromount-cooked-iso-provider", "retromount-intake-provider", "retromount-zip-provider", "retromount-filesystem-provider", "retromount-basic-provider", "retromount-logical-iso-provider", "retromount-cue-bin-provider", "retromount-native-chd-provider", "retromount-fixture-provider"]
 
 # Shared JSON wire dependencies for the standalone providers.
 provider = """
@@ -38,10 +38,10 @@ wasm-bindgen-macro wasm-bindgen-macro-support wasm-bindgen-shared wit-bindgen ze
 zeroize_derive zip zlib-rs zopfli zstd zstd-safe zstd-sys
 """
 
-[migration]
-# Remove with the host CHD decoder and native binding (Phase 7H4).
+# Only beneath the CHD decoder’s direct chd edge.
 chd = """
-adler2 arrayvec bitreader byteorder chd claxon crc crc-catalog fearless_simd flate2
-lzma-rust2 miniz_oxide num-derive num-traits simd-adler32 text_io zlib-rs zrip
-zrip-core zrip-decode zrip-encode
+adler2 arrayvec autocfg bitreader byteorder cfg-if chd claxon crc crc-catalog
+fearless_simd flate2 lzma-rust2 miniz_oxide num-derive num-traits proc-macro2 quote
+simd-adler32 syn text_io unicode-ident zerocopy zerocopy-derive zlib-rs zrip zrip-core
+zrip-decode zrip-encode
 """

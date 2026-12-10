@@ -1,7 +1,7 @@
 //! Adopt one decoder's canonical tracks against grants from the original referrer's namespace.
 use super::{
     intake::exchange,
-    remote::optical::{outcome, projection, Parsed, Scan},
+    remote::optical::{outcome, projection, Inspection, Parsed},
     Binding, BoundOperation, Session,
 };
 use crate::{
@@ -213,7 +213,7 @@ impl Disc<'_> {
         ordinal: u8,
         geometry: Projection,
     ) -> io::Result<Option<ReaderHandle>> {
-        let scan = Scan::new(encoded, Access::RandomAccess)?;
+        let scan = Inspection::new(encoded, Access::RandomAccess)?;
         let disc = self.parsed.id();
         let mut first = 0;
         let mut compatible = true;
@@ -236,7 +236,7 @@ impl Disc<'_> {
                     end,
                     logical,
                 },
-            ) = scan.run(
+            ) = scan.scan(
                 self.op,
                 action,
                 (geometry.pregap + first) * 2352,
@@ -266,102 +266,127 @@ impl Disc<'_> {
                 .handle,
         ))
     }
-    fn sidecar(&self) -> io::Result<Option<CdSbi>> {
-        let names = self.object.namespace.siblings(self.object)?;
-        if names.len() > MAX_OBJECTS {
-            return Err(bad());
-        }
-        let disc = self.parsed.id();
-        let mut total_bytes = 0;
-        let mut offset = 0;
-        let selected = loop {
-            let mut page = vec![];
-            let mut bytes = 0;
-            for name in names[offset..].iter().take(MAX_PAGE) {
-                let encoded = NativePath::encode(name);
-                let n = encoded.encoded_len() + 4;
-                if bytes + n + 512 > self.op.instance.limits.control_bytes as usize {
-                    break;
-                }
-                bytes += n;
-                page.push(encoded);
-            }
-            let next = offset + page.len();
-            let last = next == names.len();
-            total_bytes += bytes;
-            if (!last && next == offset) || total_bytes > MAX_NAME_BYTES * 2 + MAX_OBJECTS * 4 {
-                return Err(bad());
-            }
-            let Outcome::Siblings {
-                disc: d,
-                end,
-                selected,
-            } = self.ask(Action::Siblings {
-                disc,
-                offset: offset as u32,
-                names: page,
-                last,
-            })?
-            else {
-                return Err(bad());
-            };
-            if d != disc || end as usize != next || selected.is_some_and(|i| !last || i >= end) {
-                return Err(bad());
-            }
-            if last {
-                break selected;
-            }
-            offset = next;
-        };
-        let Some(sibling) = selected else {
-            return Ok(None);
-        };
-        let side = self
-            .object
-            .namespace
-            .sibling(self.object, &names[sibling as usize])?;
-        if side.origin == self.object.origin {
-            return Err(bad());
-        }
-        let scan = Scan::new(&side.content.handle, side.content.mode())?;
-        let source = offer(&side.content);
-        let mut offset = 0;
-        loop {
-            let length = (source.length - offset).min(MAX_READ as u64);
-            let action = Action::VerifySbi {
-                disc,
-                sibling,
-                source: source.clone(),
-                offset,
-                length: length as u32,
-            };
-            let (
-                _,
-                Outcome::VerifiedSbi {
-                    disc: d,
-                    sibling: i,
-                    end,
-                },
-            ) = scan
-                .run(self.op, action, offset, length)
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", side.source)))?
-            else {
-                return Err(bad());
-            };
-            if (d, i) != (disc, sibling) || end != offset + length {
-                return Err(bad());
-            }
-            offset = end;
-            if end == source.length {
+}
+pub(super) fn sidecar(
+    op: &BoundOperation,
+    object: &SourceObject,
+    disc: u64,
+) -> io::Result<Option<CdSbi>> {
+    let names = object.namespace.siblings(object)?;
+    if names.len() > MAX_OBJECTS {
+        return Err(bad());
+    }
+
+    let mut total_bytes = 0;
+    let mut offset = 0;
+    let selected = loop {
+        let mut page = vec![];
+        let mut bytes = 0;
+        for name in names[offset..].iter().take(MAX_PAGE) {
+            let encoded = NativePath::encode(name);
+            let n = encoded.encoded_len() + 4;
+            if bytes + n + 512 > op.instance.limits.control_bytes as usize {
                 break;
             }
+            bytes += n;
+            page.push(encoded);
         }
-        Ok(Some(CdSbi {
-            source: side.source,
-            size: source.length,
-            content: side.content.handle,
-        }))
+        let next = offset + page.len();
+        let last = next == names.len();
+        total_bytes += bytes;
+        if (!last && next == offset) || total_bytes > MAX_NAME_BYTES * 2 + MAX_OBJECTS * 4 {
+            return Err(bad());
+        }
+        let Outcome::Siblings {
+            disc: d,
+            end,
+            selected,
+        } = outcome(exchange(
+            op,
+            Request::Optical {
+                action: Action::Siblings {
+                    disc,
+                    offset: offset as u32,
+                    names: page,
+                    last,
+                },
+            },
+        )?)?
+        else {
+            return Err(bad());
+        };
+        if d != disc || end as usize != next || selected.is_some_and(|i| !last || i >= end) {
+            return Err(bad());
+        }
+        if last {
+            break selected;
+        }
+        offset = next;
+    };
+    let Some(sibling) = selected else {
+        return Ok(None);
+    };
+    // A provider selects an ordinal, never a locator. Check that the selected
+    // leaf is eligible even when a different in-scope sibling contains valid SBI.
+    let member = object.namespace.member(object)?;
+    let name = &names[sibling as usize];
+    let stem = member
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(bad)?;
+    if !name
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case(stem))
+        || !name
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("sbi"))
+    {
+        return Err(bad());
     }
+    let side = object.namespace.sibling(object, &names[sibling as usize])?;
+    if side.origin == object.origin {
+        return Err(bad());
+    }
+    let scan = Inspection::new(&side.content.handle, side.content.mode())?;
+    let source = offer(&side.content);
+    let mut offset = 0;
+    loop {
+        let length = (source.length - offset).min(MAX_READ as u64);
+        let action = Action::VerifySbi {
+            disc,
+            sibling,
+            source: source.clone(),
+            offset,
+            length: length as u32,
+        };
+        let (
+            _,
+            Outcome::VerifiedSbi {
+                disc: d,
+                sibling: i,
+                end,
+            },
+        ) = scan
+            .scan(op, action, offset, length)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", side.source)))?
+        else {
+            return Err(bad());
+        };
+        if (d, i) != (disc, sibling) || end != offset + length {
+            return Err(bad());
+        }
+        offset = end;
+        if end == source.length {
+            break;
+        }
+    }
+    Ok(Some(CdSbi {
+        source: side.source,
+        size: source.length,
+        content: side.content.handle,
+    }))
 }
 
 impl Session<'_> {
@@ -405,7 +430,7 @@ fn decode(
         leaf,
         require_logical,
     };
-    let scan = Scan::new(&object.content.handle, object.content.mode())?;
+    let scan = Inspection::new(&object.content.handle, object.content.mode())?;
     let (
         Some(parsed),
         Outcome::Parsed {
@@ -416,7 +441,7 @@ fn decode(
             title,
             disc_number,
         },
-    ) = scan.run(op, action, 0, object.content.size)?
+    ) = scan.scan(op, action, 0, object.content.size)?
     else {
         return Err(bad());
     };
@@ -435,7 +460,7 @@ fn decode(
     let cd = CdDisc {
         tracks: operation.tracks(files)?,
         sbi: if search_siblings {
-            operation.sidecar()?
+            sidecar(op, object, disc)?
         } else {
             None
         },

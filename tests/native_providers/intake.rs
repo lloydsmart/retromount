@@ -383,3 +383,6 @@ mod cooked_disc;
 
 #[path = "cue_decoder.rs"]
 mod cue_decoder;
+
+#[path = "chd_decoder.rs"]
+mod chd_decoder;

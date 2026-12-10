@@ -151,6 +151,21 @@ impl<'a> Session<'a> {
         Self::with_budget(inventory, Budget::default())
     }
 
+    /// Standalone decoding may receive a ZIP member admitted by an earlier enumeration.
+    /// Join its admission runtime before starting any generation in this session.
+    pub(crate) fn use_input_runtime(
+        &mut self,
+        content: &crate::core::input_content::InputContent,
+    ) -> io::Result<()> {
+        if let Some(binding) = content.handle.grant() {
+            let (recipient, grant) = binding.credentials();
+            if let Some(remote) = recipient.dependency(grant, content.mode())?.remote()? {
+                self.runtime = remote.runtime();
+            }
+        }
+        Ok(())
+    }
+
     pub fn with_budget(inventory: &'a Inventory, budget: Budget) -> Self {
         let slots = inventory
             .entries()

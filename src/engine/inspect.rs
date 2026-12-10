@@ -118,9 +118,6 @@ pub fn write_inspect_report<W: Write>(
                     "    Decoder: {} (generation {})",
                     b.operation.id, b.generation
                 )?,
-                Some(crate::input::intake::DecoderBinding::Transitional(id)) => {
-                    writeln!(writer, "    Decoder: {id}")?
-                }
                 None => (),
             }
             writeln!(writer, "    Supported: {}", yes_no(object.supported))?;

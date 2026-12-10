@@ -67,10 +67,8 @@ def run(work):
         require(inspect(basic, "flat", *options)["objects"][0]["decoder_binding"]["native"]["operation"]["id"]
                 == "retromount.intake/decode-file-rom", state)
         trace = inspect(controls, "opl", *options)
-        bridges = [o["decoder_binding"].get("transitional") for o in trace["objects"] if o.get("decoder_binding")]
-        require("transitional/chd" in bridges and any(o.get("decoder_binding") and
-                o["decoder_binding"].get("native", {}).get("operation", {}).get("id") == "retromount.cue-decoder/cd"
-                for o in trace["objects"]), str(bridges))
+        decoders = {o["decoder_binding"]["native"]["operation"]["id"] for o in trace["objects"] if o.get("decoder_binding")}
+        require(decoders == {"retromount.chd-decoder/disc", "retromount.cue-decoder/cd", "retromount.intake/decode-file-rom"}, str(decoders))
 
     for path, length, message in [("Empty.iso", 0, "must not be empty"), ("Partial.iso", 2049, "whole 2048-byte sectors")]:
         image = work / path

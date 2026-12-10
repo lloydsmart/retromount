@@ -1,0 +1,50 @@
+{
+  "schema_version": 2,
+  "executable": "retromount-chd-decoder-provider",
+  "test_only": false,
+  "target": {
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "gnu"
+  },
+  "provider": {
+    "id": "retromount.chd-decoder",
+    "implementation_version": "0.1.0",
+    "protocol": {
+      "min": 2,
+      "max": 2
+    },
+    "operations": [
+      {
+        "id": "retromount.chd-decoder/disc",
+        "role": "decoder",
+        "signature": {
+          "semantic_major": 1,
+          "input": {
+            "kind": "identified",
+            "format": {
+              "id": "retromount.chd",
+              "major": 1
+            }
+          },
+          "output": {
+            "kind": "semantic",
+            "view": {
+              "kind": "decoded_chd"
+            }
+          },
+          "access": "random_access",
+          "requires": [
+            "decode_chd",
+            "brokered_reads",
+            "chd_projection"
+          ],
+          "guarantees": [
+            "lossless",
+            "original_extent"
+          ]
+        }
+      }
+    ]
+  }
+}

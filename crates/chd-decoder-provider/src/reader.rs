@@ -1,11 +1,7 @@
 use std::collections::VecDeque;
 use std::io;
 
-use chd::Chd;
-
-use crate::core::reader::Reader;
-use crate::core::reader_cursor::ReaderCursor;
-use crate::core::reader_handle::ReaderHandle;
+use super::image::Image;
 
 const DEFAULT_CACHE_HUNKS: usize = 4;
 
@@ -17,28 +13,39 @@ trait HunkSource: Send + Sync {
 }
 
 struct ChdHunkSource {
-    chd: Chd<ReaderCursor>,
+    image: Image,
     compressed: Vec<u8>,
 }
 
 impl HunkSource for ChdHunkSource {
     fn check_stable(&mut self) -> io::Result<()> {
-        self.chd.inner().check_stable()
+        super::source::check()
     }
     fn hunk_size(&self) -> u32 {
-        self.chd.header().hunk_size()
+        self.image.chd.header().hunk_size()
     }
 
     fn logical_bytes(&self) -> u64 {
-        self.chd.header().logical_bytes()
+        self.image.chd.header().logical_bytes()
     }
 
     fn read_hunk(&mut self, index: u32, output: &mut [u8]) -> io::Result<()> {
-        self.chd
-            .hunk(index)
-            .and_then(|mut hunk| hunk.read_hunk_in(&mut self.compressed, output))
-            .map(|_| ())
-            .map_err(|error| io::Error::other(format!("failed to read CHD hunk {index}: {error}")))
+        let index = self.image.resolve(index);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.image
+                .chd
+                .hunk(index)
+                .and_then(|mut hunk| hunk.read_hunk_in(&mut self.compressed, output))
+        }))
+        .map_err(|_| super::disc::data("malformed CHD hunk"))?
+        .and_then(|n| {
+            if n == output.len() {
+                Ok(())
+            } else {
+                Err(chd::Error::InvalidData)
+            }
+        })
+        .map_err(|error| io::Error::other(format!("failed to read CHD hunk {index}: {error}")))
     }
 }
 
@@ -52,18 +59,23 @@ pub struct ChdReader {
 }
 
 impl ChdReader {
-    pub fn open(handle: &ReaderHandle) -> io::Result<Self> {
-        Self::from_reader(handle.open()?)
-    }
-
-    pub(crate) fn from_reader(reader: Box<dyn Reader>) -> io::Result<Self> {
-        let cursor = ReaderCursor::new(reader);
-        let chd = Chd::open(cursor, None)
-            .map_err(|error| io::Error::other(format!("failed to open CHD: {error}")))?;
-
+    pub fn open(
+        length: u64,
+        projection: retromount_protocol::native::optical::ChdProjection,
+    ) -> io::Result<Self> {
+        let image = Image::open(length)?;
+        let (frame, count, stride, _, _) = projection.layout();
+        if u64::from(image.chd.header().unit_bytes()) != stride
+            || frame
+                .checked_add(count)
+                .and_then(|n| n.checked_mul(stride))
+                .is_none_or(|n| n > image.chd.header().logical_bytes())
+        {
+            return Err(super::disc::data("CHD projection exceeds image geometry"));
+        }
         Self::from_source(
             Box::new(ChdHunkSource {
-                chd,
+                image,
                 compressed: Vec::new(),
             }),
             DEFAULT_CACHE_HUNKS,
@@ -111,12 +123,12 @@ impl ChdReader {
     }
 }
 
-impl Reader for ChdReader {
+impl ChdReader {
     fn check_stable(&mut self) -> io::Result<()> {
         self.source.check_stable()
     }
 
-    fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
+    pub fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
         if offset >= self.logical_bytes || buffer.is_empty() {
             return Ok(0);
         }
@@ -142,10 +154,6 @@ impl Reader for ChdReader {
         }
 
         Ok(copied)
-    }
-
-    fn len(&self) -> u64 {
-        self.logical_bytes
     }
 }
 

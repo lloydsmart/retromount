@@ -33,6 +33,11 @@ pub enum Request {
     Optical {
         action: super::optical::Action,
     },
+    OpenChdProjection {
+        operation: String,
+        projection: super::optical::ChdProjection,
+        source: Offer,
+    },
     OpenProjection {
         operation: String,
         projection: super::optical::Projection,
@@ -109,6 +114,11 @@ pub enum Request {
 pub enum Reply {
     Optical {
         outcome: super::optical::Result,
+    },
+    ChdProjectionOpened {
+        projection: super::optical::ChdProjection,
+        dependency: u8,
+        length: u64,
     },
     ProjectionOpened {
         projection: super::optical::Projection,

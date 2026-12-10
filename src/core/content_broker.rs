@@ -119,11 +119,13 @@ pub struct GrantInfo {
     pub policy: GrantPolicy,
 }
 
+#[cfg(test)]
 type Transform = dyn Fn(Box<dyn Reader>) -> io::Result<Box<dyn Reader>> + Send + Sync;
 
 enum Factory {
     Local(ReaderHandle),
     Remote(Arc<RemoteExport>),
+    #[cfg(test)]
     Transform {
         input: Arc<Content>,
         build: Arc<Transform>,
@@ -135,21 +137,19 @@ impl Factory {
         match self {
             Self::Remote(export) => export.open(access),
             Self::Local(handle) => handle.open(),
+            #[cfg(test)]
             Self::Transform { input, build } => build(Box::new(input.open()?)),
         }
     }
 
     fn remote(&self) -> (Option<&Arc<RemoteExport>>, usize) {
-        let mut factory = self;
-        let mut depth = 0;
-        loop {
-            match factory {
-                Self::Local(_) => return (None, depth),
-                Self::Remote(export) => return (Some(export), depth),
-                Self::Transform { input, .. } => {
-                    factory = &input.backing.factory;
-                    depth += 1;
-                }
+        match self {
+            Self::Local(_) => (None, 0),
+            Self::Remote(export) => (Some(export), 0),
+            #[cfg(test)]
+            Self::Transform { input, .. } => {
+                let (remote, depth) = input.backing.factory.remote();
+                (remote, depth + 1)
             }
         }
     }
@@ -653,6 +653,7 @@ impl GrantBinding {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn transform(&self, length: u64, build: Arc<Transform>) -> io::Result<Self> {
         let (input, policy) = self.caller.with_account(|account| {
             let parent = account.grant(self.grant)?;

@@ -930,3 +930,42 @@ ID. Subsequent `read` and `release_lease` frames use the existing correlated
 binary reader protocol. Each lease owns its private upstream reader.
 Unopened projections retain their generation and immutable upstream
 dependency and require no provider export slot.
+
+### CHD decoding and positioned inspection
+
+The optical `inspect_chd` action carries the selected qualified operation,
+exact input identity, random-access original offer and native leaf name.
+The first-party signature maps `retromount.chd@1` to `decoded_chd` at
+semantic major 1. It requires `decode_chd`, `chd_projection` and
+`brokered_reads`, and guarantees `original_extent` and `lossless`.
+Media comes from inspection. Recognition, access eligibility, preference
+and strict pin resolution use the same intake path as the other decoders.
+
+During inspection, dependency zero permits positioned reads over the
+complete original grant. Each callback must request a positive count within
+the transfer ceiling and original bounds. The host reserves the transitive
+upstream before dispatch, checks stability around the exchange, and remembers
+a failed callback even if the provider subsequently reports success. The
+sequential scan rules above still govern raw validation and SBI windows.
+
+The `chd` outcome contains a temporary `disc` export equal to its creating
+request ID, the complete `original` slice, `unit`, `logical_bytes` and
+tagged `media`. A DVD has 2048-byte sectors. A CD has 2448-byte internal
+frames and at most 99 ordered tracks. Each track carries its number, format,
+encoded sector count, file and declared pregaps, and optional normal or raw
+subchannel format. The host derives indexes, lengths, source offsets and
+four-frame-aligned internal offsets. It binds the actual admitted original
+only after validating the media and full, unshifted offer-zero extent.
+CD uses the same scoped sibling pages and bounded SBI verification as CUE.
+
+A published projection opens with `open_chd_projection`, the selected
+operation, one original offer and one tagged geometry. DVD specifies a
+sector count. Track specifies first internal frame, sector count and format.
+Subchannel specifies first internal frame and sector count. The
+`chd_projection_opened` reply must echo the geometry, dependency zero and
+exact derived length. Open has no callbacks. First read initializes the
+lease's private image and hunk cache, with each subsequent fetch using
+the current read's correlated callback. The host checks backing stability
+even for a cache hit. The ordinary reader, cancel and release frames and
+generation retirement rules apply. The complete original and SBI can be
+published independently of these leases.

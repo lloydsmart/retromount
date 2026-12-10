@@ -250,10 +250,13 @@ impl Serving {
             Request::Optical { ref action } => Expect::Optical(matches!(
                 action,
                 retromount_protocol::native::optical::Action::Parse { .. }
+                    | retromount_protocol::native::optical::Action::InspectChd { .. }
                     | retromount_protocol::native::optical::Action::VerifyRaw { .. }
                     | retromount_protocol::native::optical::Action::VerifySbi { .. }
             )),
-            Request::OpenProjection { .. } => Expect::Projection,
+            Request::OpenProjection { .. } | Request::OpenChdProjection { .. } => {
+                Expect::Projection
+            }
             Request::Identify { .. } => Expect::Identify,
             Request::DecodeCookedDisc { .. } => Expect::CookedDisc,
             Request::DecodeOriginal { .. } => Expect::Decode,
@@ -561,7 +564,10 @@ impl Dispatcher {
                             Reply::DecodedCookedDisc { .. } | Reply::CookedRejected { .. }
                         )
                         | (Expect::Optical(_), Reply::Optical { .. })
-                        | (Expect::Projection, Reply::ProjectionOpened { .. })
+                        | (
+                            Expect::Projection,
+                            Reply::ProjectionOpened { .. } | Reply::ChdProjectionOpened { .. }
+                        )
                         | (Expect::Decode, Reply::DecodedOriginal { .. })
                         | (Expect::Member, Reply::MemberOpened { .. })
                         | (Expect::Render(_), Reply::Rendered { .. })
