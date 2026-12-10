@@ -150,6 +150,11 @@ jobs:
         timeout-minutes: 10
         run: python3 -B scripts/intake_gate.py
 
+      - name: Check native cooked ISO decoding and post-exit DVD and CD mounts
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: python3 -B scripts/cooked_iso_gate.py
+
       - name: Mount separately installed extensions with a frozen host
         if: runner.os == 'Linux'
         shell: bash

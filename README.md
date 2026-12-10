@@ -350,8 +350,9 @@ available, not what those objects mean.
 Installed recognizers send evidence for typed input formats. The host
 establishes the identity, applies the intake profile and selects a decoder
 for that exact identity. The native intake provider decodes ROM, bytes and
-text as full extents of the admitted source. CUE, CHD and ISO still use
-transitional optical decoders for disc layout, tracks and logical sectors.
+text as full extents of the admitted source. The cooked ISO provider uses the effective media
+to return DVD logical sectors or CD logical sectors and a MODE1/2048 track.
+CUE and CHD use transitional optical decoders.
 Inspect shows the evidence and selected operations for each input.
 
 ### Normalized content

@@ -16,7 +16,7 @@ pub enum InputIdentity {
 }
 
 impl InputIdentity {
-    /// Compatibility label for inspect and the three remaining local decoders.
+    /// Compatibility label for inspect and the remaining local decoders.
     pub fn from_contract(contract: &Contract<InputFormatId>) -> Self {
         match (contract.id.to_string().as_str(), contract.major.get()) {
             ("retromount.file", 1) => Self::File,

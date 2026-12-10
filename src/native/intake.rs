@@ -27,7 +27,7 @@ pub struct Recognition {
     pub product: Option<BasicKind>,
 }
 
-fn exchange(operation: &BoundOperation, request: Request) -> io::Result<Reply> {
+pub(super) fn exchange(operation: &BoundOperation, request: Request) -> io::Result<Reply> {
     let instance = operation.instance.clone();
     admission::run(
         &instance.runtime.clone(),
@@ -270,18 +270,12 @@ impl Session<'_> {
         })
     }
 
-    pub(crate) fn basic_decode(
+    pub(super) fn resolve_decoder(
         &self,
         object: &SourceObject,
-        recognition: &Recognition,
-    ) -> io::Result<(Binding, Vec<DecodedContent>)> {
-        let identified = &recognition.identified;
-        let product = recognition.product.ok_or_else(|| {
-            io::Error::other(format!(
-                "no basic semantic product for {:?}",
-                identified.identity
-            ))
-        })?;
+        identified: &Identified,
+        output: View,
+    ) -> io::Result<(Binding, super::render::Execution)> {
         let policy = self
             .decoder_policies
             .get(&identified.identity)
@@ -291,7 +285,7 @@ impl Session<'_> {
             Resolve {
                 target: Target::Decode {
                     identity: identified.identity.clone(),
-                    output: product.view(),
+                    output: output.clone(),
                 },
                 guarantees: [Guarantee::Lossless, Guarantee::OriginalExtent].into(),
             },
@@ -315,13 +309,29 @@ impl Session<'_> {
                 .map(|c| (&c.operation.id, &c.rejection))
                 .collect();
             return Err(io::Error::other(format!(
-                "decoder for {}@{} ({product:?}): {:?}; pin {:?}; candidates {candidates:?}",
+                "decoder for {}@{} ({output:?}): {:?}; pin {:?}; candidates {candidates:?}",
                 identified.identity.id,
                 identified.identity.major,
                 report.outcome,
                 report.policy.pin
             )));
         };
+        Ok((binding.clone(), exec))
+    }
+
+    pub(crate) fn basic_decode(
+        &self,
+        object: &SourceObject,
+        recognition: &Recognition,
+    ) -> io::Result<(Binding, Vec<DecodedContent>)> {
+        let identified = &recognition.identified;
+        let product = recognition.product.ok_or_else(|| {
+            io::Error::other(format!(
+                "no basic semantic product for {:?}",
+                identified.identity
+            ))
+        })?;
+        let (binding, exec) = self.resolve_decoder(object, identified, product.view())?;
         let facts = exec.authority.facts.clone();
         let content = identified
             .decode_with(&binding.operation.id, |identity| {
@@ -381,6 +391,6 @@ impl Session<'_> {
                 })
             })
             .map_err(|e| io::Error::new(e.source.kind(), e))?;
-        Ok((binding.clone(), vec![content]))
+        Ok((binding, vec![content]))
     }
 }

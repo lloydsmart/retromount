@@ -2,6 +2,7 @@
 mod admission;
 mod bound_view;
 pub mod catalogue;
+mod cooked_disc;
 mod discovery;
 pub mod intake;
 mod process;

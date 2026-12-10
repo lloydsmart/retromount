@@ -7,12 +7,7 @@ use crate::core::cd::CdDisc;
 use crate::core::reader_handle::ReaderHandle;
 use crate::core::source::SourceRef;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiscMedia {
-    Cd,
-    Dvd,
-}
+pub use retromount_protocol::native::intake::DiscMedia;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LogicalDisc {

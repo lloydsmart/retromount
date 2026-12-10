@@ -76,7 +76,7 @@ pub struct Identity<I> {
     pub name: String,
 }
 
-/// Basic product requested after identification. Optical contracts use their transitional bridge.
+/// Basic product requested after identification. Optical intake selects a disc product separately.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputDefinition {

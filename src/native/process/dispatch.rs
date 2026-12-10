@@ -37,6 +37,7 @@ struct Pending {
 enum Expect {
     Identify,
     Decode,
+    CookedDisc,
     Archive,
     ArchivePage,
     Member,
@@ -209,6 +210,7 @@ impl Serving {
     ) -> io::Result<(u64, Frame)> {
         let body = match &request {
             Request::Identify { .. }
+            | Request::DecodeCookedDisc { .. }
             | Request::DecodeOriginal { .. }
             | Request::Render { .. }
             | Request::Namespace { .. }
@@ -243,6 +245,7 @@ impl Serving {
         };
         let expect = match request {
             Request::Identify { .. } => Expect::Identify,
+            Request::DecodeCookedDisc { .. } => Expect::CookedDisc,
             Request::DecodeOriginal { .. } => Expect::Decode,
             Request::BindArchive { .. } => Expect::Archive,
             Request::ArchivePage { .. } => Expect::ArchivePage,
@@ -473,6 +476,7 @@ impl Dispatcher {
                 | Expect::Member
                 | Expect::Namespace
                 | Expect::Identify
+                | Expect::CookedDisc
                 | Expect::Decode
                 | Expect::Render(_)
                 | Expect::Export
@@ -517,7 +521,10 @@ impl Dispatcher {
                     Expect::Render(retromount_protocol::native::artifact::MAX_TRACK_SET_CONTROL)
                 ) {
                     check_reply_complexity(&frame.body, 8192)?;
-                } else if matches!(p.expect, Expect::Identify | Expect::Decode) {
+                } else if matches!(
+                    p.expect,
+                    Expect::Identify | Expect::Decode | Expect::CookedDisc
+                ) {
                     check_reply_complexity(&frame.body, 64)?;
                 } else if matches!(p.expect, Expect::ArchivePage) {
                     check_reply_complexity(&frame.body, 2048)?;
@@ -537,6 +544,10 @@ impl Dispatcher {
                         Expect::ArchivePage,
                         Reply::ArchivePage { .. } | Reply::SourceError { .. }
                     ) | (Expect::Identify, Reply::Nonmatch | Reply::Recognized { .. })
+                        | (
+                            Expect::CookedDisc,
+                            Reply::DecodedCookedDisc { .. } | Reply::CookedRejected { .. }
+                        )
                         | (Expect::Decode, Reply::DecodedOriginal { .. })
                         | (Expect::Member, Reply::MemberOpened { .. })
                         | (Expect::Render(_), Reply::Rendered { .. })

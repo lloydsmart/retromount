@@ -1,22 +1,15 @@
+//! Compatibility entry point for callers that already have a source object.
+use crate::{
+    core::{
+        content::{DecodedContent, DiscMedia},
+        source::SourceObject,
+        source_resolver::namespace::Preparation,
+    },
+    engine::components::{key, Composer},
+    input::{decode::InputDecoder, identify::InputIdentity},
+};
 use std::io;
-use std::path::Path;
 
-use crate::core::cd::{CdDisc, CdIndex, CdSectorFormat, CdTrack, CdTrackKind};
-use crate::core::content::{ContentId, DecodedContent, DecodedDiscContent, DiscMedia, LogicalDisc};
-use crate::core::input_content::InputContent;
-use crate::core::source::SourceObject;
-use crate::input::decode::InputDecoder;
-use crate::input::disc_name::parse_disc_info_from_name;
-use crate::input::identify::InputIdentity;
-
-const ISO_SECTOR_SIZE: u32 = 2048;
-
-/// Decodes a random-access ISO using an explicit media hint supplied by the
-/// application composition.
-///
-/// ISO contains a logical filesystem image, but does not reliably identify the
-/// physical carrier from which it came. The decoder therefore must not infer
-/// CD or DVD solely from the file extension or size.
 #[derive(Debug, Clone, Copy)]
 pub struct IsoDiscDecoder {
     media: DiscMedia,
@@ -25,65 +18,6 @@ pub struct IsoDiscDecoder {
 impl IsoDiscDecoder {
     pub fn new(media: DiscMedia) -> Self {
         Self { media }
-    }
-
-    fn logical_disc(content: &InputContent, media: DiscMedia) -> io::Result<LogicalDisc> {
-        content.open_random_access()?;
-        let logical_bytes = content.size;
-
-        if logical_bytes == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "ISO image must not be empty",
-            ));
-        }
-        if !logical_bytes.is_multiple_of(u64::from(ISO_SECTOR_SIZE)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("ISO size must contain whole {ISO_SECTOR_SIZE}-byte sectors"),
-            ));
-        }
-
-        Ok(LogicalDisc {
-            media,
-            sector_size: ISO_SECTOR_SIZE,
-            sector_count: logical_bytes / u64::from(ISO_SECTOR_SIZE),
-            content: content.handle.clone(),
-        })
-    }
-
-    fn cd_disc(object: &SourceObject, logical_disc: &LogicalDisc) -> io::Result<Option<CdDisc>> {
-        if logical_disc.media != DiscMedia::Cd {
-            return Ok(None);
-        }
-        if logical_disc.sector_size != ISO_SECTOR_SIZE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "cooked CD ISO input requires 2048-byte sectors",
-            ));
-        }
-
-        Ok(Some(CdDisc {
-            tracks: vec![CdTrack {
-                number: 1,
-                kind: CdTrackKind::Data,
-                sector_format: CdSectorFormat::Mode1_2048,
-                sector_count: logical_disc.sector_count,
-                source: object.source.clone(),
-                source_offset: 0,
-                encoded_content: logical_disc.content.clone(),
-                logical_content: Some(logical_disc.content.clone()),
-                subchannel_content: None,
-                subchannel_format: None,
-                indexes: vec![CdIndex {
-                    number: 1,
-                    sector: 0,
-                }],
-                file_backed_pregap_sectors: 0,
-                declared_pregap_sectors: 0,
-            }],
-            sbi: None,
-        }))
     }
 }
 
@@ -96,38 +30,54 @@ impl InputDecoder for IsoDiscDecoder {
         &self,
         object: &SourceObject,
         identity: &InputIdentity,
-    ) -> Result<Vec<DecodedContent>, io::Error> {
+    ) -> io::Result<Vec<DecodedContent>> {
         if !self.supports(identity) {
-            return Ok(Vec::new());
+            return Ok(vec![]);
         }
-
-        let logical_disc = Self::logical_disc(&object.content, self.media)?;
-        let cd_disc = Self::cd_disc(object, &logical_disc)?;
-        let raw_title = Path::new(&object.name)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(&object.name)
-            .to_string();
-        let (title, disc_number) = parse_disc_info_from_name(&raw_title);
-
-        Ok(vec![DecodedContent::Disc(DecodedDiscContent {
-            original: Some(object.content.clone()),
-            native_chd: None,
-            id: ContentId::new(object.name.clone()),
-            source: object.source.clone(),
-            title,
-            disc_number,
-            consumed_sources: Vec::new(),
-            cd_disc,
-            logical_disc: Some(logical_disc),
-        })])
+        let composer = Composer::default();
+        let inventory = composer.inventory()?;
+        let session = composer.session(&inventory, None)?;
+        let mut input = object.clone();
+        let preparation = Preparation::new()?;
+        let needs_admission = input.content.handle.grant().is_none();
+        if needs_admission {
+            preparation.admit(&mut input)?;
+        }
+        let recognition = session.identify(&input, Some(&key("iso")?))?;
+        let (binding, mut disc) =
+            session.cooked_decode(&input, &recognition.identified, self.media)?;
+        if needs_admission {
+            // The caller owns the returned disc after this preparation retires.
+            // Publish one checked grant for all of its original-backed views.
+            let mut publication = preparation.account.publication();
+            let handle = publication.adopt(&input.content.handle, input.content.size)?;
+            if let Some(original) = &mut disc.original {
+                original.handle = handle.clone();
+            }
+            if let Some(logical) = &mut disc.logical_disc {
+                logical.content = handle.clone();
+            }
+            if let Some(cd) = &mut disc.cd_disc {
+                for track in &mut cd.tracks {
+                    track.encoded_content = handle.clone();
+                    track.logical_content = Some(handle.clone());
+                }
+            }
+            publication.check_providers()?;
+        }
+        preparation.check_sources()?;
+        for required in recognition.bindings.iter().chain([&binding]) {
+            session.check_binding(required)?;
+        }
+        Ok(vec![DecodedContent::Disc(disc)])
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::core::cd::{CdIndex, CdSectorFormat, CdTrackKind};
+    use std::{fs, path::Path};
+    const ISO_SECTOR_SIZE: u32 = 2048;
 
     use crate::input::file_source::FileInputSource;
     use crate::input::source::InputSource;
@@ -136,47 +86,6 @@ mod tests {
         let mut object = FileInputSource::new(path).enumerate().unwrap().remove(0);
         object.name = name.to_string();
         object
-    }
-
-    #[test]
-    fn builds_a_live_logical_disc_from_valid_iso_geometry() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        fs::write(file.path(), vec![0; ISO_SECTOR_SIZE as usize * 3]).unwrap();
-
-        let object = object_for(file.path(), "Game.iso");
-        let disc = IsoDiscDecoder::logical_disc(&object.content, DiscMedia::Dvd).unwrap();
-
-        assert_eq!(disc.media, DiscMedia::Dvd);
-        assert_eq!(disc.sector_size, ISO_SECTOR_SIZE);
-        assert_eq!(disc.sector_count, 3);
-        assert_eq!(disc.byte_len(), Some(6144));
-        assert!(disc.content.id().starts_with("file:"));
-    }
-
-    #[test]
-    fn rejects_empty_and_partial_sector_images() {
-        let empty = tempfile::NamedTempFile::new().unwrap();
-        let partial = tempfile::NamedTempFile::new().unwrap();
-        fs::write(partial.path(), vec![0; ISO_SECTOR_SIZE as usize + 1]).unwrap();
-
-        assert_eq!(
-            IsoDiscDecoder::logical_disc(
-                &object_for(empty.path(), "Empty.iso").content,
-                DiscMedia::Dvd
-            )
-            .unwrap_err()
-            .kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            IsoDiscDecoder::logical_disc(
-                &object_for(partial.path(), "Partial.iso").content,
-                DiscMedia::Dvd,
-            )
-            .unwrap_err()
-            .kind(),
-            io::ErrorKind::InvalidData
-        );
     }
 
     #[test]
@@ -197,6 +106,19 @@ mod tests {
             Some(DiscMedia::Dvd)
         );
         assert!(disc.cd_disc.is_none());
+        let mut sector = [1; 2048];
+        assert_eq!(
+            disc.logical_disc
+                .as_ref()
+                .unwrap()
+                .content
+                .open()
+                .unwrap()
+                .read_at(0, &mut sector)
+                .unwrap(),
+            sector.len()
+        );
+        assert_eq!(sector, [0; 2048]);
     }
 
     #[test]

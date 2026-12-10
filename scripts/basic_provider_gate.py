@@ -96,7 +96,7 @@ def run(work):
     check_mount(host, work, env, media, ["--presentation", "flat", "--platform", "ps1", "--media", "cd"], expected)
 
 
-def check_mount(host, work, env, media, options, expected, traverse=None, *, retained=(), inspect_children=None):
+def check_mount(host, work, env, media, options, expected, traverse=None, *, retained=(), inspect_children=None, empty_directories=()):
     mountpoint = work / "mnt"
     mountpoint.mkdir(exist_ok=True)
     unmount = shutil.which("fusermount3") or shutil.which("fusermount")
@@ -118,6 +118,9 @@ def check_mount(host, work, env, media, options, expected, traverse=None, *, ret
             require(names == sorted(retained), f"unexpected serving providers {names}")
             wanted = {Path(name) for name in expected}
             wanted.update(parent for name in expected for parent in Path(name).parents if parent != Path("."))
+            for directory in empty_directories:
+                require((mountpoint / directory).is_dir(), f"missing mounted directory: {directory}")
+                wanted.add(Path(directory))
             actual = {p.relative_to(mountpoint) for p in mountpoint.rglob("*")}
             require(actual == wanted, f"unexpected mounted names: {actual}")
             for name, data in expected.items():
