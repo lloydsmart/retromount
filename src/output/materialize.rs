@@ -468,6 +468,7 @@ mod tests {
             ArtifactRequest::new(
                 ArtifactId::new("game"),
                 PlannedArtifactKind::ContentBacked(ContentArtifact::logical_disc(LogicalDisc {
+                    sector_compatibility: crate::core::content::SectorCompatibility::ByLayout,
                     media: DiscMedia::Dvd,
                     sector_size: 2048,
                     sector_count: 2,

@@ -178,8 +178,8 @@ ZIP. [G2 acceptance and platform results](phase7g2-zip-container.md)
 | [H2. Cooked ISO decoder](phase7h2-cooked-iso-decoder.md) | H1 | Under explicit media context, a PS2 DVD yields a logical sector view and a PS1 CD yields the existing single cooked track. Loose and stored-ZIP reads agree. Reject empty or partial-sector images and remove host ISO decoder registration. |
 | [H3. CUE/BIN decoder and SBI discovery](phase7h3-cue-bin-decoder.md) | H1 | Resolve track files and optional SBI in the granted namespace. Preserve data/audio bytes, both pregap forms and indexes. Mixed-mode PS1 succeeds while the strict OPL profile fails before grouping. Ambiguous or malformed sidecars fail explicitly. Remove the host CUE/BIN decoder path. |
 | [H4. CHD decoder and native binding](phase7h4-chd-decoder.md) | H1, H3 | Export DVD logical sectors or CD tracks as applicable, and bind the original encoded object. Compare loose and archived native bytes, subchannel and SBI preservation, unaligned reads and the DuckStation all-parts fixture. Remove the host CHD decoder and codec library. |
-| [H4a. Optical semantic view parity](https://github.com/lloydsmart/retromount/issues/260) | H2–H4 | Equivalent ISO, CUE/BIN and CHD content exposes equivalent applicable canonical views. Add compatible CHD CD logical-sector projections, standardise whole-disc ISO eligibility and enforce format-independent logical-optical admission before grouping. Preserve track geometry, pregaps, indexes, SBI and subchannels. Compare complete logical bytes across equivalent fixtures and reject lossy projections. |
-| H5. Audit all registrations | H2–H4a | Run the complete optical and basic suites with external operations only. Audit production and build dependency closures for all supported targets/features. Remove remaining host codec exceptions, format-specific lookup branches and migrated fallback dispatch. Verify the optical semantic-view parity and admission policy accepted in H4a. |
+| [H4a. Optical semantic view parity](https://github.com/lloydsmart/retromount/issues/260) | H2–H4 | Equivalent ISO, CUE/BIN and CHD content exposes equivalent applicable canonical views. Add compatible CHD CD logical-sector projections, standardise whole-disc ISO eligibility and enforce format-independent logical-optical admission before grouping. Preserve track geometry, pregaps, indexes, SBI and subchannels. Compare complete logical bytes and prove metadata-only startup with sector validation on read. |
+| H5. Audit all registrations | H2–H4a | Run the complete optical and basic suites with external operations only. Audit production and build dependency closures for all supported targets/features. Remove remaining host codec exceptions, format-specific lookup branches and migrated fallback dispatch. Verify H4a optical semantics and audit every production input role for metadata-driven preparation and on-demand payload validation. |
 
 H1 completed local Linux acceptance across all nine live gates. The seventh
 installed provider supplies six recognizers and four basic decoding signatures.
@@ -202,20 +202,18 @@ H3 left the CHD decoder for H4.
 H4 completed local Linux acceptance across all twelve live gates. The tenth
 provider owns the CHD codec. Mounted DVD logical reads retained the decoder,
 and DuckStation read both original CHDs after it exited. The host production
-graph cleared its last codec exception. H4a subsequently standardises semantic
-views across the migrated ISO, CUE/BIN and CHD decoders.
+graph cleared its last codec exception.
 [H4 acceptance and platform results](phase7h4-chd-decoder.md)
 
-Distinguish per-track logical data from whole-disc ISO eligibility. Replace
-the CUE-specific logical-projection intake requirement with a format-independent
-semantic requirement, preserving supported configuration compatibility.
-Record explicit eligibility rules for audio, mixed-mode and Form 2 content,
-pregaps, indexes, SBI and subchannels.
-
-H4a requires equivalent-source fixtures, installed-provider byte comparisons,
-strict pre-grouping admission, bounded validation, lazy reader ownership and
-complete resource settlement. It is a mandatory Phase 7 completion package,
-not a new input format or deferred consumer expansion.
+H4a completed local Linux acceptance across the thirteen live gates and the
+mandatory instrumented startup gate. Seven
+equivalent ISO, CUE/BIN and CHD inputs produced identical mounted CD bytes.
+Strict optical intake checks whole-disc structure before grouping. Raw sector
+compatibility is checked during reads. Normal preview, inspect and mount
+prepare the metadata and reader bindings without scanning disc payloads.
+DuckStation retains track structure, sidecars and original native CHDs.
+H5 must audit this policy, and H4a remains a prerequisite for I3.
+[H4a acceptance, measurements and platform results](phase7h4a-optical-semantic-parity.md)
 
 ## 7I. Installed distribution, conformance and final cutover
 

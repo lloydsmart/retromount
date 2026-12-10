@@ -42,21 +42,7 @@ impl InputDecoder for ChdDiscDecoder {
         let recognition = session.identify(&input, Some(&key("chd")?))?;
         let (binding, mut disc) = session.chd_decode(&input, &recognition.identified)?;
         let mut publication = preparation.account.publication();
-        if let Some(cd) = &mut disc.cd_disc {
-            for t in &mut cd.tracks {
-                t.encoded_content =
-                    publication.adopt(&t.encoded_content, t.encoded_len().unwrap())?;
-                if let Some(sub) = &mut t.subchannel_content {
-                    *sub = publication.adopt(sub, t.sector_count * 96)?;
-                }
-            }
-            if let Some(sbi) = &mut cd.sbi {
-                sbi.content = publication.adopt(&sbi.content, sbi.size)?;
-            }
-        }
-        if let Some(dvd) = &mut disc.logical_disc {
-            dvd.content = publication.adopt(&dvd.content, dvd.byte_len().unwrap())?;
-        }
+        disc.publish_optical_views(&mut publication)?;
         if needs_admission {
             let binding = disc.native_chd.as_ref().unwrap().adopt(&mut publication)?;
             disc.original = Some(binding.content().clone());

@@ -62,10 +62,10 @@ fn parse_cd_track_metadata(metadata: &Metadata) -> io::Result<ChdTrackInfo> {
         )
     })?;
     let frames = parse_number("FRAMES")?;
-    if number == 0 || frames == 0 {
+    if !(1..=99).contains(&number) || frames == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "CHD CD track number and frame count must be non-zero",
+            "CHD CD track requires a number from 1 to 99 and a nonzero frame count",
         ));
     }
     let pregap = values
@@ -142,7 +142,10 @@ pub fn map_chd_open_error(error: ChdError) -> io::Error {
 }
 
 pub fn inspect(length: u64) -> io::Result<(u32, u64, ChdMedia)> {
-    let mut image = Image::open(length)?;
+    inspect_image(&mut Image::open(length)?)
+}
+
+pub fn inspect_image(image: &mut Image) -> io::Result<(u32, u64, ChdMedia)> {
     let unit = image.chd.header().unit_bytes();
     let logical = image.chd.header().logical_bytes();
     let metadata =

@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::io;
 
 use super::image::Image;
+use retromount_protocol::native::optical::{ChdMedia, ChdProjection, ChdTrack, RawMode};
 
 const DEFAULT_CACHE_HUNKS: usize = 4;
 
@@ -58,12 +59,31 @@ pub struct ChdReader {
     cache: VecDeque<(u32, Vec<u8>)>,
 }
 
+fn check_playable_track(
+    tracks: &[ChdTrack],
+    frame: u64,
+    count: u64,
+    mode: RawMode,
+) -> io::Result<()> {
+    let mut first = 0u64;
+    for track in tracks {
+        if track.raw_geometry().is_some_and(|g| {
+            g.mode == mode && g.playable == count && first.checked_add(g.pregap) == Some(frame)
+        }) {
+            return Ok(());
+        }
+        first = track
+            .next_frame(first)
+            .ok_or_else(|| super::disc::data("overflowing CHD track position"))?;
+    }
+    Err(super::disc::data(
+        "raw projection differs from playable CHD track",
+    ))
+}
+
 impl ChdReader {
-    pub fn open(
-        length: u64,
-        projection: retromount_protocol::native::optical::ChdProjection,
-    ) -> io::Result<Self> {
-        let image = Image::open(length)?;
+    pub fn open(length: u64, projection: ChdProjection) -> io::Result<Self> {
+        let mut image = Image::open(length)?;
         let (frame, count, stride, _, _) = projection.layout();
         if u64::from(image.chd.header().unit_bytes()) != stride
             || frame
@@ -72,6 +92,12 @@ impl ChdReader {
                 .is_none_or(|n| n > image.chd.header().logical_bytes())
         {
             return Err(super::disc::data("CHD projection exceeds image geometry"));
+        }
+        if let ChdProjection::RawLogical { mode, .. } = projection {
+            let (_, _, ChdMedia::Cd { tracks }) = super::disc::inspect_image(&mut image)? else {
+                return Err(super::disc::data("raw projection requires CD media"));
+            };
+            check_playable_track(&tracks, frame, count, mode)?;
         }
         Self::from_source(
             Box::new(ChdHunkSource {
@@ -203,6 +229,38 @@ mod tests {
             cache_capacity,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn raw_projection_must_match_the_playable_track_after_padding() {
+        use retromount_protocol::native::artifact::SectorFormat;
+        let tracks = [
+            ChdTrack {
+                number: 1,
+                format: SectorFormat::Audio2352,
+                sectors: 4,
+                file_pregap: 0,
+                declared_pregap: 1,
+                subchannel: None,
+            },
+            ChdTrack {
+                number: 2,
+                format: SectorFormat::Mode2_2352,
+                sectors: 6,
+                file_pregap: 2,
+                declared_pregap: 0,
+                subchannel: None,
+            },
+        ];
+        assert!(check_playable_track(&tracks, 10, 4, RawMode::Mode2).is_ok());
+        for (frame, sectors, mode) in [
+            (8, 6, RawMode::Mode2),
+            (10, 6, RawMode::Mode2),
+            (10, 4, RawMode::Mode1),
+            (0, 4, RawMode::Mode2),
+        ] {
+            assert!(check_playable_track(&tracks, frame, sectors, mode).is_err());
+        }
     }
 
     #[test]

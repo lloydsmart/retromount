@@ -52,6 +52,7 @@ fn complete_sector_primary_requires_valid_geometry_and_an_efficient_grant() {
         let input = broker.input_content(recipient.id(), id).unwrap();
         let logical = |sector_size, sector_count| {
             ContentArtifact::LogicalDisc(LogicalDisc {
+                sector_compatibility: retromount::core::content::SectorCompatibility::ByLayout,
                 sector_size,
                 sector_count,
                 media: DiscMedia::Cd,

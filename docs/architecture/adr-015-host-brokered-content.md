@@ -91,6 +91,19 @@ replacement, truncation or inconsistent geometry invalidates affected reads.
 Report an I/O error and require remount to bind new content. An immutable
 namespace does not imply a byte snapshot or detection of every in-place change.
 
+### Metadata-driven preparation (H4a amendment)
+
+Mount, preview and inspect enumerate sources, perform bounded recognition,
+resolve scoped companions and check authoritative metadata and extents.
+CHD map interpretation, allocation preflight and auxiliary metadata validation
+belong here. Ordinary preparation must never process an entire ROM or disc
+payload to establish compatibility. Opening a projection allocates its lease.
+A positioned read transforms only the sectors and codec blocks it needs.
+Background work, a persistent validation cache or a deferred scan on first
+open or read would violate the same contract. Any future full-content
+verification requires a separate explicit request.
+[Maintainer decision](https://github.com/lloydsmart/retromount/issues/260)
+
 ## Consequences
 
 Host aliases and slices avoid IPC for simple cases. Remote reads incur IPC and

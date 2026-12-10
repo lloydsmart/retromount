@@ -256,6 +256,7 @@ files:
                 consumed_sources: vec![],
                 cd_disc: None,
                 logical_disc: Some(LogicalDisc {
+                    sector_compatibility: retromount::core::content::SectorCompatibility::ByLayout,
                     media: DiscMedia::Dvd,
                     sector_size: 2048,
                     sector_count: 2,
@@ -301,6 +302,8 @@ files:
                     consumed_sources: vec![],
                     cd_disc: None,
                     logical_disc: Some(LogicalDisc {
+                        sector_compatibility:
+                            retromount::core::content::SectorCompatibility::ByLayout,
                         media,
                         sector_size: 2048,
                         sector_count: 1,

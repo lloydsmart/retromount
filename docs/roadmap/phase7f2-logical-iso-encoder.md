@@ -1,5 +1,9 @@
 # Phase 7F2 logical ISO encoder
 
+The rejection timing below records F2. H4a retains structural admission
+and validates raw payloads during positioned reads.
+[Current logical-sector contract](phase7h4a-optical-semantic-parity.md)
+
 OPL now resolves `retromount.logical-iso@1` to an independently installed
 encoder. The host still recognizes, decodes and projects optical input.
 The encoder receives the admitted logical extent and returns one slice.

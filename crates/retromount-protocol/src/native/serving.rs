@@ -112,6 +112,10 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    RawSectorError {
+        sector: u64,
+        reason: String,
+    },
     Optical {
         outcome: super::optical::Result,
     },

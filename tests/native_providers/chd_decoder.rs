@@ -53,6 +53,7 @@ fn independently_selected_chd_requires_complete_original_and_canonical_geometry(
         (false, "/logical_bytes", json!(0)),
         (false, "/media/tracks", json!([])),
         (true, "/media/tracks/0/number", json!(0)),
+        (true, "/media/tracks/0/number", json!(100)),
         (true, "/media/tracks", json!([track, track])),
         (
             true,
@@ -263,10 +264,21 @@ fn decoded_chd_tracks_and_subchannels_match_complete_independent_frame_oracles()
                 format!("{:?}", a.subchannel_format.unwrap()),
                 if sub == "RW" { "Normal" } else { "Raw" }
             );
-            assert!(a.logical_content.is_none() && b.logical_content.is_none());
+            assert!(b.logical_content.is_none());
             let frames = &bytes[4 * 2448..];
             for (handle, first, count, start, width) in [
                 (&a.encoded_content, 0, 2, 0, width),
+                (
+                    a.logical_content.as_ref().unwrap(),
+                    0,
+                    2,
+                    match format {
+                        "MODE1_RAW" => 16,
+                        "MODE2_RAW" => 24,
+                        _ => 0,
+                    },
+                    2048,
+                ),
                 (a.subchannel_content.as_ref().unwrap(), 0, 2, 2352, 96),
                 (&b.encoded_content, 4, 4, 0, 2352),
             ] {
@@ -289,7 +301,95 @@ fn decoded_chd_tracks_and_subchannels_match_complete_independent_frame_oracles()
             }
         }
     }
+    for (kind, payload) in [("MODE1", 0), ("MODE1_RAW", 16), ("MODE2_RAW", 24)] {
+        let image = crate::cd_chd::cd_image(
+            &[format!("TRACK:1 TYPE:{kind} FRAMES:4 PREGAP:1 PGTYPE:V{kind}").into_bytes()],
+            false,
+        );
+        fs::write(&path, &image).unwrap();
+        let source = FileInputSource::new(&path).enumerate().unwrap().remove(0);
+        let DecodedContent::Disc(disc) = ChdDiscDecoder
+            .decode(&source, &InputIdentity::ChdDisc)
+            .unwrap()
+            .remove(0)
+        else {
+            panic!()
+        };
+        let cd = disc.cd_disc.unwrap();
+        assert!(disc.logical_disc.is_none());
+        let track = &cd.tracks[0];
+        let expected: Vec<_> = (1..4)
+            .flat_map(|n| {
+                let at = (4 + n) * 2448 + payload;
+                image[at..at + 2048].iter().copied()
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        ReaderCursor::new(track.logical_content.as_ref().unwrap().open().unwrap())
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, expected);
+    }
     settle_resources();
+}
+
+#[test]
+fn chd_raw_read_uses_one_selected_visit_and_settles_on_failure() {
+    let _guard = PROCESS_TEST.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let (mut composer, source, bundle) = setup(tmp.path(), "serve-log");
+    fs::write(bundle.join("fixture-chd-raw"), []).unwrap();
+    composer.budget.endpoint_slots = 1;
+    for case in [
+        "archive-read-foreign",
+        "exit-read",
+        "wrong-sector-error",
+        "short-logical-read",
+        "cancel-logical-read",
+    ] {
+        fs::write(bundle.join("fixture-case"), format!("serve-{case}")).unwrap();
+        let trace = composer.prepare(&source, "opl", None).unwrap();
+        let file = trace.output_vfs.find_file("CD/Game.iso").unwrap();
+        let mut reader = open_vfs_file(file).unwrap();
+        let mut output = [42; 4];
+        if case == "cancel-logical-read" {
+            let token = Cancellation::default();
+            thread::scope(|scope| {
+                let task = scope.spawn(|| token.scope(|| reader.read_at(0, &mut output)));
+                let until = Instant::now() + Duration::from_secs(5);
+                while brokered::events(&bundle, "logical-read") == 0 {
+                    assert!(Instant::now() < until);
+                    thread::sleep(Duration::from_millis(1));
+                }
+                token.cancel();
+                assert!(task.join().unwrap().is_err());
+            });
+        } else {
+            assert!(reader.read_at(0, &mut output).is_err());
+        }
+        assert_eq!(output, [42; 4]);
+        drop((reader, trace));
+        settle(&bundle);
+    }
+    assert_eq!(
+        brokered::events(&bundle, "rejected-callback-returning-bytes"),
+        1
+    );
+    fs::write(bundle.join("fixture-case"), "serve-shift-logical-frame").unwrap();
+    let result = composer
+        .prepare(&source, "opl", None)
+        .and_then(|trace| open_vfs_file(trace.output_vfs.find_file("CD/Game.iso").unwrap()));
+    assert!(result.is_err());
+    settle(&bundle);
+    fs::write(bundle.join("fixture-case"), "serve-log").unwrap();
+    fs::write(bundle.join("fixture-case"), "single-chd-slot").unwrap();
+    let trace = composer.prepare(&source, "opl", None).unwrap();
+    assert_eq!(
+        trace.output_vfs.find_file("CD/Game.iso").unwrap().size,
+        8192
+    );
+    drop(trace);
+    settle(&bundle);
 }
 
 #[path = "../support/dvd_chd.rs"]
@@ -326,6 +426,52 @@ fn collection_publishes_more_chd_views_than_export_slots() {
             2
         );
         assert_eq!(tail[..2], bytes[bytes.len() - 2..]);
+    }
+    drop(trace);
+    settle_resources();
+}
+
+#[test]
+fn raw_cd_collection_publishes_129_logical_views_without_open_exports() {
+    use retromount::input::directory_source::DirectoryInputSource;
+    let _guard = PROCESS_TEST.lock().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let bytes = crate::cd_chd::cd_image(&[b"TRACK:1 TYPE:MODE2_RAW FRAMES:4".to_vec()], false);
+    for n in 0..129 {
+        fs::write(tmp.path().join(format!("Data{n:03}.chd")), &bytes).unwrap();
+    }
+    let start = Instant::now();
+    let trace = Composer::default()
+        .prepare(&DirectoryInputSource::new(tmp.path()), "opl", None)
+        .unwrap();
+    let usage = host_usage();
+    eprintln!(
+        "129 raw CD projections prepared in {:?}, exports {}, leases {}, generations {}",
+        start.elapsed(),
+        usage.exports,
+        usage.leases,
+        usage.management_slots
+    );
+    assert_eq!(
+        (usage.exports, usage.leases, usage.management_slots),
+        (0, 0, 1)
+    );
+    for n in 0..129 {
+        let file = trace
+            .output_vfs
+            .find_file(&format!("CD/Data{n:03}.iso"))
+            .unwrap();
+        assert_eq!(file.size, 8192);
+        let mut output = [0; 16];
+        assert_eq!(
+            open_vfs_file(file)
+                .unwrap()
+                .read_at(8187, &mut output)
+                .unwrap(),
+            5
+        );
+        let end = 7 * 2448 + 24 + 2048;
+        assert_eq!(output[..5], bytes[end - 5..end]);
     }
     drop(trace);
     settle_resources();
@@ -504,6 +650,10 @@ fn competing_chd_contract_must_match_identity_major_and_runtime() {
             "/0/signature/requires",
             json!(["decode_chd", "brokered_reads"]),
         ),
+        (
+            "/0/signature/requires",
+            json!(["decode_chd", "brokered_reads", "chd_projection"]),
+        ),
     ] {
         let mut bad = ops.clone();
         *bad.pointer_mut(pointer).unwrap() = value;
@@ -525,6 +675,16 @@ fn competing_chd_contract_must_match_identity_major_and_runtime() {
     }
     fs::write(&file, ops.to_string()).unwrap();
     edit(&bundle, |d| d["provider"]["operations"] = ops);
+    for case in ["no-chd-raw-logical", "no-read-validated-raw"] {
+        fs::write(bundle.join("fixture-case"), case).unwrap();
+        let err = composer
+            .prepare(&source, "opl", None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("UnsatisfiedPin") && err.contains(OP), "{err}");
+        settle(&bundle);
+    }
+    fs::write(bundle.join("fixture-case"), "serve-log").unwrap();
     composer.providers.decoder_pins.clear();
     composer
         .providers

@@ -198,6 +198,7 @@ fn native_source_contracts_reject_logical_and_nonempty_sequential_inputs() {
         )
     };
     let logical = ContentArtifact::LogicalDisc(LogicalDisc {
+        sector_compatibility: retromount::core::content::SectorCompatibility::ByLayout,
         media: DiscMedia::Cd,
         sector_size: 2048,
         sector_count: 1,

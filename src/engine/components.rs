@@ -266,7 +266,7 @@ impl Composer {
             identifier: Box::new(NativeIdentifier(input)),
             decoder: Box::new(TypedDecoder {
                 formats: profile.formats.clone(),
-                require_logical: profile.require_cue_logical_projection,
+                required_optical_view: profile.required_optical_view,
                 media,
             }),
             presentation,

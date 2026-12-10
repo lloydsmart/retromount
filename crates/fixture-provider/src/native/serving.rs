@@ -131,10 +131,22 @@ impl Peer {
                 let length = projection.length().ok_or_else(invalid)?;
                 self.projection_lease(id, length, cancel)?;
                 Reply::ChdProjectionOpened {
-                    projection: if self.case == "projection-geometry" {
-                        retromount_protocol::native::optical::ChdProjection::Dvd { sectors: 7 }
-                    } else {
-                        projection
+                    projection: match projection {
+                        _ if self.case == "projection-geometry" => {
+                            retromount_protocol::native::optical::ChdProjection::Dvd { sectors: 7 }
+                        }
+                        retromount_protocol::native::optical::ChdProjection::RawLogical {
+                            frame,
+                            sectors,
+                            mode,
+                        } if self.case == "shift-logical-frame" => {
+                            retromount_protocol::native::optical::ChdProjection::RawLogical {
+                                frame: frame + 1,
+                                sectors,
+                                mode,
+                            }
+                        }
+                        other => other,
                     },
                     dependency: u8::from(self.case == "projection-dependency"),
                     length: length + u64::from(self.case == "projection-length"),
@@ -653,6 +665,21 @@ impl Peer {
                 offset,
                 count,
             } => {
+                if self.case == "cancel-logical-read" {
+                    self.wait("logical-read", id, cancel)?;
+                }
+                if self.case == "short-logical-read" {
+                    return Ok((Kind::Bytes, vec![7]));
+                }
+                if self.case == "wrong-sector-error" {
+                    return Ok((
+                        Kind::Reply,
+                        serde_json::to_vec(&Reply::RawSectorError {
+                            sector: 999,
+                            reason: "fixture".into(),
+                        })?,
+                    ));
+                }
                 if self.case == "read-stderr" {
                     for _ in 0..256 {
                         io::stderr().write_all(&[b'r'; 4096])?;

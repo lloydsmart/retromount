@@ -45,36 +45,21 @@ impl InputDecoder for CueDiscDecoder {
             preparation.admit(&mut input)?;
         }
         let recognition = session.identify(&input, Some(&key("cue")?))?;
-        let (binding, mut disc) =
-            session.cue_decode(&input, &recognition.identified, self.require_logical)?;
+        let (binding, mut disc) = session.cue_decode(&input, &recognition.identified)?;
+        if self.require_logical {
+            super::intake::require_logical_disc(
+                &disc,
+                &recognition.identified,
+                &binding,
+                crate::native::catalogue::RequiredOpticalView::LogicalSectors2048,
+            )?;
+        }
         if needs_admission {
             let mut publication = preparation.account.publication();
             if let Some(original) = &mut disc.original {
                 original.handle = publication.adopt(&original.handle, original.size)?;
             }
-            if let Some(cd) = &mut disc.cd_disc {
-                for track in &mut cd.tracks {
-                    track.encoded_content =
-                        publication.adopt(&track.encoded_content, track.encoded_len().unwrap())?;
-                    if let Some(handle) = &track.logical_content {
-                        track.logical_content = Some(
-                            publication
-                                .adopt(handle, track.playable_sector_count().unwrap() * 2048)?,
-                        );
-                    }
-                }
-                if let Some(s) = &mut cd.sbi {
-                    s.content = publication.adopt(&s.content, s.size)?;
-                }
-                if let Some(logical) = &mut disc.logical_disc {
-                    logical.content = cd
-                        .lossless_logical_track()
-                        .unwrap()
-                        .logical_content
-                        .clone()
-                        .unwrap();
-                }
-            }
+            disc.publish_optical_views(&mut publication)?;
             publication.check_providers()?;
         }
         preparation.check_sources()?;
@@ -195,8 +180,62 @@ mod tests {
     }
 
     #[test]
-    fn maps_mode2_form1_and_preserves_form2_without_an_iso_projection() {
-        for (form2, expected_projection) in [(false, true), (true, false)] {
+    fn strict_facade_preserves_redundant_zero_indexes_and_rejects_loss_of_structure() {
+        let directory = tempfile::tempdir().unwrap();
+        let cue = directory.path().join("Gap.cue");
+        fs::write(
+            directory.path().join("Data.bin"),
+            [vec![1; 2048], vec![2; 2048]].concat(),
+        )
+        .unwrap();
+        for (indexes, reason) in [
+            (
+                "PREGAP 00:00:00\n INDEX 00 00:00:00\n INDEX 01 00:00:00",
+                None,
+            ),
+            (
+                "INDEX 00 00:00:00\n INDEX 01 00:00:01",
+                Some("file-backed pregap"),
+            ),
+            (
+                "PREGAP 00:00:01\n INDEX 01 00:00:00",
+                Some("declared pregap"),
+            ),
+            ("INDEX 01 00:00:00\n INDEX 02 00:00:00", Some("indexes")),
+        ] {
+            fs::write(
+                &cue,
+                format!("FILE Data.bin BINARY\n TRACK 01 MODE1/2048\n {indexes}\n"),
+            )
+            .unwrap();
+            let decode = |strict| {
+                CueDiscDecoder::with_logical_projection(strict)
+                    .decode(&object_for(&cue), &InputIdentity::DiscImage)
+            };
+            if let Some(reason) = reason {
+                let err = decode(true).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+                assert!(err.to_string().contains(reason), "{err}");
+            } else {
+                assert!(decode(true).is_ok());
+            }
+            let DecodedContent::Disc(disc) = decode(false).unwrap().remove(0) else {
+                panic!()
+            };
+            assert_eq!(disc.logical_disc.is_some(), reason.is_none());
+            let track = &disc.cd_disc.unwrap().tracks[0];
+            let mut reader = track.logical_content.as_ref().unwrap().open().unwrap();
+            let gap = track.file_backed_pregap_sectors;
+            assert_eq!(reader.len(), (2 - gap) * 2048);
+            let mut data = [0];
+            assert_eq!(reader.read_at(0, &mut data).unwrap(), 1);
+            assert_eq!(data[0], 1 + gap as u8);
+        }
+    }
+
+    #[test]
+    fn mode2_projections_validate_the_requested_sector() {
+        for form2 in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let cue_path = directory.path().join("Mode2.cue");
             fs::write(
@@ -217,13 +256,20 @@ mod tests {
                 panic!("expected disc");
             };
 
-            assert_eq!(disc.logical_disc.is_some(), expected_projection);
-            assert_eq!(
-                disc.cd_disc.as_ref().unwrap().tracks[0]
-                    .logical_content
-                    .is_some(),
-                expected_projection
-            );
+            let logical = disc.logical_disc.as_ref().unwrap();
+            let mut reader = logical.content.open().unwrap();
+            let mut dst = [42; 3];
+            let result = reader.read_at(7, &mut dst);
+            if form2 {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("sector 0: MODE2 Form 2"));
+                assert_eq!(dst, [42; 3]);
+            } else {
+                assert_eq!(result.unwrap(), 3);
+                assert_eq!(dst, [0x63; 3]);
+            }
         }
     }
 

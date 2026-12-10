@@ -267,11 +267,19 @@ fn cp437_cue_resolves_bin_and_reads_sbi_in_a_cp437_directory() {
         assert_eq!(cd.tracks[0].sector_count, 2);
         assert_eq!(cd.tracks[0].source, source(&path, "données/pisté.bin"));
         assert_reads(cd.tracks[0].encoded_content.open().unwrap().as_mut(), &bin);
+        assert!(disc.logical_disc.is_none());
+        let error = CueDiscDecoder::with_logical_projection(true)
+            .decode(object, &InputIdentity::DiscImage)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("ISO cannot preserve SBI"),
+            "{error}"
+        );
         assert_reads(
-            disc.logical_disc
+            cd.tracks[0]
+                .logical_content
                 .as_ref()
                 .unwrap()
-                .content
                 .open()
                 .unwrap()
                 .as_mut(),

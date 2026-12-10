@@ -176,7 +176,7 @@ def run(work):
     elapsed = time.monotonic() - started
     disc = trace["objects"][0]["decoded"][0]["Disc"]
     require(disc["logical_disc"]["sector_count"] == sectors, str(disc))
-    print(f"validated {sectors} sectors, {sectors*2352} bytes in {elapsed:.2f}s", flush=True)
+    print(f"prepared logical geometry for {sectors} sectors ({sectors*2352} encoded bytes) in {elapsed:.2f}s", flush=True)
 
 
 if __name__ == "__main__":

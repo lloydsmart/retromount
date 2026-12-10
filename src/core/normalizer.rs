@@ -520,6 +520,7 @@ mod tests {
             consumed_sources: vec![],
             cd_disc: None,
             logical_disc: Some(LogicalDisc {
+                sector_compatibility: crate::core::content::SectorCompatibility::ByLayout,
                 media: DiscMedia::Dvd,
                 sector_size: 2048,
                 sector_count: 2,

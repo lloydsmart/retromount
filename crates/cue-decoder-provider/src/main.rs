@@ -6,7 +6,7 @@ use retromount_optical_sidecar as sbi;
 
 use retromount_protocol::native::{
     intake::{OriginalSlice, MAX_NAME},
-    optical::{Action, Projection, Result as Outcome, MAX_TEXT, VALIDATION_SECTORS},
+    optical::{Action, Projection, Result as Outcome, MAX_TEXT},
     serving::{
         brokered::{serve, Call},
         invalid, Kind, Mode, Reply, Request, MAX_READ,
@@ -166,38 +166,6 @@ impl State {
                 )?;
                 Ok(Outcome::VerifiedSbi { disc, sibling, end })
             }
-            Action::VerifyRaw {
-                disc,
-                file,
-                ordinal,
-                projection,
-                first,
-                sectors,
-            } => {
-                let sheet = self.sheet(disc)?;
-                if sheet
-                    .files
-                    .get(file as usize)
-                    .and_then(|f| f.tracks.get(ordinal as usize))
-                    .is_none()
-                {
-                    return Err(invalid());
-                }
-                let end = first
-                    .checked_add(sectors.into())
-                    .filter(|e| *e <= projection.playable)
-                    .ok_or_else(invalid)?;
-                if sectors == 0 || u64::from(sectors) > VALIDATION_SECTORS {
-                    return Err(invalid());
-                }
-                Ok(Outcome::VerifiedRaw {
-                    disc,
-                    file,
-                    ordinal,
-                    end,
-                    logical: raw::validate(call, projection.mode, first, sectors)?,
-                })
-            }
         }
     }
     fn dispatch(&self, call: &Call, request: Request) -> io::Result<(Kind, Vec<u8>)> {
@@ -248,7 +216,20 @@ impl State {
                     .unwrap()
                     .get(&lease)
                     .ok_or_else(invalid)?;
-                return Ok((Kind::Bytes, raw::read(call, projection, offset, count)?));
+                match raw::read(call, projection, offset, count) {
+                    Ok(bytes) => return Ok((Kind::Bytes, bytes)),
+                    Err(error) => {
+                        let Some(sector) = error.get_ref().and_then(|e| {
+                            e.downcast_ref::<retromount_optical_sidecar::raw::SectorError>()
+                        }) else {
+                            return Err(error);
+                        };
+                        Reply::RawSectorError {
+                            sector: sector.sector,
+                            reason: sector.reason.into(),
+                        }
+                    }
+                }
             }
             Request::ReleaseLease { lease } => {
                 self.leases
@@ -277,6 +258,7 @@ fn main() -> io::Result<()> {
         provider,
         limits: Limits::HOST,
         runtime_operations: [
+            RuntimeOp::ReadValidatedRaw,
             RuntimeOp::DecodeScopedCd,
             RuntimeOp::BrokeredReads,
             RuntimeOp::RawProjection,

@@ -895,7 +895,7 @@ adopts the original handle under the existing broker rules.
 ### Scoped track-aware CD decoding
 
 The `decoded_cd` semantic product requires `decode_scoped_cd`,
-`brokered_reads`, `raw_projection`, `lossless` and `original_extent` for the
+`brokered_reads`, `raw_projection`, `read_validated_raw`, `lossless` and `original_extent` for the
 first-party CUE signature. The original extent is the complete CUE object.
 Track grants have independent lengths, provenance and access modes. An
 encoder consumes normalized `cd_tracks` later. The host chooses one decoder
@@ -910,7 +910,6 @@ The ordinary correlated frames, callback ceiling and management lane apply.
 | `parse` | The host supplies the qualified operation, input identity, original offer, naming hint, exact native leaf and intake projection requirement. Dependency zero permits a forward scan of at most 1 MiB of metadata. `parsed` echoes the original extent, file count, sibling-discovery requirement, title, disc number and the creating request ID. The ID names parsed state until `release_export`. |
 | `reference` | The host requests FILE ordinal `file` on that disc. The reply names a relative reference and a positive track count. The host resolves it using the original object and opens its actual random-access grant. |
 | `track` | The request supplies the FILE ordinal, track ordinal and resolved source offer. The reply binds the same disc and ordinals to an encoded source offset, format, sector count, ordered local indexes and both pregaps. The host checks the range against that specific source. |
-| `verify_raw` | The request contains track ordinals, typed projection geometry, first playable sector and batch count. Dependency zero covers only the selected batch, starting at byte zero. The reply echoes the end sector and reports logical compatibility. |
 | `siblings` | The host pages exact native leaf names from the referrer's namespace. The decoder checks consecutive offsets and reports a single optional zero-based selection on the last page. The host uses the original enumerated leaf to obtain content. |
 | `verify_sbi` | The selected sibling, its actual offer, byte offset and window length identify the scan. Each successful reply confirms the same disc, sibling and exclusive end. The host adopts the complete selected grant after all windows succeed. |
 
@@ -946,7 +945,7 @@ complete original grant. Each callback must request a positive count within
 the transfer ceiling and original bounds. The host reserves the transitive
 upstream before dispatch, checks stability around the exchange, and remembers
 a failed callback even if the provider subsequently reports success. The
-sequential scan rules above still govern raw validation and SBI windows.
+sequential scan rules above govern CUE text and SBI metadata.
 
 The `chd` outcome contains a temporary `disc` export equal to its creating
 request ID, the complete `original` slice, `unit`, `logical_bytes` and
@@ -969,3 +968,36 @@ the current read's correlated callback. The host checks backing stability
 even for a cache hit. The ordinary reader, cancel and release frames and
 generation retirement rules apply. The complete original and SBI can be
 published independently of these leases.
+
+### CHD logical CD sectors
+
+H4a requires `read_validated_raw` in both the CUE and CHD decoder signatures
+and serving advertisements. CHD also requires `chd_raw_logical`.
+An older descriptor can be inventoried. A strict pin fails if its decoder
+lacks the required capabilities. Older hosts with a closed runtime-operation
+vocabulary use their matching bundles. The legacy CUE parse field remains
+readable. The host applies intake requirements after canonical adoption.
+
+Preparation checks the map, track extents, pregaps, indexes, auxiliary
+bindings and efficient access. It issues no raw data reads. The former
+`verify_raw` exchange and its scan state have been retired. A CHD raw
+logical read needs one visit to its decoder plus its actual upstream
+dependencies. CUE binds the encoded BIN slice. CHD binds the original
+compressed object directly and declares the projection
+`raw_logical` with the **first playable frame**, playable `sectors` and
+`mode` of `mode1` or `mode2`. Its sole dependency is the original CHD.
+The reply echoes the entire geometry and the checked length
+`sectors * 2048`. Each reader verifies the playable extent against the
+image metadata and validates sync, mode, subheaders and Form 1 semantics
+on reads. A cooked track needs only a checked slice of its `track` view.
+Resource creation, cancellation, callback correlation and release use the
+existing protocol.
+
+Both raw readers return the complete requested range (clamped to EOF).
+If any touched sector fails interpretation, they can return a correlated
+`reply` carrying `{"result":"raw_sector_error","sector":7,"reason":"invalid sync pattern"}`.
+The entire JSON body is limited to 256 bytes. The host accepts this reply
+only on a raw logical lease, for a sector inside the requested range and
+with a nonempty printable ASCII reason. Invalid callbacks take precedence
+over any terminal reply. No partial result is published on a sector error.
+A subsequent read of an independent valid sector can succeed.

@@ -1,5 +1,9 @@
 # Phase 7H3 CUE/BIN decoding and SBI discovery
 
+This report records the H3 implementation. H4a supersedes its eager
+raw-sector scan with metadata-driven preparation and read-time validation.
+[Current optical contract](phase7h4a-optical-semantic-parity.md)
+
 The ninth production bundle, `retromount.cue-decoder`, consumes the established
 `retromount.cue@1` identity. It interprets CUE syntax, selects BIN and SBI
 companions, checks raw sectors and supplies live logical reads. The host

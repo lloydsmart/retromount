@@ -37,7 +37,9 @@
           "requires": [
             "decode_chd",
             "brokered_reads",
-            "chd_projection"
+            "read_validated_raw",
+            "chd_projection",
+            "chd_raw_logical"
           ],
           "guarantees": [
             "lossless",

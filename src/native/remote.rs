@@ -517,6 +517,34 @@ impl Reader for RemoteReader {
                 return Err(error);
             }
             let (_, frame) = terminal?;
+            let raw = matches!(
+                state.export.binding,
+                ReaderBinding::Projection(..)
+                    | ReaderBinding::Chd(_, ChdProjection::RawLogical { .. })
+            );
+            if frame.header.kind == retromount_protocol::native::serving::Kind::Reply {
+                if let Reply::RawSectorError { sector, reason } =
+                    serde_json::from_slice(&frame.body)?
+                {
+                    if raw
+                        && (offset / 2048..=(offset + u64::from(count) - 1) / 2048)
+                            .contains(&sector)
+                        && !reason.is_empty()
+                        && reason.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("raw CD sector {sector}: {reason}"),
+                        ));
+                    }
+                }
+                state.owned.instance.process.stop();
+                return Err(invalid());
+            }
+            if raw && frame.body.len() != count as usize {
+                state.owned.instance.process.stop();
+                return Err(invalid());
+            }
             // The provider's cursor advanced even if this final check fails.
             Ok(state.check_stable(ctx).map(|()| frame.body))
         });

@@ -39,7 +39,7 @@ Provider inventory reads metadata without starting an executable.
 | Profile | Defaults and admission | Consumers |
 | --- | --- | --- |
 | `general` | Local identification, with no forced platform, format or carrier. Cooked ISO decoding needs media context. | Flat, grouped, translated v1 and v2 documents that omit `intake` |
-| `logical-optical` | PS2 and DVD by default. A cooked CD ISO can override the carrier. Every admitted CUE must provide a qualifying single-track, lossless 2048-byte projection. | OPL |
+| `logical-optical` | PS2 and DVD by default. A cooked CD ISO can override the carrier. E3 required a qualifying CUE projection. [H4a](phase7h4a-optical-semantic-parity.md) applies the lossless 2048-byte disc requirement across optical formats. | OPL |
 | `track-optical` | PS1 and CD by default. CD is required for the configured carrier. Decoding retains native bindings, track structure and validated SBI. | DuckStation |
 
 The composer loads the document and its profile, validates typed context and

@@ -131,6 +131,8 @@ pub enum RuntimeOp {
     DecodeScopedCd,
     DecodeChd,
     ChdProjection,
+    ChdRawLogical,
+    ReadValidatedRaw,
     RawProjection,
     RenderFile,
     InlineUtf8,
@@ -267,6 +269,12 @@ impl Signature {
         }
         let basic = self.requires.contains(&RuntimeOp::DecodeOriginal);
         let chd = self.requires.contains(&RuntimeOp::DecodeChd);
+        if self.requires.contains(&RuntimeOp::ReadValidatedRaw) && !(scoped || chd) {
+            return Err("read_validated_raw requires an optical decoder");
+        }
+        if self.requires.contains(&RuntimeOp::ChdRawLogical) && !chd {
+            return Err("chd_raw_logical requires a CHD decoder");
+        }
         if chd
             != matches!(
                 self.output,

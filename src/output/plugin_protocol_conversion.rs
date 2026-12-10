@@ -618,6 +618,7 @@ mod tests {
         let artifact = ArtifactRequest::new(
             ArtifactId::new("disc-1"),
             PlannedArtifactKind::ContentBacked(ContentArtifact::logical_disc(LogicalDisc {
+                sector_compatibility: crate::core::content::SectorCompatibility::ByLayout,
                 media: DiscMedia::Dvd,
                 sector_size: 2048,
                 sector_count: 1,

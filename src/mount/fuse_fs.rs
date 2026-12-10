@@ -136,7 +136,13 @@ impl RetromountFuseFs {
         while filled < window {
             filled += reader
                 .read_at(offset + filled as u64, &mut buf[filled..])
-                .map_err(|_| fuser::Errno::EIO)?;
+                .map_err(|error| {
+                    log::warn!(
+                        "read inode {ino} at {} failed: {error}",
+                        offset + filled as u64
+                    );
+                    fuser::Errno::EIO
+                })?;
         }
         Ok(buf)
     }

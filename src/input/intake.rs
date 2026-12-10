@@ -1,4 +1,5 @@
 //! Typed intake boundary shared by all presentation and mount preparation APIs.
+use crate::native::catalogue::RequiredOpticalView;
 use crate::{
     core::{content::DecodedContent, source::SourceObject},
     input::identify::InputIdentity,
@@ -42,7 +43,7 @@ pub trait IntakeDecoder: Send + Sync {
 
 pub(crate) struct TypedDecoder {
     pub formats: BTreeSet<Contract<InputFormatId>>,
-    pub require_logical: bool,
+    pub required_optical_view: Option<RequiredOpticalView>,
     pub media: Option<crate::core::content::DiscMedia>,
 }
 
@@ -76,7 +77,7 @@ impl IntakeDecoder for TypedDecoder {
                 vec![DecodedContent::Disc(disc)],
             )
         } else if identity == InputIdentity::DiscImage {
-            let (binding, disc) = session.cue_decode(object, identified, self.require_logical)?;
+            let (binding, disc) = session.cue_decode(object, identified)?;
             (
                 DecoderBinding::Native(Box::new(binding)),
                 vec![DecodedContent::Disc(disc)],
@@ -91,10 +92,46 @@ impl IntakeDecoder for TypedDecoder {
             let (binding, decoded) = session.basic_decode(object, recognition)?;
             (DecoderBinding::Native(Box::new(binding)), decoded)
         };
+        if let Some(required) = self.required_optical_view {
+            let DecoderBinding::Native(selected) = &binding;
+            for product in &decoded {
+                if let DecodedContent::Disc(disc) = product {
+                    require_logical_disc(disc, identified, selected, required)?;
+                }
+            }
+        }
         Ok(DecodeOutcome {
             admission: "admitted",
             binding: Some(binding),
             decoded,
         })
     }
+}
+
+pub(super) fn require_logical_disc(
+    disc: &crate::core::content::DecodedDiscContent,
+    id: &crate::input::identity_resolution::Identified,
+    binding: &Binding,
+    required: RequiredOpticalView,
+) -> io::Result<()> {
+    let reason = if let Some(logical) = &disc.logical_disc {
+        if required == RequiredOpticalView::LogicalSectors2048
+            || logical.sector_compatibility == crate::core::content::SectorCompatibility::ByLayout
+        {
+            return Ok(());
+        }
+        "raw sector compatibility is checked on read"
+    } else {
+        disc.cd_disc
+            .as_ref()
+            .and_then(|cd| cd.logical_disc().err())
+            .unwrap_or("disc has no complete logical-sector view")
+    };
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+        "decoder {} for {}@{}: disc lacks the required lossless 2048-byte ISO projection: {reason}",
+        binding.operation.id, id.identity.id, id.identity.major
+    ),
+    ))
 }

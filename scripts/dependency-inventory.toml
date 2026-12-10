@@ -5,6 +5,9 @@ itoa memchr proc-macro2 quote semver serde serde_core serde_derive serde_json sy
 # Independently audited standalone provider packages.
 providers = ["retromount-chd-decoder-provider", "retromount-cue-decoder-provider", "retromount-cooked-iso-provider", "retromount-intake-provider", "retromount-zip-provider", "retromount-filesystem-provider", "retromount-basic-provider", "retromount-logical-iso-provider", "retromount-cue-bin-provider", "retromount-native-chd-provider", "retromount-fixture-provider"]
 
+# The dependency-free optical-sidecar library interprets SBI and raw sectors.
+# Only the CUE and CHD decoder roots may import it.
+
 # Shared JSON wire dependencies for the standalone providers.
 provider = """
 itoa memchr proc-macro2 quote serde serde_core serde_derive serde_json syn
