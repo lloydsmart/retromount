@@ -214,7 +214,6 @@ strict pre-grouping admission, bounded validation, lazy reader ownership and
 complete resource settlement. It is a mandatory Phase 7 completion package,
 not a new input format or deferred consumer expansion.
 
-
 ## 7I. Installed distribution, conformance and final cutover
 
 | Package | Depends on | Acceptance |
