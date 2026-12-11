@@ -116,7 +116,150 @@ Retromount is under active development and progressing through a structured road
 
 ## Getting Started (Linux)
 
-### Prerequisites
+### Authenticate a Linux release
+
+For Ubuntu 24.04 amd64 (glibc 2.39), select a release tag. Use Bash, Git,
+GnuPG, Cosign 3 and a recent authenticated GitHub CLI. The following examples
+share one shell and download directory. The tag authorises the source. Its
+OpenPGP primary fingerprint is `02EBB31CC0032A86C2C0401A1534542E61DC82D3`.
+The trusted verifier and public key come from the repository's protected
+`main`. Sigstore verification uses its public trust roots and GitHub's OIDC
+issuer. [Retromount releases](https://github.com/lloydsmart/retromount/releases)
+
+```bash
+set -euo pipefail
+tag=v0.1.0  # Set to the published tag you intend to use.
+version=${tag#v}
+repo=lloydsmart/retromount
+workflow="$repo/.github/workflows/release.yml"
+ref="refs/tags/$tag"
+issuer=https://token.actions.githubusercontent.com
+identity="https://github.com/$workflow@$ref"
+work=$(mktemp -d)
+git clone --quiet --branch main "https://github.com/$repo.git" "$work/policy"
+git -C "$work/policy" worktree add --quiet --detach "$work/source" "$ref"
+commit=$(git -C "$work/source" rev-parse HEAD)
+(cd "$work/policy" && python3 -B scripts/release-policy/authorize.py \
+    "$tag" "$commit" "$(git rev-parse "$ref")" "$commit")
+
+gh release download "$tag" -R "$repo" -p SHA256SUMS -p SHA256SUMS.sigstore.json
+cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$identity" \
+    --certificate-oidc-issuer "$issuer" SHA256SUMS
+
+verify_one() {
+    test -f "$1" &&
+        awk -v file="$1" '$2 == file {print; count++} END {if (count != 1) exit 1}' SHA256SUMS |
+        sha256sum --strict --check -
+}
+get_verified() {
+    gh release download "$tag" -R "$repo" -p "$1" && verify_one "$1"
+}
+policy=(--repo "$repo" --source-ref "$ref"
+    --source-digest "$commit" --cert-identity "$identity" --cert-oidc-issuer "$issuer"
+    --deny-self-hosted-runners)
+```
+
+### Install the Debian package
+
+```bash
+deb_version=$version
+if [[ ${version%%+*} == *-* ]]; then deb_version=${version/-/\~}; fi
+deb="retromount_${deb_version}_amd64.deb"
+get_verified "$deb"
+sudo apt install "./$deb"
+retromount --version
+```
+
+### Run the relocatable archive
+
+```bash
+archive="retromount-$version-x86_64-unknown-linux-gnu.tar.xz"
+get_verified "$archive"
+mkdir -p "$HOME/opt"
+tar -xJf "$archive" -C "$HOME/opt"
+prefix="$HOME/opt/${archive%.tar.xz}"
+export PATH="$prefix/bin:$PATH"
+retromount --version
+```
+
+Keep the archive's `bin`, `lib` and `share` directories together when moving it.
+
+For either installation, run the following example from a fresh directory.
+
+```bash
+cd "$(mktemp -d)"
+printf 'Retromount example\n' > LICENSE
+retromount providers verify
+retromount inspect LICENSE --presentation flat
+```
+
+The inspect report ends with this tree.
+
+```text
+Output VFS:
+/
+  LICENSE.bin
+```
+
+The host discovers ten providers and 33 catalogue files relative to its
+executable. The distribution manifest under `share/retromount/distribution.json`
+lists component versions, ELF requirements, file modes and SHA-256 hashes.
+Mounting also requires kernel FUSE support and a mount helper.
+
+### Obtain and rebuild the corresponding source
+
+Each installed `share/retromount/distribution.json` records the source
+filename and SHA-256, workspace and lockfile digests, Git revision and
+compiler. On Ubuntu 24.04 amd64, install build-essential, binutils, dpkg-dev,
+python3, gzip and xz-utils. From the release download directory:
+
+```bash
+source_name="retromount-$version-source.tar.gz"
+get_verified "$source_name"
+source_archive=$(realpath "$source_name")
+tar -xzf "$source_archive"
+workspace="${source_archive%.tar.gz}/workspace"
+RUSTUP_TOOLCHAIN=$(cat "$workspace/scripts/release-builder/rust-version")
+export RUSTUP_TOOLCHAIN
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --component rust-src,rust-docs
+python3 -B "$workspace/scripts/package_linux.py" "$PWD/rebuilt" --rebuild "$source_archive"
+```
+
+The build uses a fresh extraction, empty Cargo home and target directory, and
+offline Cargo resolution. For development, edit the extracted `workspace/`
+and run Cargo there with `--locked --offline`. Its parent supplies the Cargo
+source-replacement config and versioned crate directories. The manifest's
+`rustc_verbose` commit hash identifies the corresponding `library/` revision
+in the Rust repository. [Rust compiler and standard library](https://github.com/rust-lang/rust)
+
+### Verify the SBOM and build provenance
+
+The manifest signature authenticates the four checksums. GitHub's build
+attestation binds the files to a workflow, source ref and revision. Verify
+the specific artifact before using it. Substitute the archive or source
+filename for the Debian filename as needed.
+
+```bash
+sbom="retromount-$version-sbom.cdx.json"
+get_verified "$sbom"
+gh attestation verify "$sbom" "${policy[@]}"
+gh attestation verify "$deb" "${policy[@]}" --predicate-type https://slsa.dev/provenance/v1
+gh attestation verify "$deb" "${policy[@]}" --predicate-type https://cyclonedx.org/bom --format json |
+    jq -e --slurpfile bom "$sbom" 'any(.[]; .verificationResult.statement.predicate == $bom[0])'
+gh release download "$tag" -R "$repo" -p build-evidence.json
+gh attestation verify build-evidence.json "${policy[@]}"
+```
+
+Use `provenance.sigstore.json` or `sbom-attestation.sigstore.json` with the
+matching `gh attestation verify --bundle FILE` command to check downloaded
+bundles. The commands above fetch attestations for the current repository.
+Independent reproduction runs both builds from the verified source revision
+and compares the resulting bytes. From the tag checkout run
+`bash scripts/reproduce_distribution.sh target/reproduction` with Docker and
+the pinned toolchain. Compare its five output digests with the attested evidence.
+[Release environment and reproducibility](docs/roadmap/phase7i1-installed-distribution.md#release-sbom-and-independent-builds)
+
+### Build and stage a development checkout
 
 You need Git, a C compiler/linker, and [Rustup](https://rustup.rs/). This
 repository's `rust-toolchain.toml` selects the current stable Rust toolchain;
@@ -137,8 +280,6 @@ pure-Rust mount path, so libfuse development headers and `pkg-config` are not
 required. If FUSE is installed but `/dev/fuse` is absent, load the kernel module
 with `sudo modprobe fuse`.
 
-### Clone and build
-
 ```bash
 git clone https://github.com/lloydsmart/retromount.git
 cd retromount
@@ -146,8 +287,8 @@ python3 -B scripts/stage_dev.py --cargo-provider
 ```
 
 Rustup reads `rust-toolchain.toml` and installs stable Rust if necessary.
-
-### Run a verified example
+For a standalone development prefix including the inline fixture, run
+`python3 -B scripts/stage_dev.py /tmp/retromount-dev` with a fresh path.
 
 Inspect the tracked `LICENSE` file with the flat presentation:
 

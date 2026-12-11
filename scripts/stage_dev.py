@@ -47,22 +47,37 @@ STANDARD_ASSETS = (
 )
 
 
-def build_binary(name, timeout=None):
+def build_binary(name, timeout=None, *, release=False, artifacts=None):
     output = subprocess.check_output(
         ["cargo", "build", "--locked", "-p", name, "--bin", name,
-         "--message-format=json-render-diagnostics"], cwd=ROOT, text=True, timeout=timeout,
+         *(["--release"] if release else []), "--message-format=json-render-diagnostics"], cwd=ROOT, text=True, timeout=timeout,
     )
     # Cargo reports the actual executable even with a custom target directory.
+    executable = None
     for line in output.splitlines():
         artifact = json.loads(line)
+        if artifacts is not None and artifact["reason"] in {"compiler-artifact", "build-script-executed"}:
+            artifacts.append(artifact)
         if artifact.get("executable") and artifact["target"]["name"] == name:
-            return Path(artifact["executable"])
+            executable = Path(artifact["executable"])
+    if executable is not None:
+        return executable
     raise RuntimeError(f"Cargo did not report the {name} executable")
 
 
 PROVIDERS = Path("lib/retromount/providers")
-PRODUCTION_BUNDLES = {"chd-decoder": "chd-decoder-provider", "cue-decoder": "cue-decoder-provider", "cooked-iso": "cooked-iso-provider", "intake": "intake-provider", "zip": "zip-provider", "filesystem": "filesystem-provider", "basic-files": "basic-provider", "logical-iso": "logical-iso-provider",
-                      "cue-bin": "cue-bin-provider", "native-chd": "native-chd-provider"}
+PRODUCTION_BUNDLES = {
+    "chd-decoder": "chd-decoder-provider",
+    "cue-decoder": "cue-decoder-provider",
+    "cooked-iso": "cooked-iso-provider",
+    "intake": "intake-provider",
+    "zip": "zip-provider",
+    "filesystem": "filesystem-provider",
+    "basic-files": "basic-provider",
+    "logical-iso": "logical-iso-provider",
+    "cue-bin": "cue-bin-provider",
+    "native-chd": "native-chd-provider",
+}
 
 
 def host_target(host, timeout):
@@ -71,10 +86,10 @@ def host_target(host, timeout):
     ))["target"]
 
 
-def install_providers(provider_root, target, timeout=None):
+def install_providers(provider_root, target, timeout=None, build=build_binary):
     for bundle, crate in PRODUCTION_BUNDLES.items():
         descriptor = json.loads((ROOT / "crates" / crate / "provider.json").read_text())
-        executable = build_binary(descriptor["executable"], timeout)
+        executable = build(descriptor["executable"], timeout)
         descriptor.update(target=target, executable=executable.name)
         install_bundle(provider_root / bundle, descriptor, executable)
 
@@ -100,41 +115,42 @@ def install_bundle(bundle, descriptor, executable):
             pending.rename(bundle)
 
 
-def stage(prefix, timeout=None):
-    if prefix.exists() or prefix.is_symlink():
-        raise FileExistsError(f"Development prefix must be fresh: {prefix}")
-    bundle = Path("lib/retromount/providers/inline-fixture")
-    catalog = Path("share/retromount/catalog/presentations")
-    host = build_binary("retromount", timeout)
-    # Ask the actual compiled host for its target (including the libc ABI).
-    target = host_target(host, timeout)
-    descriptor = json.loads((ROOT / "crates/fixture-provider/provider.json").read_text())
-    descriptor["target"] = target
-    files = [
-        (ROOT / "crates/fixture-provider/catalog/inputs/synthetic-format.json",
-         catalog.parent / "inputs/synthetic-format.json", 0o644),
-        (ROOT / "crates/fixture-provider/catalog/representations/wrapped-bytes.json",
-         catalog.parent / "representations/wrapped-bytes.json", 0o644),
-        (ROOT / "crates/fixture-provider/catalog/representations/primary-list.json",
-         catalog.parent / "representations/primary-list.json", 0o644),
-        (ROOT / "crates/fixture-provider/catalog/representations/split-set.json",
-         catalog.parent / "representations/split-set.json", 0o644),
-        (host, Path("bin/retromount"), 0o755),
-        (build_binary("retromount-fixture-provider", timeout), bundle / "retromount-fixture-provider", 0o755),
-        *((ROOT / "catalog" / name, catalog.parent / name, 0o644) for name in STANDARD_ASSETS),
-    ]
+CATALOG = Path("share/retromount/catalog")
 
-    prefix.mkdir()  # Exclusive creation, including when two stagers race.
+
+def install_file(source, destination, mode=0o644):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    destination.chmod(mode)
+
+
+def stage_standard(prefix, timeout=None, build=build_binary):
+    """Create a fresh prefix with the common host, bundles and catalogue."""
+    prefix.mkdir()
     try:
-        install_providers(prefix / PROVIDERS, target, timeout)
-        for source, relative, mode in files:
-            destination = prefix / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
-            destination.chmod(mode)
-        metadata = prefix / bundle / "provider.json"
-        metadata.write_text(json.dumps(descriptor, indent=2) + "\n", encoding="utf-8")
-        metadata.chmod(0o644)
+        host = build("retromount", timeout)
+        target = host_target(host, timeout)
+        install_file(host, prefix / "bin/retromount", 0o755)
+        install_providers(prefix / PROVIDERS, target, timeout, build)
+        for name in STANDARD_ASSETS:
+            install_file(ROOT / "catalog" / name, prefix / CATALOG / name)
+        return target
+    except BaseException:
+        shutil.rmtree(prefix)
+        raise
+
+
+def stage(prefix, timeout=None):
+    target = stage_standard(prefix, timeout)
+    try:
+        fixture = ROOT / "crates/fixture-provider"
+        descriptor = json.loads((fixture / "provider.json").read_text())
+        executable = build_binary(descriptor["executable"], timeout)
+        descriptor.update(target=target, executable=executable.name)
+        install_bundle(prefix / PROVIDERS / "inline-fixture", descriptor, executable)
+        for name in ("inputs/synthetic-format.json", "representations/wrapped-bytes.json",
+                     "representations/primary-list.json", "representations/split-set.json"):
+            install_file(fixture / "catalog" / name, prefix / CATALOG / name)
     except BaseException:
         shutil.rmtree(prefix)
         raise

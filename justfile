@@ -103,14 +103,12 @@ trace: dev-provider
 # Packaging
 # ------------------------------------------------
 
-# Build a Debian package (requires cargo-deb)
-deb:
-    cargo deb -p retromount
+# Build the complete Debian package, relocatable archive and checksums
+package:
+    python3 -B scripts/package_linux.py target/distribution
 
-# Build release binary and Debian package
-release-deb:
-    just release
-    cargo deb -p retromount --no-build
+alias deb := package
+alias release-deb := package
 
 
 # ------------------------------------------------
