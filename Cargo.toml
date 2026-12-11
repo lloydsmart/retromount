@@ -3,6 +3,9 @@ members = ["crates/retromount-protocol", "crates/fixture-provider", "crates/basi
 default-members = ["."]
 resolver = "2"
 
+[patch.crates-io]
+zip = { path = "crates/zip-provider/vendor/zip-9.9.0" }
+
 [package]
 name = "retromount"
 version = "0.1.0"

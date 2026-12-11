@@ -92,6 +92,7 @@ def measured_disc(host, work, path, backing, sectors, env):
             start = time.monotonic()
             with (root / "CD" / (path.stem + ".iso")).open("rb", buffering=0) as stream:
                 latest = log_text(err)
+                require(not source_reads(latest[len(trace):], backing), ("open read source", backing))
                 monitor.check("open", time.monotonic() - start, latest[len(trace):])
                 trace = latest
                 for label, offset, size in [("first", 8*2048-7, 19), ("distant", 170003*2048+17, 31),
