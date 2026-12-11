@@ -42,31 +42,6 @@ windows-sys = { version = "0.101", features = ["Win32_System_Pipes", "Win32_Stor
 zip = "9"
 tempfile = "3.27"
 
-[package.metadata.deb]
-maintainer = "Lloyd Smart [lloydsmart@users.noreply.github.com](mailto:lloydsmart@users.noreply.github.com)"
-copyright = "2026, Lloyd Smart"
-license-file = ["LICENSE", "4"]
-depends = "$auto, fuse"
-section = "utils"
-priority = "optional"
-assets = [
-    [
-        "target/release/retromount",
-        "usr/bin/",
-        "755",
-    ],
-    [
-        "README.md",
-        "usr/share/doc/retromount/",
-        "644",
-    ],
-    [
-        "retromount.yaml.example",
-        "usr/share/doc/retromount/examples/",
-        "644",
-    ],
-]
-
 [features]
 default = []
 

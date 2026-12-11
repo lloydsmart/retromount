@@ -245,14 +245,6 @@ jobs:
           RUSTC_WRAPPER: sccache
         run: cargo build --locked -p retromount --bin retromount --release --all-features --verbose
 
-      - name: Upload Linux release target artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: target-release-linux
-          path: target/release/retromount
-          if-no-files-found: error
-          retention-days: 1
-
       - name: sccache stats
         if: always()
         run: sccache --show-stats

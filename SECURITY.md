@@ -76,7 +76,7 @@ I will acknowledge receipt within **48 hours** and provide a timeline for a fix.
 ## Security Updates
 
 - Patches are released as new versions on GitHub.
-- All releases are GPG-signed (Key ID: `1534542E61DC82D3`).
+- Release tags are GPG-signed (Key ID: `1534542E61DC82D3`).
 
 ---
 
@@ -103,13 +103,11 @@ I will acknowledge receipt within **48 hours** and provide a timeline for a fix.
 
 ---
 
-## GPG-Signed Releases
+## Release verification
 
-Verify releases with:
-
-```bash
-gpg --verify retromount-vX.Y.Z.tar.gz.asc
-```
+The maintainer authorises release tags with OpenPGP. The release workflow
+signs the checksums with GitHub OIDC and attests the built artifacts.
+[Verify a release](README.md#authenticate-a-linux-release)
 
 ---
 

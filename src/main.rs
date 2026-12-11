@@ -24,6 +24,10 @@ fn main() -> Result<(), RetromountError> {
     env_logger::init();
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
+        [flag] if flag == "--version" => {
+            println!("retromount {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         [] => run_configured_views(Path::new("retromount.yaml"), false),
         [flag, file] if flag == "--config" => run_configured_views(Path::new(file), true),
         [cmd, rest @ ..] if cmd == "providers" => Ok(native_cli::run(rest)?),
@@ -33,7 +37,7 @@ fn main() -> Result<(), RetromountError> {
             run_command(cmd, Path::new(input), rest)
         }
         _ => Err(invalid(concat!(
-            "usage: retromount [--config FILE] | providers <inventory|verify> | ",
+            "usage: retromount [--config FILE] | --version | providers <inventory|verify> | ",
             "inspect INPUT | phase3-preview INPUT | mount INPUT MOUNTPOINT ",
             "[--presentation NAME|FILE] [--catalogue-root DIR]"
         ))),

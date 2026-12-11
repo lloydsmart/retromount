@@ -2,75 +2,168 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
 concurrency:
-  group: release-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
-    env:
-      SCCACHE_GHA_ENABLED: "on"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+  authorize:
+    if: github.repository == 'lloydsmart/retromount' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      tag_oid: ${{ steps.tag.outputs.tag_oid }}
+      version: ${{ steps.tag.outputs.version }}
+      policy: ${{ steps.tag.outputs.policy }}
+    steps:
+      - name: Load policy from protected main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify signed tag, candidate checkout and protected branch
+        id: tag
+        env:
+          AFTER: ${{ github.event.after }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/lloydsmart/retromount/branches/main --jq .protected | grep -Fx true
+          policy=$(git rev-parse HEAD)
+          git fetch --no-tags origin "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$(git rev-parse "$GITHUB_REF")"
+          git worktree add --detach "$RUNNER_TEMP/candidate" FETCH_HEAD
+          candidate=$(git -C "$RUNNER_TEMP/candidate" rev-parse HEAD)
+          git diff --exit-code "$policy" "$candidate" -- .github/workflows/release.yml .github/workflows/package-linux.yml
+          python3 -B scripts/release-policy/authorize.py "$GITHUB_REF_NAME" "$GITHUB_SHA" "$AFTER" "$candidate" >> "$GITHUB_OUTPUT"
+          echo "policy=$policy" >> "$GITHUB_OUTPUT"
 
+  audit:
+    needs: authorize
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+          ref: ${{ needs.authorize.outputs.policy }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: policy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          shared-key: "retromount-release"
+          ref: ${{ needs.authorize.outputs.commit }}
+          persist-credentials: false
+          path: source
+      - working-directory: source
+        run: bash ../policy/scripts/release-policy/audit.sh
 
-      - name: Install sccache
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
+  package:
+    needs: authorize
+    uses: ./.github/workflows/package-linux.yml
+    with:
+      release_commit: ${{ needs.authorize.outputs.commit }}
+
+  authenticate:
+    needs: [authorize, audit, package]
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.authorize.outputs.version }}
+      COMMIT: ${{ needs.authorize.outputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          crate: sccache
-          version: "0.17.0"
-          locked: false
-
-      - name: Configure sccache
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+          ref: ${{ needs.authorize.outputs.policy }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          script: |
-            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '')
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '')
-
-      - name: Install cargo-deb
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
+          name: retromount-linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          crate: cargo-deb
-          version: "^2"
-          locked: false
-
-      - name: Build release
+          name: retromount-build-evidence
+          path: dist
+      - name: Validate the exact asset set and identify attestation subjects
+        id: assets
+        run: |
+          python3 -B scripts/release_integrity.py validate dist "$VERSION" "$COMMIT"
+          deb=$(find dist -maxdepth 1 -name '*.deb')
+          archive=$(find dist -maxdepth 1 -name '*.tar.xz')
+          echo "deb=$deb" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - run: bash scripts/release-policy/install-cosign.sh
+      - name: Sign validated checksums with GitHub OIDC
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - name: Attest provenance for the distribution and comparison evidence
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.assets.outputs.deb }}
+            ${{ steps.assets.outputs.archive }}
+            dist/retromount-${{ env.VERSION }}-source.tar.gz
+            dist/retromount-${{ env.VERSION }}-sbom.cdx.json
+            dist/SHA256SUMS
+            dist/build-evidence.json
+      - name: Attest the validated CycloneDX document for both binary packages
+        id: sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          sbom-path: dist/retromount-${{ env.VERSION }}-sbom.cdx.json
+          subject-path: |
+            ${{ steps.assets.outputs.deb }}
+            ${{ steps.assets.outputs.archive }}
+      - name: Verify signature, attestation subjects, predicates and identities
         env:
-          RUSTC_WRAPPER: sccache
-        run: cargo build --locked -p retromount --bin retromount --release --all-features --verbose
-
-      - name: Build Debian package
-        env:
-          RUSTC_WRAPPER: sccache
-        run: cargo deb -p retromount --no-build
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM: ${{ steps.sbom.outputs.bundle-path }}
+        run: |
+          cp "$PROVENANCE" dist/provenance.sigstore.json
+          cp "$SBOM" dist/sbom-attestation.sigstore.json
+          bash scripts/release-policy/verify.sh "$VERSION" "$COMMIT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: target/debian/*.deb
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: authenticated-release
+          path: dist/
+          if-no-files-found: error
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
+  publish:
+    needs: [authorize, authenticate]
+    runs-on: ubuntu-24.04
+    environment: release-publication
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.authorize.outputs.policy }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: authenticated-release
+          path: dist
+      - run: bash scripts/release-policy/install-cosign.sh
+      - name: Reverify assets, attach to existing tag, check draft bytes and publish
+        env:
+          VERSION: ${{ needs.authorize.outputs.version }}
+          OID: ${{ needs.authorize.outputs.tag_oid }}
+          COMMIT: ${{ needs.authorize.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/release-policy/verify.sh "$VERSION" "$COMMIT"
+          python3 -B scripts/publish_release.py dist "$VERSION" "$OID" "$COMMIT"

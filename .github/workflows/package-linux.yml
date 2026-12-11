@@ -2,17 +2,15 @@ name: Package Linux
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_commit:
+        type: string
+        required: true
+  pull_request:
+    branches: [develop, main]
   push:
-    branches: [ "main" ]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rustfmt.toml'
-      - 'clippy.toml'
-      - '.github/workflows/package-linux.yml'
+    branches: [main]
 
 concurrency:
   group: package-linux-${{ github.ref }}
@@ -25,65 +23,59 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  package-deb:
-    name: Build Debian package
-    runs-on: ubuntu-latest
+  package:
+    name: Package and exercise the installed distribution
+    runs-on: ubuntu-24.04
     env:
-      SCCACHE_GHA_ENABLED: "on"
-      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+      EXPECTED_COMMIT: ${{ inputs.release_commit || github.sha }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.EXPECTED_COMMIT }}
+          persist-credentials: false
+
+      - name: Check source revision and select the release compiler
+        id: rust
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          echo "version=$(cat scripts/release-builder/rust-version)" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=$(cat scripts/release-builder/rust-version)" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: rust-docs, rust-src
 
-      - name: Restore Rust cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          shared-key: "retromount-package-deb"
+      - name: Exercise release policy with disposable keys and local draft fixtures
+        run: /usr/bin/python3 -B scripts/test_release_policy.py
 
-      - name: Install sccache
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
-        with:
-          crate: sccache
-          version: "0.17.0"
-          locked: false
+      - name: Build twice from independently assembled corresponding source
+        run: GITHUB_SHA="$EXPECTED_COMMIT" bash scripts/reproduce_distribution.sh target/reproduction
 
-      - name: Configure sccache
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '')
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '')
+      - name: Validate release SBOM against the official CycloneDX schema
+        run: bash scripts/validate_release_sbom.sh target/reproduction/first/dist/*-sbom.cdx.json
 
-      - name: Install cargo-deb
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
-        with:
-          crate: cargo-deb
-          version: "^2"
-          locked: false
+      - name: Exercise relocated archive and clean Debian installation
+        run: |
+          docker run --rm --env "GITHUB_SHA=$EXPECTED_COMMIT" \
+            --mount "type=bind,src=$PWD/target/reproduction/first/dist,dst=/dist,readonly" \
+            --mount "type=bind,src=$PWD/scripts/verify_distribution.py,dst=/verify_distribution.py,readonly" \
+            --mount "type=bind,src=$PWD/scripts/test_distribution.sh,dst=/test_distribution.sh,readonly" \
+            ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b bash /test_distribution.sh
 
-      - name: Build release binary
-        env:
-          RUSTC_WRAPPER: sccache
-        run: cargo build --locked -p retromount --bin retromount --release --all-features --verbose
-
-      - name: Build Debian package
-        env:
-          RUSTC_WRAPPER: sccache
-        run: cargo deb -p retromount --no-build
-
-      - name: Upload Debian artifact
+      - name: Upload verified distributions, source, SBOM and checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: retromount-deb
-          path: target/debian/*.deb
+          name: retromount-linux
+          path: target/reproduction/first/dist/
           if-no-files-found: error
 
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
+      - name: Retain structured build evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: retromount-build-evidence
+          path: target/reproduction/build-evidence.json
+          if-no-files-found: error
