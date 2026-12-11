@@ -31,7 +31,7 @@ def violations(tree, policy, protocol_dir):
         depth, package = line.split("|", 1)
         depth = int(depth)
         # Cargo appends a source in parentheses for local/Git/alternate-registry
-        # packages. Only the workspace's public protocol is an allowed local edge.
+        # packages. Local edges must match their reviewed owner and path.
         name, version_and_source = package.removesuffix(" (proc-macro)").split(" ", 1)
         _, _, source = version_and_source.partition(" ")
         del path[depth:]
@@ -52,6 +52,9 @@ def violations(tree, policy, protocol_dir):
             allowed = policy["protocol"]
         elif member == "retromount-zip-provider" and branch == "zip":
             allowed = policy.get("zip", set())
+            vendor = protocol_dir.parent / "zip-provider/vendor/zip-9.9.0"
+            if depth == 1 and package == f"zip v9.9.0 ({vendor})":
+                source = ""
         elif member == "retromount-chd-decoder-provider" and branch == "chd":
             allowed = policy.get("chd", set())
         elif member in PROVIDERS:

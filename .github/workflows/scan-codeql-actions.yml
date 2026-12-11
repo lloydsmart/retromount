@@ -8,8 +8,6 @@ on:
       - '.github/workflows/**'
   pull_request:
     branches: [ "main", "develop" ]
-    paths:
-      - '.github/workflows/**'
   schedule:
     - cron: '41 0 * * 0' # Weekly at 00:41 UTC
 

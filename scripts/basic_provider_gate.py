@@ -102,13 +102,13 @@ def log_text(stream):
 
 
 @contextmanager
-def mounted(host, source, layout, work, env):
+def mounted(host, source, layout, work, env, *options):
     mountpoint = work / "mnt"
     mountpoint.mkdir(exist_ok=True)
     helper = shutil.which("fusermount3") or shutil.which("fusermount")
     require(helper, "missing FUSE unmount helper")
     start = time.monotonic()
-    with host_process([host, "mount", source, mountpoint, "--presentation", layout], work, env) as (proc, _, err):
+    with host_process([host, "mount", source, mountpoint, "--presentation", layout, *options], work, env) as (proc, _, err):
         try:
             while not mountpoint.is_mount():
                 require(proc.poll() is None and time.monotonic() - start < 30, log_text(err))

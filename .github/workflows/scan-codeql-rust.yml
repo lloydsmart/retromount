@@ -12,12 +12,6 @@ on:
       - '.github/workflows/scan-codeql-rust.yml'
   pull_request:
     branches: [ "main", "develop" ]
-    paths:
-      - '**/*.rs'
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/scan-codeql-rust.yml'
   schedule:
     - cron: '36 0 * * 0' # Weekly at 00:36 UTC
 

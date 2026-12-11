@@ -33,6 +33,12 @@ class BoundaryTests(unittest.TestCase):
         for root in [HOST, PROTOCOL, FIXTURE]:
             self.assertEqual(len(self.check(f"0|{root} v1", "1|zip v9", "2|codec v1")), 2)
         self.assertTrue(self.check(f"0|{zip_provider} v1", "1|codec v1"))
+        vendor = self.protocol_dir.parent / "zip-provider/vendor/zip-9.9.0"
+        edge = f"1|zip v9.9.0 ({vendor})"
+        self.assertFalse(self.check(f"0|{zip_provider} v1", edge, "2|codec v1"))
+        self.assertTrue(self.check(f"0|{HOST} v1", edge))
+        self.assertTrue(self.check(f"0|{zip_provider} v1", "1|zip v9.9.0 (/elsewhere)"))
+        self.assertTrue(self.check(f"0|{zip_provider} v1", edge, "2|codec v1 (/elsewhere)"))
         self.assertTrue(self.check(f"0|{HOST} v1", "1|serde v1", "2|codec v1"))
 
     def test_chd_codec_edge_is_exclusive(self):

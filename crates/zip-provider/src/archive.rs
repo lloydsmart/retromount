@@ -1,5 +1,6 @@
 //! Stream the central directory once. Retain codec metadata only for replayable
 //! entries. A replay borrows immutable metadata and its own broker cursor.
+use crate::Cursor;
 use retromount_protocol::native::{
     container::{lookup_key, Backing, Member, Page, Query},
     serving::{invalid, Mode},
@@ -9,7 +10,9 @@ use std::{
     collections::BTreeMap,
     io::{self, Read, Seek},
 };
-use zip::{read::OwnedZipFileEntry, unstable::read::ZipIterable, CompressionMethod};
+use zip::{
+    read::OwnedZipFileEntry, unstable::read::ZipIterable, CompressionMethod, HasZipMetadata,
+};
 
 pub struct Entry {
     pub member: Member,
@@ -39,13 +42,16 @@ fn parent(key: &str) -> &str {
 }
 
 impl Index {
-    pub fn parse<R: Read + Seek>(directory: R, mut body: R, archive_len: u64) -> io::Result<Self> {
+    pub fn parse(directory: Cursor, mut body: Cursor, archive_len: u64) -> io::Result<Self> {
         let mut archive = ZipIterable::try_new(directory, Default::default())?;
         if archive.len() > MAX_OBJECTS {
             return Err(io::Error::other("too many ZIP entries"));
         }
+        let directory_size = archive.central_directory_size().min(MAX_NAME_BYTES as u64);
         let files = archive.files()?;
         let directory_start = files.reader_mut().stream_position()?;
+        files.reader_mut().read_ahead =
+            directory_start..directory_start.saturating_add(directory_size);
         let mut entries = BTreeMap::new();
         let mut extents = Vec::new();
         let mut metadata = 0usize;
@@ -209,15 +215,16 @@ impl Index {
         id: u32,
         offset: u64,
         count: u32,
-        mut archive: impl Read + Seek,
+        mut archive: Cursor,
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<Vec<u8>> {
         let entry = self.entries.get(id as usize).ok_or_else(invalid)?;
         let count = u64::from(count).min(entry.member.length.saturating_sub(offset)) as usize;
-        let mut file = entry
-            .codec
-            .as_ref()
-            .ok_or_else(invalid)?
+        let codec = entry.codec.as_ref().ok_or_else(invalid)?;
+        // data_start was populated while validating this entry during bind.
+        let start = codec.get_metadata().data_start(&mut archive)?;
+        archive.read_ahead = stored_extent(start, codec.compressed_size(), self.archive_len)?;
+        let mut file = codec
             .as_ref()
             .with_reader(&mut archive, Default::default())?;
         if count == 0 {

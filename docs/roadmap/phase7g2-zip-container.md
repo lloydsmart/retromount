@@ -64,16 +64,216 @@ contains three variable fields with 16-bit lengths. Parsing holds at most
 one such temporary record before charging its complete wire length. A record
 crossing the central-directory budget fails the bind. The provider also
 bounds the number of retained records, sorted
-lookup keys, sibling ordinals and temporary extent pairs. Two 64 KiB archive
-windows serve enumeration. A replay uses one window, codec state, an 8 KiB
-skip buffer and at most 64 KiB of reply data. No decompressed member cache
-or disc image intermediate is created.
+lookup keys, sibling ordinals and temporary extent pairs. The H5.3 provider
+reads local headers on demand and buffers the selected central directory in
+windows of up to 64 KiB. A replay uses one window within the member's
+compressed extent, codec state, an 8 KiB skip buffer and at most 64 KiB of
+reply data.
 
 The scaling regression prepares 145 compressed ROMs with an export budget
 of **one** and reads members across the first, second and third pages.
 The unchanged default is 128 exports per endpoint. Each ZIP process admits
 at most four indexes, including parsers in flight, and 256 open leases.
 Application work and the serial release lane have independent limits.
+
+### H5.3 preparation reads
+
+The H5 audit fixture has a 30-byte fixed header, the eight-byte name
+`Game.iso`, 32,768 stored bytes, a 54-byte central directory and a 22-byte
+end-of-central-directory record (EOCD). At baseline `4cf9e6c`, two
+independent reads brought member data into the indexer. The ZIP library
+requested the final 1,024 bytes to search for the EOCD. The provider fetched
+the remainder of the archive when the library asked for the fixed local
+header at offset zero. Inspect, preview, configured preparation and live
+mount produced the same physical reads.
+
+| Operation | Library or consumer request | Baseline backing reads | H5.3 backing reads |
+| --- | --- | --- | --- |
+| EOCD search and parse | A reverse-search window, then the fixed 22-byte record | [31858, 32882) with 948 payload bytes | [32860, 32882), with the parse served from that window |
+| Directory discovery and traversal | Four signature bytes at 32806, the 46-byte fixed record there, then eight filename bytes at 32852 | Served from the search window | [32806, 32810), [32810, 32860) |
+| Local data start | [0, 30), then seek past the name and local extra fields | [0, 32882) | [0, 30) |
+| Input recognition | Member [0, 8) | [38, 46) | [38, 46) |
+| First open | Allocate the reader | Zero bytes | Zero bytes |
+| Positioned reads | 17 bytes at 12285, 23 at 32759, four at EOF | [12323, 12340), [32797, 32806), zero bytes | Same offsets and bytes |
+
+The original 2 MiB control read 65,498 distinct payload bytes in the
+local-header refill and 948 at the tail. Eight recognition bytes repeated
+part of the first refill. The repaired control transfers eight payload bytes
+in total.
+
+| Fixture | ZIP metadata bytes, before → after | Member bytes transferred, before → after | ZIP bind callbacks, before → after | All backing reads, before → after | Live preparation, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 32 KiB stored ISO | 190 → 106 | 33,724 → 8 | 2 → 4 | 3 → 5 | 169 → 162 ms |
+| 2 MiB stored ISO | 114 → 106 | 66,454 → 8 | 2 → 4 | 3 → 5 | 135 → 159 ms |
+| 80 stored ROMs, one empty member and one directory | 92,760 → 89,955 | 324,079 → 640 | 8 → 86 | 88 → 166 | 1,235 → 1,391 ms |
+
+These Linux debug-build timings are single observations. Byte totals include
+repeated transfers. The collection has an 87,473-byte directory with entry
+comments and extra fields. Its 86 bind callbacks cover the EOCD, a directory
+signature, two directory refills and 82 fixed local headers. Recognition adds
+80 independent eight-byte reads.
+
+**Dependency patch.** The upstream 9.9.0 iterable constructor always starts
+the backwards finder with a 1,024-byte window. Its configuration exposes
+archive offset detection only. The vendored copy starts that finder in the
+last 22 bytes and exposes the selected directory's declared size to bound
+read-ahead. A missed signature resumes the existing 1,024-byte reverse
+windows with three bytes of overlap. The existing comment-length search
+limit and candidate validation still apply. The displaced ZIP64 candidate
+order and remaining forward searches are described below.
+[Upstream iterable reader](https://github.com/zip-rs/zip2/blob/14ded2960736eac53da02675114679892cf686b3/src/read/zip_iterable.rs)
+
+The source, manifest, README and MIT license come from the published
+`zip-9.9.0` crate, SHA-256
+`07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9`.
+The Rust changes are in `read/{magic_finder,zip_iterable,zip_archive}.rs`
+and `format/{mod,find_central_directory}.rs`. The vendored
+README adds two blank lines for Markdown lint. The boundary gate checks the
+exact local codec path under the ZIP provider.
+
+**Comment overlap.** A reverse window can reach member bytes while locating
+a variable-length comment. With the ZIP64 gate's 1-byte and 1,022-byte
+comments, the window containing the signature touches 871 payload bytes in
+each fixture. A 65,535-byte comment takes 73 source reads and touches zero
+payload bytes during discovery. An unprefixed, commentless ZIP64 control
+also requires zero member bytes for discovery. The gate accounts for the
+signature window separately from recognition and rejects a local-header
+refill into a payload.
+
+**Companions and replay.** In the stored CUE/BIN fixture, preparation reads
+the eight-byte prefix of each member and the 74-byte cue sheet. The stored
+CHD fixture reads 605 bytes of recognition, header, map and track metadata,
+with zero compressed hunks touched. Each range matches the corresponding
+loose collection member. Compressed ROM recognition can consume buffered
+codec input. The mixed fixture reads the 1,098-byte Deflate extent and eight
+bytes from its adjacent stored ROM. Stored slices retain their host-backed
+positioned reads after ZIP provider exit. Replay seeks and cancellation
+checks still run through the leased provider.
+
+The installed ZIP gate derives payload boundaries from Python's directory
+reader and the name and extra lengths in the physical local headers. It
+checks source trace presence, metadata-search overlap, recognition, first
+open, positioned data, EOF and lease settlement. H5 requires separate final
+architectural verification before Phase 7I.
+
+#### H53-R01 displaced footers
+
+A ZIP64 locator stores an offset relative to the archive. After prepending
+64 KiB, that offset can point before the first member. Upstream 9.9.0
+indexes signatures from that offset to the physical locator and tries the
+records ending there in ascending offset order. Its 1,024-byte search
+windows bound individual reads. The total forward search grows with the
+displacement.
+
+For automatic offset detection, the vendored finder tries the declared
+offset first. If that fails, it tries the 56-byte fixed record immediately
+preceding the locator, provided it lies beyond the declared offset. It
+passes the candidate through the existing signature, exact length, disk,
+count and offset checks. Directory and member validation follow as before.
+R01 retained the ascending search for displaced extensible records after
+a failed fixed probe. The discovery budget below now limits that search.
+
+This order is an explicit interpretation decision. When a displaced fixed
+record and an earlier extensible record both validate and end at the same
+locator, the fixed record now wins. Upstream preferred the earlier record.
+The installed gate distinguishes those cases by reading an empty archive
+with two candidate positions. It also checks declared-offset priority, a
+valid extensible fallback and rejection of a lone wrong-length candidate.
+
+| Stored ISO / prefix | Distinct ISO bytes, baseline | H5.3 before R01 | H5.3 after R01 | Physical source reads, before → after R01 |
+| --- | ---: | ---: | ---: | ---: |
+| 32 KiB / 64 KiB | 32,768 | 32,768 | 8 | 70 → 7 |
+| 32 KiB / 256 KiB | 32,768 | 32,768 | 8 | 262 → 7 |
+| 256 KiB / 64 KiB | 130,963 | 65,493 | 12 | 70 → 7 |
+| 256 KiB / 512 KiB | 262,144 | 262,144 | 8 | 519 → 7 |
+
+Each refined fixed-record fixture transfers 194 source bytes. Eight ISO
+bytes are recognition. In the 12-byte case, the four-byte declared-offset
+probe also lands inside the ISO. For the 32 KiB / 64 KiB fixture, the ISO
+occupies [65594, 98362), the relative probe is at 32880, and the fixed
+record occupies [98416, 98472).
+
+Two R01 compatibility cases still incurred payload-scale discovery. A displaced record
+with 96 extensible bytes and a prefixed ZIP32 directory separated from the
+EOCD by a 15-byte signature record each touched all 32,768 ISO bytes. The
+same extensible ZIP64 without a prefix touched eight. The ZIP32 gap without
+a prefix touched eleven, including the forward finder's three-byte overlap.
+The prefixed, abutting ZIP32 control touched eight. The fixed-record
+precedence decision applies only to ZIP64. The following admission rule now bounds both forward searches.
+
+The backwards comment search has a different bound. A literal false EOCD
+signature in the comment still selected the real directory. Comments of one,
+two and three bytes split the real signature across the first window
+boundary at each possible byte. All four cases selected `Game.iso` and
+touched at most 974 distinct ISO bytes for discovery and recognition combined.
+
+#### Metadata discovery boundary
+
+Retromount allows **1,024 bytes of speculative forward discovery per archive
+open**. This is the size of one upstream finder window. Each four-byte
+signature probe, 20-byte ZIP64 locator attempt, 56-byte ZIP64 header attempt
+and complete forward recovery interval draws from the same allowance. It
+counts requested bytes even when a previous read already buffered them.
+Neither a new footer candidate nor a retry after directory validation
+renews it. The separately bounded backwards comment search starts with 22
+bytes, then uses 1,024-byte windows with three bytes of overlap within the
+upstream comment tail. Reading a selected directory, declared extensible
+metadata and member recognition bytes is separate from forward discovery.
+
+ZIP32 tries the abutting directory. If it misses, a signature at the
+declared offset is the earliest possible match. Otherwise the entire
+interval from that offset up to the EOCD must fit. ZIP64 tries the declared
+record, then the adjacent fixed record. Its remaining interval runs from
+the declared record offset up to the physical locator. A fitting interval
+is read once and searched in ascending order. ZIP64 candidates are size
+checked and validated against the buffered bytes. If the interval exceeds
+the remaining budget, preparation stops before reading any of it. Skipping
+an earlier candidate could select a different directory.
+
+This intentionally excludes some valid prefixed archives with displaced
+extensible ZIP64 records or non-abutting ZIP32 directories. Several
+plausible footers in a comment can also exhaust the shared budget. The
+provider reports “metadata layout requires unsupported recovery scanning;
+repack the ZIP archive”. Repacking with ordinary contiguous metadata
+allows these inputs to be mounted.
+
+| Stored ISO / prefix | Layout | Inspect outcome | Physical source bytes / callbacks | ISO bytes transferred |
+| --- | --- | --- | ---: | ---: |
+| 32 KiB / 64 KiB or 256 KiB / 512 KiB | Displaced ZIP64, 96 extensible bytes | Unsupported | 102 / 4 | 0 |
+| Same sizes | ZIP32, 15-byte gap | Unsupported | 30 / 3 | 0 |
+| 32 KiB / 96 bytes | Displaced extensible ZIP64 | Prepared | 388 / 7 | 54 |
+| 32 KiB / 96 bytes | ZIP32 with gap | Prepared | 229 / 6 | 104 |
+| 32 KiB / 0 | Extensible ZIP64 at declared offset | Prepared | 286 / 8 | 8 |
+| 32 KiB / 0 | ZIP32 with gap at declared offset | Prepared | 118 / 6 | 8 |
+
+The installed gate also checks an exactly fitting ZIP32 recovery interval
+and the one-byte-over refusal, repeated footer candidates, first open and
+positioned reads. It exercises inspect, preview, configured preparation
+and mount refusal with an empty mountpoint. Five refused binds in the same
+provider are followed by four simultaneous index reservations and their
+release.
+
+#### Maintaining the vendored ZIP dependency
+
+The ZIP provider maintainer should compare the vendored version with published
+crate releases during dependency review and before a Retromount release.
+Review upstream security notices and RustSec entries for the Cargo package
+`zip` as they appear, including affected versions, enabled features and
+fixed versions. The repository's Cargo Dependabot configuration can update
+registry dependencies. The local path override needs an explicit source
+comparison. [Upstream releases](https://github.com/zip-rs/zip2/releases) ·
+[Upstream security advisories](https://github.com/zip-rs/zip2/security/advisories) ·
+[RustSec advisory database](https://rustsec.org/advisories/)
+
+For an applicable fix, record its advisory or upstream revision, review the
+diff against the published crate, and update or backport it with a fresh
+source checksum and test results. To retire the patch, verify that a
+published registry release supplies equivalent directory bounds, footer
+search costs, cumulative recovery limits and accepted candidate precedence. Run the physical-range,
+compatibility, malformed-archive, live ZIP and dependency-boundary gates
+against the unmodified release. Resolve any precedence difference explicitly.
+Then remove the path override, vendored tree and path-specific boundary
+exception, and restore the registry source and checksum in the lockfile.
 
 ## Obligations for H1 and subsequent decoders
 

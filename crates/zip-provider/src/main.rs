@@ -10,16 +10,17 @@ use retromount_protocol::native::{
 use std::{
     collections::HashMap,
     io::{self, Read, Seek, SeekFrom},
+    ops::Range,
     sync::{Arc, Mutex},
 };
-// A bounded window avoids a pipe round trip for each small header field.
-// Each operation has its own cursor(s) and one shared callback sequence.
+// Outside an explicitly selected region a miss fetches only the requested bytes.
 struct Cursor {
     call: Arc<Call>,
     len: u64,
     pos: u64,
     start: u64,
     bytes: Vec<u8>,
+    read_ahead: Range<u64>,
 }
 impl Cursor {
     fn new(call: &Arc<Call>, len: u64) -> Self {
@@ -29,6 +30,7 @@ impl Cursor {
             pos: 0,
             start: 0,
             bytes: Vec::new(),
+            read_ahead: 0..0,
         }
     }
 }
@@ -39,11 +41,14 @@ impl Read for Cursor {
             return Ok(0);
         }
         if self.pos < self.start || self.pos - self.start >= self.bytes.len() as u64 {
+            let count = if self.read_ahead.contains(&self.pos) {
+                self.read_ahead.end - self.pos
+            } else {
+                buf.len() as u64
+            };
+            let count = count.min(self.len - self.pos).min(MAX_READ as u64);
+            self.bytes = self.call.fetch(self.pos, count as usize)?;
             self.start = self.pos;
-            self.bytes = self.call.fetch(
-                self.start,
-                (self.len - self.start).min(MAX_READ as u64) as usize,
-            )?;
         }
         let data = &self.bytes[(self.pos - self.start) as usize..];
         let n = buf.len().min(data.len());

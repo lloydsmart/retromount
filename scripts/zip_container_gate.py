@@ -16,6 +16,7 @@ from basic_provider_gate import check_mount
 from cue_bin_gate import collection
 from frozen_host_gate import require
 from stage_dev import PROVIDERS, stage
+from zip_preparation_reads import check_preparation
 
 
 def must_fail_read(stream):
@@ -31,6 +32,7 @@ def run(work):
     prefix = work / "prefix"
     stage(prefix, timeout=600)
     host = prefix / "bin/retromount"
+    check_preparation(host, work)
     env = {"HOME": str(work), "XDG_DATA_HOME": str(work / "user"), "PATH": os.defpath,
            "RUST_LOG": "retromount::engine::mount=debug"}
     loose = work / "loose"
