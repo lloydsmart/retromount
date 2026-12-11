@@ -1,6 +1,6 @@
 # Architecture Boundaries
 
-This document describes the intended architectural boundaries of Retromount following Phase 3 consolidation, D-002 through D-005, Phase 4A FUSE implementation, Phase 4C policy introduction, and Phase 5 runtime plugin integration.
+These stage boundaries date from the Phase 3 consolidation. Phase 7 moved production format operations from host implementations to installed runtime providers. [H5 acceptance](../roadmap/phase7h5-registration-audit.md)
 
 ---
 
@@ -15,9 +15,7 @@ Retromount uses a single orchestration model based on the Phase 3 pipeline:
 5. Present (structure)
 6. Encode (materialization → VFS)
 
-All execution paths (preview, inspect, and configured/runtime execution) flow through this pipeline.
-
-There is no alternative orchestration path.
+Preview, inspect, configured views and mount share `Composer::prepare_path`. The host takes one inventory snapshot, brokers authority, validates semantic views, normalizes content, compiles the presentation, binds operations and publishes the VFS. [Composer](../../src/engine/components.rs) · [Pipeline](../../src/engine/pipeline.rs)
 
 ---
 
@@ -25,7 +23,7 @@ There is no alternative orchestration path.
 
 ### 1. Input
 
-Implemented in: `src/input`
+The host selects a source in `src/input` and binds an installed namespace operation.
 
 Responsible for:
 
@@ -36,8 +34,8 @@ Responsible for:
 Key components:
 
 * `InputSource`
-* `DirectoryInputSource`
-* `ZipInputSource`
+* `retromount.filesystem/namespace`
+* Installed container operations, including `retromount.zip/namespace`
 * `InputContent`
 * `SourceOrigin`
 * `source_resolver`
@@ -65,12 +63,12 @@ This stage answers:
 Responsible for:
 
 * determining what each input item might represent
-* selecting an appropriate decoding strategy
+* establishing a typed input identity from provider evidence and context
 
 Key components:
 
 * `InputIdentifier`
-* `BasicInputIdentifier`
+* `NativeIdentifier` and installed recognition operations
 
 This stage answers:
 
@@ -87,10 +85,11 @@ Responsible for:
 
 Key components:
 
-* `InputDecoder`
-* `BasicInputDecoder`
-* `CueDiscDecoder`
+* `TypedDecoder` binds an installed operation for the established identity and requested product
+* External decoders supply the semantic views and their backing grants
 * live `InputContent` and `ReaderHandle` capabilities
+
+Preparation uses bounded recognition, declared metadata and geometry. Readers transform payloads and validate conditional raw sectors on demand. [ADR-015](adr-015-host-brokered-content.md)
 
 Key optical-media types:
 
@@ -140,7 +139,7 @@ Responsible for:
 Key components:
 
 * `PresentationSpec`
-* `PresentationCompiler`
+* `PresentationPlan::compile`
 * `PresentationPlan`
 
 This stage answers:
@@ -178,18 +177,14 @@ Responsible for:
 * generating file contents (e.g. playlists)
 * applying representation-specific transformations
 
-Encoders may be:
-
-* built-in implementations (e.g. `BasicEncoder`)
-* runtime plugin-provided implementations (Phase 5)
+Phase 5 supported built-in and subprocess encoders. Installed native provider operations now supply every production encoding contract. The explicit IPC v1 encoder interface remains transitional until I3.
 
 Encoder selection is performed via **capability resolution**, based on the requirements expressed by the presentation layer.
 
 Key components:
 
-* `OutputEncoder`
-* `BasicEncoder`
-* Plugin-backed encoders (via plugin registry)
+* Installed encoder operation and its negotiated binding
+* Broker publication of validated artifact backings
 * `VfsFile`
 
 This stage answers:
@@ -266,7 +261,7 @@ Conflict resolution is applied when inserting entries into a namespace, not by t
 
 * Presenter defines structure and grouping
 * Expansion determines the set of output artifacts
-* Encoder selection is resolved via capability matching (built-in or plugin)
+* Encoder selection is resolved via capability matching against the bound view and installed operations
 * Policy determines naming and conflict behaviour
 
 Responsibilities remain strictly separated:
@@ -346,7 +341,7 @@ pub enum NormalizedContent {
 * decoder → `Vec<DecodedContent>`
 * normalizer → `Vec<NormalizedContent>`
 * presentation compiler → consumes `NormalizedContent`
-* encoder → consumes `NormalizedContent`
+* encoder → consumes the selected occurrence’s bound inputs
 
 Pre-normalized artifacts such as ROMs and discs are not visible beyond the normalization stage.
 

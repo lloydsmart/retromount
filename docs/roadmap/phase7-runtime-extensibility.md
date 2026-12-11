@@ -212,8 +212,11 @@ Strict optical intake checks whole-disc structure before grouping. Raw sector
 compatibility is checked during reads. Normal preview, inspect and mount
 prepare the metadata and reader bindings without scanning disc payloads.
 DuckStation retains track structure, sidecars and original native CHDs.
-H5 must audit this policy, and H4a remains a prerequisite for I3.
+H5 verified this policy. H4a remains a prerequisite for I3.
 [H4a acceptance, measurements and platform results](phase7h4a-optical-semantic-parity.md)
+
+The maintainer accepted H5 on 11 December 2026. Phase 7H is complete and I1
+is authorised following formal close-out. [H5 registration audit](phase7h5-registration-audit.md)
 
 ## 7I. Installed distribution, conformance and final cutover
 
@@ -222,6 +225,14 @@ H5 must audit this policy, and H4a remains a prerequisite for I3.
 | I1. Package the validated staging inventory | E3, H5 | Produce one complete Debian package and relocatable target archive. Check payload, modes, checksums, target/ABI and versions. Install in a clean environment or move the extracted prefix, change working directory and clear user roots. The documented inspect example and all four presentations work without checkout paths or extra flags. |
 | I2. Verify independent implementations and release behaviour | D3, E4, I1 | Publish language-independent wire and bundle documentation plus black-box conformance tests. Pass with an example provider independent of the Rust SDK. Repeat D3/E4 against the installed product. Compare preview, inspect, configured views, mount preparation and actual bytes from Linux FUSE on a capable runner. Check partial install, incompatible upgrade, removal, unmount and child cleanup. |
 | I3. End the transition | I2, H4a | Remove IPC v1 unless a documented external obligation has gone back to the maintainer. Test missing providers with explicit-roots-only discovery and a clean environment. Inventory still works, required operations fail with actionable diagnostics, and no built-in supplies them. Publish supported presentation schema versions separately. Optical semantic-view parity must be accepted before Phase 7 closes. |
+
+I1 must distribute the verified upstream ZIP MIT copyright and permission notice.
+
+H5 carried three open lifecycle obligations into I2:
+
+* Investigate dependency retirement affecting live readers and verify ownership through the last open descriptor.
+* Measure and validate probe and serving startup deadlines separately under representative load.
+* Exercise sustained installed-product unmount, process exit, resource settlement and child reaping, including the intermittent WSL2 teardown overrun.
 
 For I2, freeze the installed host and record its digest. Install local
 definitions for previously unknown container, input-format and platform IDs,

@@ -1,13 +1,13 @@
 # Architecture Docs
 
 This directory records the implemented pipeline, earlier architectural reviews
-and accepted design decisions. The current production format implementations run in
-the host alongside an optional v1 subprocess encoder path.
+and accepted design decisions. Installed runtime providers supply all production source, container, identification,
+decoding and encoding operations. The explicit IPC v1 encoder interface remains
+transitional until I3. [H5 acceptance](../roadmap/phase7h5-registration-audit.md)
 
 ## Accepted Phase 7 decisions
 
-The maintainer accepted these decisions at the close of Phase 7A. Implementation
-is planned in phases 7B–7I.
+The maintainer accepted these decisions at the close of Phase 7A. The roadmap tracks implementation through Phase 7I.
 
 * [ADR-014 — Runtime-first extensibility](adr-014-runtime-first-extensibility.md) defines the target roles and their relationship to ADR-006 through ADR-009.
 * [ADR-015 — Host-brokered content](adr-015-host-brokered-content.md) defines identity, grants, extents and reader ownership.
@@ -98,7 +98,11 @@ Retromount is built around a single, unified processing pipeline:
 
 Input → Identify → Decode (`DecodedContent`) → Normalize (`NormalizedContent`) → Present → Encode → VFS
 
-All execution modes (preview, inspect, and runtime) use this pipeline.
+Preview, inspect, configured views and mount share `Composer::prepare_path`.
+The host orchestrates the stages, brokers content authority, validates semantics,
+normalizes content, compiles declarative plans, resolves capabilities and publishes
+the VFS. Preparation reads metadata and bounded recognition bytes. Readers transform
+and validate requested payload ranges on demand. [ADR-015](adr-015-host-brokered-content.md)
 
 The VFS can be exposed to consumers via platform-specific adapters, including a Linux FUSE adapter.
 
@@ -116,7 +120,8 @@ The pipeline is the core abstraction of the system. Each stage has a clearly def
 
 ### Input sources
 
-Content is ingested via `InputSource` implementations, which are responsible for:
+The host selects the source from the path and installed catalogue. Filesystem
+and container provider operations supply its namespace and content handles for:
 
 * enumerating files and archive contents
 * abstracting over container formats (filesystem, ZIP, etc.)
@@ -164,7 +169,7 @@ Within that stage:
 
 Presentation specifications and encoders are composed through the runtime pipeline.
 
-Built-in flat and grouped specifications are selected through the presentation
+Installed flat and grouped specifications are selected through the presentation
 catalog, and configured views can choose a presentation independently of encoder
 capability resolution.
 
@@ -173,9 +178,9 @@ Together, they produce the final VFS tree exposed to consumers.
 Key components:
 
 * `PresentationSpec`
-* `PresentationCompiler`
+* `PresentationPlan::compile`
 * `PresentationPlan`
-* `BasicEncoder`
+* Installed encoder operations
 * `VfsDirectory`
 * `VfsFile`
 
