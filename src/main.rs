@@ -15,6 +15,7 @@ use retromount_protocol::native::contracts::{Contract, PlatformId};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 fn invalid(msg: impl Into<String>) -> RetromountError {
@@ -147,14 +148,48 @@ fn run_command(command: &OsString, input: &Path, args: &[OsString]) -> Result<()
         .map(load_plugin_registry)
         .transpose()?;
     if let Some(mount) = mount {
-        mount_session(
-            prepare_mount(input, reference, &composer, plugins.as_ref())?,
-            mount,
-        )
+        let result = prepare_mount(input, reference, &composer, plugins.as_ref())
+            .and_then(|session| mount_session(session, mount));
+        // Drain even on failure, preserving the original command error.
+        let cleanup = finish_mount();
+        result?;
+        let usage = cleanup?;
+        debug!(
+            target: "retromount::engine::mount",
+            "unmounted native resources leases={} exports={} slots={} bytes={} generations={}",
+            usage.leases, usage.exports, usage.slots, usage.bytes, usage.management_slots
+        );
+        Ok(())
     } else if command == "inspect" {
         inspect(input, json, reference, &composer, plugins.as_ref())
     } else {
         preview(input, reference, &composer, plugins.as_ref())
+    }
+}
+
+// FUSE can finish after returning EIO but before the cancelled worker has
+// released its reservation and the dispatcher has reaped its child. Only the
+// standalone CLI owns the whole process. A library mount may have live peers.
+fn finish_mount() -> Result<retromount::native::Usage, RetromountError> {
+    // Match the final settlement allowance in Session::shutdown. Dispatchers
+    // enforce their own cancellation grace and remain responsible for reaping.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let usage = retromount::native::host_usage();
+        if usage.slots == 0
+            && usage.management_slots == 0
+            && usage.bytes == 0
+            && usage.leases == 0
+            && usage.exports == 0
+        {
+            return Ok(usage);
+        }
+        if Instant::now() >= deadline {
+            return Err(invalid(format!(
+                "native mount cleanup timed out: {usage:?}"
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

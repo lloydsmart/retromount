@@ -105,6 +105,65 @@ fn independent_nested_readers_repeat_complete_sessions() {
     }
 }
 
+#[test]
+fn last_open_retains_the_published_chain_after_tree_and_session_drop() {
+    use retromount::core::vfs_reader::open_vfs_file;
+
+    let _serial = PROCESS_TEST.lock().unwrap();
+    for shared in [false, true] {
+        assert_clear(host_usage());
+        let temp = TempDir::new().unwrap();
+        let bundles = temp.path().join("providers");
+        let src = install(&bundles, "source", ID, "serve-offset-bytes");
+        let dec_id = if shared { ID } else { "fixture.decoder" };
+        let mut providers = vec![src.clone()];
+        if !shared {
+            providers.push(install(&bundles, "decoder", dec_id, "serve-log"));
+        }
+        let inv = discovery(&bundles).scan().unwrap();
+        let media = temp.path().join("media");
+        fs::create_dir(&media).unwrap();
+        fs::write(media.join("remote.dat"), []).unwrap();
+
+        let session = Session::new(&inv);
+        // decoded_chain has already revoked the original upstream grant.
+        let root = publish_remote(media, decoded_chain(&session, &inv, dec_id));
+        drop(session);
+        let file = root.find_file("remote.dat").unwrap();
+        let mut first = open_vfs_file(file).unwrap();
+        let mut last = open_vfs_file(file).unwrap();
+        drop(root);
+        let mut buf = [0; 31];
+        assert_eq!(first.read_at(HIGH, &mut buf).unwrap(), buf.len());
+        assert_eq!(buf.as_slice(), expected(HIGH, buf.len(), 0));
+        assert_eq!(host_usage().leases, 4);
+        drop(first);
+
+        let u = host_usage();
+        assert_eq!(
+            (u.leases, u.exports, u.management_slots),
+            (2, 2, providers.len())
+        );
+        for provider in &providers {
+            assert_eq!(events(provider, "released-export"), 0);
+        }
+        let reads = events(&src, "source-read");
+        assert_eq!(last.read_at(HIGH + 7, &mut buf).unwrap(), buf.len());
+        assert_eq!(buf.as_slice(), expected(HIGH + 7, buf.len(), 0));
+        assert!(events(&src, "source-read") > reads);
+        drop(last);
+        for provider in &providers {
+            reaped(provider);
+            assert_eq!(launches(provider).len(), 2);
+            assert_eq!(
+                events(provider, "released-export"),
+                if shared { 2 } else { 1 }
+            );
+        }
+        assert_clear(host_usage());
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a live Linux FUSE mount; run explicitly for the D3 gate"]

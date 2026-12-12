@@ -143,19 +143,7 @@ fn prepare_mount_session_from_presentation_with_normalization(
 
 #[cfg(target_os = "linux")]
 pub fn mount_session(session: MountSession, mountpoint: &Path) -> Result<(), RetromountError> {
-    RetromountFuseFs::new(session).mount(mountpoint)?;
-    if log::log_enabled!(log::Level::Debug) {
-        let usage = crate::native::host_usage();
-        log::debug!(
-            "unmounted native resources leases={} exports={} slots={} bytes={} generations={}",
-            usage.leases,
-            usage.exports,
-            usage.slots,
-            usage.bytes,
-            usage.management_slots
-        );
-    }
-    Ok(())
+    RetromountFuseFs::new(session).mount(mountpoint)
 }
 
 #[cfg(not(target_os = "linux"))]

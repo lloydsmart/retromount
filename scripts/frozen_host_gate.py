@@ -1,19 +1,21 @@
 """Phase 7E4. Run on Linux with /dev/fuse. Stdout is the JSON Lines evidence log."""
 
-from contextlib import contextmanager
-from hashlib import sha256
+import argparse
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory, TemporaryFile
 import time
 import zipapp
+from contextlib import contextmanager
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory, TemporaryFile
 
 from stage_dev import PROVIDERS, ROOT, build_binary, stage
+from verify_distribution import MANIFEST
 
 FIXTURES = ROOT / "tests/fixtures/e4"
 REP = "fixture.e4.two-sides"
@@ -44,12 +46,32 @@ def digest(path):
     return result.hexdigest()
 
 
+def installed_prefix(path):
+    """Use an already verified distribution. Never build or mutate this prefix."""
+    prefix = Path(path).resolve()
+    require(not prefix.is_relative_to(ROOT), "install the distribution outside the checkout")
+    files = json.loads((prefix / MANIFEST).read_text())["files"]
+    require("bin/retromount" in files, "distribution manifest lacks host")
+    for name, entry in files.items():
+        require(digest(prefix / name) == entry["sha256"], f"installed file changed: {name}")
+    return prefix
+
+
 def alive_group(pid):
     try:
         os.killpg(pid, 0)
     except ProcessLookupError:
         return False
     return True
+
+
+def mount_type(mountpoint):
+    # The gates create literal, space-free paths under /tmp. Avoid holding a
+    # reference to the mount during unmount by reading the kernel mount table.
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        if line.split()[4] == str(mountpoint):
+            return line.split(" - ")[1].split()[0]
+    return None
 
 
 @contextmanager
@@ -107,10 +129,11 @@ def install_bundle(work, provider_root, target, provider):
 
 
 class Gate:
-    def __init__(self, work):
+    def __init__(self, work, prefix=None):
         self.work = work
-        prefix = work / "stage"
-        stage(prefix, timeout=600)
+        if prefix is None:
+            prefix = work / "stage"
+            stage(prefix, timeout=600)
         self.host = prefix / "bin/retromount"
         stat = self.host.stat()
         self.identity = stat.st_dev, stat.st_ino, stat.st_mtime_ns
@@ -143,7 +166,7 @@ class Gate:
         actual = digest(self.host)
         stat = self.host.stat()
         require(actual == self.frozen and (stat.st_dev, stat.st_ino, stat.st_mtime_ns) == self.identity,
-                f"staged host changed at {label}: {actual}, expected {self.frozen}")
+                f"host changed at {label}: {actual}, expected {self.frozen}")
         record("digest", checkpoint=label, sha256=actual)
 
     def command(self, *args, error=None):
@@ -233,6 +256,16 @@ class Gate:
         self.processes("data only")
 
     def install(self, provider):
+        if provider == RUST:
+            # Development staging includes definitions for the fixture's other
+            # operations. An installed product deliberately omits these.
+            for name in ("inputs/synthetic-format.json", "representations/wrapped-bytes.json",
+                         "representations/primary-list.json"):
+                if not (self.standard / name).exists():
+                    destination = self.catalogue / name
+                    destination.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(ROOT / "crates/fixture-provider/catalog" / name, destination)
+                    self.checkpoint("install " + name)
         install_bundle(self.work, self.providers, self.target, provider)
         self.installed.append(provider)
         self.checkpoint("install " + provider)
@@ -264,11 +297,7 @@ class Gate:
         self.processes(label, served=[selected] if selected else [], rendered=selected)
 
     def mounted(self):
-        # The work directory is created with a literal, space-free prefix under /tmp.
-        for line in Path("/proc/self/mountinfo").read_text().splitlines():
-            if line.split()[4] == str(self.mountpoint):
-                return line.split(" - ")[1].split()[0]
-        return None
+        return mount_type(self.mountpoint)
 
     @contextmanager
     def mount_process(self, command):
@@ -341,6 +370,10 @@ class Gate:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--installed-prefix", type=installed_prefix,
+                        help="use a verified, relocated distribution instead of staging")
+    args = parser.parse_args()
     require(sys.platform == "linux", "the frozen-host gate requires Linux FUSE")
     signal.signal(signal.SIGTERM, lambda signum, _: sys.exit(128 + signum))
     with open("/dev/fuse", "rb", buffering=0):
@@ -348,4 +381,4 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="retromount-e4-", dir="/tmp") as directory:
         workdir = Path(directory).resolve()
         require(not workdir.is_relative_to(ROOT), "the staged installation must be outside the checkout")
-        Gate(workdir).run()
+        Gate(workdir, args.installed_prefix).run()
