@@ -1,21 +1,34 @@
 """Release-policy controls using only disposable repositories, keys and draft fixtures."""
 import contextlib
 import importlib.util
-import shutil
-import tarfile
 import json
 import os
+import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from distribution_sbom import sbom_serial
 import publish_release as publication
-from release_integrity import (BUNDLES, DEFINITIONS, EVIDENCE, TOOL_INPUTS, artifacts, checksums, committed_inputs,
-                               digest, exact, inventory, validate, workspace_digest)
+from distribution_sbom import sbom_serial
+from release_integrity import (
+    BUNDLES,
+    DEFINITIONS,
+    EVIDENCE,
+    TOOL_INPUTS,
+    artifacts,
+    checksums,
+    committed_inputs,
+    digest,
+    exact,
+    inventory,
+    validate,
+    workspace_digest,
+)
 from verify_distribution import MANIFEST
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,8 +81,8 @@ class TagPolicy(unittest.TestCase):
 
                 def check(ref, **overrides):
                     oid = command("git", "rev-parse", ref)
-                    args = dict(tag=ref, event_sha=commit, pushed_oid=oid, checked_commit=commit, main="main",
-                                key=ring, fingerprint=trusted)
+                    args = {"tag": ref, "event_sha": commit, "pushed_oid": oid, "checked_commit": commit, "main": "main",
+                            "key": ring, "fingerprint": trusted}
                     return auth.authorize(**{**args, **overrides})
 
                 command("git", "tag", "-u", trusted, "-m", "fixture", tag)
@@ -160,38 +173,222 @@ class AssetPolicy(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "compared build"):
             validate(self.dist, self.version, "0" * 40, False)
 
-    def test_draft_refuses_partial_conflicting_or_published_assets(self):
-        for name in BUNDLES | {EVIDENCE}:
-            (self.dist / name).write_text("fixture")
-        run, oid, commit = "42", "a" * 40, "b" * 40
-        tag = "v" + self.version
-        body = publication.release_notes(self.version, oid, commit, run)
-        marker = f"<!-- retromount {oid} {commit} run {run} -->"
-        self.assertTrue(body.endswith(marker))
-        for fragment in (self.names[2], self.names[3], "SHA256SUMS.sigstore.json",
+    def test_upload_uses_verified_id_and_regular_file(self):
+        path = self.dist / "asset+build"
+        path.write_text("fixture")
+        asset = {"id": 29, "name": path.name, "state": "uploaded"}
+        with patch.object(publication.subprocess, "check_output", return_value=json.dumps(asset)) as gh:
+            publication.upload(17, path)
+            gh.assert_called_once_with(["gh", "api",
+                                        f"https://uploads.github.com/{publication.API}/releases/17/assets?name=asset%2Bbuild",
+                                        "--method", "POST", "-H", "Content-Type: application/octet-stream",
+                                        "--input", str(path)])
+            gh.return_value = json.dumps({**asset, "name": "other"})
+            with self.assertRaisesRegex(ValueError, "upload response"):
+                publication.upload(17, path)
+
+    def test_remote_inventory_digest_and_download(self):
+        asset = {"id": 29, "name": self.sums.name, "state": "uploaded", "size": self.sums.stat().st_size,
+                 "digest": "sha256:" + digest(self.sums)}
+        names = {self.sums.name}
+        with (patch.object(publication, "pages") as pages, patch.object(publication.subprocess, "run") as download):
+            for updates in ({"name": "extra"}, {"state": "starter"}, {"size": 0}, {"digest": "sha256:" + "0" * 64}):
+                pages.return_value = [{**asset, **updates}]
+                with self.subTest(updates=updates), self.assertRaises(ValueError):
+                    publication.remote_assets(17, self.dist, names)
+            download.assert_not_called()
+            pages.return_value = [asset]
+            with self.assertRaisesRegex(ValueError, "Downloaded asset differs"):
+                publication.remote_assets(17, self.dist, names)
+            download.side_effect = lambda args, stdout, check: stdout.write(self.sums.read_bytes())
+            self.assertEqual(publication.remote_assets(17, self.dist, names), names)
+            pages.return_value = [asset, asset]
+            with self.assertRaisesRegex(ValueError, "Unexpected"):
+                publication.remote_assets(17, self.dist, names)
+
+    def test_malformed_pagination_is_not_an_empty_inventory(self):
+        with patch.object(publication, "api") as api:
+            for reply in (None, {}, [], [{}], [[None]]):
+                api.return_value = reply
+                with self.subTest(reply=reply), self.assertRaises(ValueError):
+                    publication.pages("releases")
+            api.return_value = [[]]
+            self.assertEqual(publication.pages("releases"), [])
+
+
+class DraftPolicy(unittest.TestCase):
+    def setUp(self):
+        self.dist = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.version, self.oid, self.commit, self.run_id = "1.2.3-rc.1", "a" * 40, "b" * 40, "42"
+        self.tag = "v" + self.version
+        self.body = publication.release_notes(self.version, self.oid, self.commit, self.run_id)
+        self.item = {"id": 17, "tag_name": self.tag, "target_commitish": self.commit,
+                     "draft": True, "body": self.body}
+        self.published = {**self.item, "draft": False, "immutable": True}
+        self.names = {*artifacts(self.version), "SHA256SUMS", EVIDENCE, *BUNDLES}
+        for name in self.names:
+            (self.dist / name).write_text(name)
+        self.tags = self.enterContext(patch.object(publication, "tag_check"))
+        self.pages = self.enterContext(patch.object(publication, "pages", return_value=[]))
+        self.api = self.enterContext(patch.object(publication, "api"))
+        self.assets = self.enterContext(patch.object(publication, "remote_assets", side_effect=[set(), self.names]))
+        self.upload = self.enterContext(patch.object(publication, "upload"))
+
+    def publish(self):
+        publication.publish(self.dist, self.version, self.oid, self.commit, self.run_id)
+
+    def test_create_uses_response_id_even_if_list_stays_empty(self):
+        self.api.side_effect = [self.item, self.item, self.item, self.published]
+        self.publish()
+        self.pages.assert_called_once_with("releases")
+        self.assertEqual(self.tags.call_args_list, [call(self.tag, self.oid, self.commit)] * 3)
+        self.assertEqual(self.api.call_args_list, [
+            call("releases", "--method", "POST", "-f", "tag_name=" + self.tag,
+                 "-f", "target_commitish=" + self.commit, "-f", "name=" + self.tag,
+                 "-f", "body=" + self.body, "-F", "draft=true"),
+            call("releases/17"), call("releases/17"),
+            call("releases/17", "--method", "PATCH", "-F", "draft=false")])
+        self.assertEqual(self.upload.call_args_list, [call(17, self.dist / name) for name in sorted(self.names)])
+
+    def test_resume_empty_or_partial_draft_without_creation(self):
+        self.pages.return_value = [self.item]
+        for existing in (set(), {"SHA256SUMS", "SHA256SUMS.sigstore.json"}):
+            with self.subTest(existing=existing):
+                self.api.reset_mock()
+                self.upload.reset_mock()
+                self.api.side_effect = [self.item, self.item, self.published]
+                self.assets.side_effect = [existing, self.names]
+                self.publish()
+                self.assertEqual(self.api.call_args_list, [call("releases/17"), call("releases/17"),
+                                                          call("releases/17", "--method", "PATCH", "-F", "draft=false")])
+                self.assertEqual(self.upload.call_args_list,
+                                 [call(17, self.dist / name) for name in sorted(self.names - existing)])
+
+    def test_tag_changed_during_discovery(self):
+        self.tags.side_effect = [None, ValueError("Tag target differs")]
+        with self.assertRaisesRegex(ValueError, "Tag target"):
+            self.publish()
+        self.api.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_ambiguous_or_published_release(self):
+        for listed in ([self.item, self.item], [self.published], [{**self.item, "id": None}], [{"tag_name": None}]):
+            with self.subTest(listed=listed), self.assertRaises(ValueError):
+                self.pages.return_value = listed
+                self.publish()
+        self.api.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_uncertain_creation_or_failed_read_never_retries(self):
+        for replies in ([ConnectionError()], [self.item, ConnectionError()]):
+            self.api.reset_mock()
+            self.api.side_effect = replies
+            with self.assertRaises(ConnectionError):
+                self.publish()
+            self.assertEqual(self.api.call_count, len(replies))
+            self.assertEqual(sum("POST" in c.args for c in self.api.call_args_list), 1)
+        self.assertEqual(self.pages.call_count, 2)
+        self.upload.assert_not_called()
+
+    def test_invalid_create_response(self):
+        for response in (None, [], {}, *({**self.item, "id": i} for i in (None, "17", True, 1.5, 0, -1))):
+            self.api.reset_mock()
+            self.api.return_value = response
+            with self.subTest(response=response), self.assertRaisesRegex(ValueError, "GitHub ID"):
+                self.publish()
+            self.api.assert_called_once()
+        self.upload.assert_not_called()
+
+    def test_modified_metadata_by_id_prevents_upload(self):
+        source, sbom = artifacts(self.version)[2:]
+        marker = f"<!-- retromount {self.oid} {self.commit} run {self.run_id} -->"
+        self.assertTrue(self.body.endswith(marker))
+        for fragment in (source, sbom, "SHA256SUMS.sigstore.json",
                          "#obtain-and-rebuild-the-corresponding-source", "#verify-the-sbom-and-build-provenance"):
-            self.assertIn(fragment, body)
-        item = {"id": 1, "tag_name": tag, "target_commitish": commit, "draft": True,
-                "body": body}
-        with (patch.object(publication, "tag_check"), patch.object(publication, "pages", return_value=[item]),
-              patch.object(publication, "api", return_value=item) as api,
-              patch.object(publication.subprocess, "run") as upload,
-              patch.object(publication, "remote_assets", side_effect=[set(), set()])):
-            with self.assertRaisesRegex(ValueError, "Incomplete"):
-                publication.publish(self.dist, self.version, oid, commit, run)
-            self.assertEqual(upload.call_count, 9)
-            self.assertFalse(any("PATCH" in c.args for c in api.call_args_list))
-            for updates in ({"draft": False}, {"body": body.replace(self.names[2], "wrong-source.tar.gz")},
-                            {"body": f"Signed release {tag}.\n\n{marker}"}, {"body": body.replace("run 42", "run 43")}):
-                api.return_value = {**item, **updates}
-                with self.assertRaisesRegex(ValueError, "different transaction"):
-                    publication.publish(self.dist, self.version, oid, commit, run)
-            self.assertEqual(upload.call_count, 9)
-            self.assertFalse(any("PATCH" in c.args for c in api.call_args_list))
-        asset = {"name": "SHA256SUMS", "state": "uploaded", "size": self.sums.stat().st_size,
-                 "digest": "sha256:" + "0" * 64}
-        with patch.object(publication, "pages", return_value=[asset]), self.assertRaisesRegex(ValueError, "Conflicting"):
-            publication.remote_assets(1, self.dist, {"SHA256SUMS"})
+            self.assertIn(fragment, self.body)
+        for listed in ([], [self.item]):
+            self.pages.return_value = listed
+            for updates in ({"id": 18}, {"draft": False}, {"draft": "false"}, {"tag_name": "v9.9.9"},
+                            {"target_commitish": "c" * 40}, {"body": self.body.replace(source, "wrong-source.tar.gz")},
+                            {"body": f"Signed release {self.tag}.\n\n{marker}"},
+                            {"body": self.body.replace("run 42", "run 43")}):
+                self.api.side_effect = ([] if listed else [self.item]) + [{**self.item, **updates}]
+                with self.subTest(resume=bool(listed), updates=updates), self.assertRaisesRegex(ValueError, "transaction"):
+                    self.publish()
+        self.assets.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_incomplete_assets_or_late_edit_prevent_publication(self):
+        self.pages.return_value = [self.item]
+        self.api.return_value = self.item
+        self.assets.side_effect = [set(), set()]
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.publish()
+        self.assertEqual(self.upload.call_count, 9)
+        self.api.side_effect = [self.item, {**self.item, "body": self.body + " "}]
+        self.assets.side_effect = [self.names, self.names]
+        with self.assertRaisesRegex(ValueError, "transaction"):
+            self.publish()
+        self.assertFalse(any("PATCH" in c.args for c in self.api.call_args_list))
+
+
+class AuditPolicy(unittest.TestCase):
+    def setUp(self):
+        # Give a temporary copy of the download step a local, hash-pinned test archive.
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script = (ROOT / "scripts/release-policy/audit.sh").read_text()
+        tool = re.search(r"^tool=(.+)$", script, re.MULTILINE)[1]
+        archive = self.root / (tool + ".tgz")
+        stub = self.root / "cargo-audit"
+        stub.write_text("""#!/usr/bin/env python3
+import json, os, sys, tomllib
+from pathlib import Path
+args = sys.argv[1:]
+lock = Path(args[args.index("--file") + 1])
+packages = tomllib.loads(lock.read_text())["package"]
+zip_pkg, = [p for p in packages if p["name"] == "zip"]
+with open(os.environ["TRACE"], "a") as trace:
+    print(json.dumps([lock.name, args, zip_pkg]), file=trace)
+if lock.name == os.environ.get("INCOMPLETE"):
+    print("error: couldn't check if the package is yanked", file=sys.stderr)
+print(os.environ["REPORT"])
+""")
+        stub.chmod(0o755)
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(stub, tool + "/cargo-audit")
+        script = re.sub(r"^url=.+$", "url=" + self.root.as_uri(), script, flags=re.MULTILINE)
+        self.script = re.sub(r"(?<=echo \")[a-f0-9]{64}", digest(archive), script)
+
+    def audit(self, warnings, incomplete=""):
+        trace = self.root / "trace"
+        trace.write_text("")
+        report = json.dumps({"vulnerabilities": {"found": False}, "warnings": warnings})
+        result = subprocess.run(["bash", "-c", self.script], cwd=ROOT, text=True, capture_output=True, check=False,
+                                env={**os.environ, "TRACE": str(trace), "REPORT": report, "INCOMPLETE": incomplete})
+        first, second = map(json.loads, trace.read_text().splitlines())
+        self.assertEqual([first[0], second[0]], ["ancestor.lock", "Cargo.lock"])
+        self.assertNotIn("--no-fetch", first[1])
+        self.assertIn("--no-fetch", second[1])
+        self.assertEqual(first[1][first[1].index("--db") + 1], second[1][second[1].index("--db") + 1])
+        self.assertEqual(first[2], {**second[2], "source": "registry+https://github.com/rust-lang/crates.io-index",
+                                    "checksum": "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"})
+        self.assertNotIn("source", second[2])
+        return result
+
+    def test_incomplete_lookup_despite_zero_exit(self):
+        for lock in ("ancestor.lock", "Cargo.lock"):
+            with self.subTest(lock=lock):
+                result = self.audit({}, incomplete=lock)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("couldn't check", result.stderr)
+
+    def test_only_reviewed_maintenance_warning_passes(self):
+        warning = {"kind": "unmaintained", "advisory": {"id": "RUSTSEC-2024-0449"},
+                   "package": {"name": "unsafe-libyaml", "version": "0.2.11"}}
+        result = self.audit({"unmaintained": [warning]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("RUSTSEC-2024-0449"), 2)
+        self.assertNotEqual(self.audit({"yanked": [{"kind": "yanked"}]}).returncode, 0)
 
 
 class SourcePolicy(unittest.TestCase):

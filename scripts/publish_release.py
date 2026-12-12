@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
 from release_integrity import BUNDLES, EVIDENCE, artifacts, digest, exact, require
 
@@ -18,7 +19,17 @@ def api(path, *args):
 
 
 def pages(path):
-    return [item for page in api(path, "--paginate", "--slurp") for item in page]
+    result = api(path, "--paginate", "--slurp")
+    require(isinstance(result, list) and result and all(isinstance(page, list) for page in result)
+            and all(isinstance(item, dict) for page in result for item in page),
+            f"Invalid paginated response for {path}")
+    return [item for page in result for item in page]
+
+
+def numeric_id(item):
+    value = item.get("id") if isinstance(item, dict) else None
+    require(type(value) is int and value > 0, "Missing or invalid GitHub ID")
+    return value
 
 
 def tag_check(tag, oid, commit):
@@ -37,12 +48,21 @@ def remote_assets(release_id, directory, names):
         require(asset["size"] == (directory / name).stat().st_size and asset["digest"] == "sha256:" + expected,
                 f"Conflicting draft asset: {name}")
         with tempfile.TemporaryFile() as data:
-            subprocess.run(["gh", "api", f"{API}/releases/assets/{asset['id']}", "-H",
+            subprocess.run(["gh", "api", f"{API}/releases/assets/{numeric_id(asset)}", "-H",
                             "Accept: application/octet-stream"], stdout=data, check=True)
             data.seek(0)
             require(hashlib.file_digest(data, "sha256").hexdigest() == expected, f"Downloaded asset differs: {name}")
         seen.add(name)
     return seen
+
+
+def upload(release_id, path):
+    # Keep the write bound to the verified draft, without resolving the tag again.
+    url = f"https://uploads.github.com/{API}/releases/{release_id}/assets?name={quote(path.name)}"
+    asset = json.loads(subprocess.check_output(["gh", "api", url, "--method", "POST", "-H",
+                                               "Content-Type: application/octet-stream", "--input", str(path)]))
+    numeric_id(asset)
+    require(asset["name"] == path.name and asset["state"] == "uploaded", "Unexpected upload response")
 
 
 def release_notes(version, oid, commit, run_id):
@@ -70,30 +90,36 @@ def publish(directory, version, oid, commit, run_id):
     tag = "v" + version
     body = release_notes(version, oid, commit, run_id)
     tag_check(tag, oid, commit)
-    matches = [r for r in pages("releases") if r["tag_name"] == tag]
+    releases = pages("releases")
+    require(all(isinstance(r.get("tag_name"), str) and r["tag_name"] for r in releases), "Invalid release list")
+    matches = [r for r in releases if r["tag_name"] == tag]
     require(len(matches) <= 1, "Ambiguous releases for tag")
     if matches:
         release = matches[0]
     else:
-        subprocess.run(["gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
-                        "--target", commit, "--title", tag, "--notes", body], check=True)
-        release, = [r for r in pages("releases") if r["tag_name"] == tag]
-    release_id = release["id"]
+        # Recheck immediately before creation. Never retry a POST with an uncertain outcome.
+        tag_check(tag, oid, commit)
+        release = api("releases", "--method", "POST", "-f", "tag_name=" + tag,
+                      "-f", "target_commitish=" + commit, "-f", "name=" + tag,
+                      "-f", "body=" + body, "-F", "draft=true")
+    release_id = numeric_id(release)
 
-    def check_draft():
-        item = api(f"releases/{release_id}")
-        require(item["draft"] and item["tag_name"] == tag and item["target_commitish"] == commit
-                and item["body"] == body, "Existing release is published or belongs to a different transaction")
+    def check_draft(item):
+        require(numeric_id(item) == release_id and item.get("draft") is True and item.get("tag_name") == tag
+                and item.get("target_commitish") == commit and item.get("body") == body,
+                "Existing release is published or belongs to a different transaction")
 
-    check_draft()
+    check_draft(release)
+    check_draft(api(f"releases/{release_id}"))
     attached = remote_assets(release_id, directory, names)
     for name in sorted(names - attached):
-        subprocess.run(["gh", "release", "upload", tag, str(directory / name), "--repo", REPO], check=True)
-    check_draft()
+        upload(release_id, directory / name)
     require(remote_assets(release_id, directory, names) == names, "Incomplete remote asset set")
+    check_draft(api(f"releases/{release_id}"))
     tag_check(tag, oid, commit)
     result = api(f"releases/{release_id}", "--method", "PATCH", "-F", "draft=false")
-    require(not result["draft"] and result["immutable"] and result["tag_name"] == tag,
+    require(numeric_id(result) == release_id and result["draft"] is False and result["immutable"] is True
+            and result["tag_name"] == tag,
             "Published release did not report the expected immutable state")
 
 

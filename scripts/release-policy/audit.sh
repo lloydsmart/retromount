@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Audit the real lock and the registry ancestor of the modified path dependency.
+# Audit the registry ancestor of the modified path dependency and the real lock.
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -23,7 +23,33 @@ Path(sys.argv[1]).write_text(lock.replace(identity, identity +
     'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
     'checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"\n'))
 PY
+scan_lock() {
+    local lock=$1
+    shift
+    echo "Auditing $lock"
+    # 0.23.0 can exit successfully after a registry lookup error. In JSON
+    # mode the advisory report goes to stdout and lookup errors to stderr.
+    "$work/$tool/cargo-audit" audit --json --color never --db "$work/advisory-db" --file "$lock" "$@" \
+        >"$work/report.json" 2>"$work/diagnostics" || rc=1
+    cat "$work/report.json"
+    if [[ -s $work/diagnostics ]]; then
+        cat "$work/diagnostics" >&2
+        echo "Incomplete audit of $lock" >&2
+        rc=1
+    fi
+    if ! jq -se 'length == 1 and (.[0] |
+        .vulnerabilities.found == false and
+        (.warnings | type == "object") and
+        all(.warnings[][];
+            .kind == "unmaintained" and .advisory.id == "RUSTSEC-2024-0449" and
+            .package.name == "unsafe-libyaml" and .package.version == "0.2.11"))' "$work/report.json" >/dev/null; then
+        echo "Invalid audit report or unaccepted finding in $lock" >&2
+        rc=1
+    fi
+}
+
+# Populate the registry cache for ZIP before reusing the same database offline.
 rc=0
-"$work/$tool/cargo-audit" audit --file Cargo.lock || rc=1
-"$work/$tool/cargo-audit" audit --no-fetch --file "$work/ancestor.lock" || rc=1
+scan_lock "$work/ancestor.lock"
+scan_lock Cargo.lock --no-fetch
 exit "$rc"
