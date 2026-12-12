@@ -1,8 +1,10 @@
 # Phase 7I.1 installed distribution
 
 Issue #233 starts at the H5 acceptance merge
-`ccff002692f20a7851d5679540ce19edb2fd16ad`. Maintainer review and hosted
-PR checks are pending. [Issue #233](https://github.com/lloydsmart/retromount/issues/233) ·
+`ccff002692f20a7851d5679540ce19edb2fd16ad`. See the
+[I1 acceptance record](#i1-acceptance-record) for the integrated implementation,
+qualified hosted rehearsal and proposed policy corrections.
+[Issue #233](https://github.com/lloydsmart/retromount/issues/233) ·
 [ADR-019](../architecture/adr-019-provider-discovery-and-distribution.md)
 
 ## Payload and build
@@ -336,14 +338,7 @@ publishing. GitHub provides separate draft verification and publish calls.
 [Publication implementation](../../scripts/publish_release.py) ·
 [GitHub release API](https://docs.github.com/en/rest/releases/releases)
 
-### Repository controls and hosted rehearsal
-
-Read-only inspection on 11 December 2026 showed immutable releases enabled
-at repository level, with owner enforcement off. Both branches require
-signed commits. On `main` the required-check list was empty, administrator
-enforcement was off and zero approving reviews were required. The repository
-had no rulesets or deployment environments. The retired legacy tag-protection
-endpoint returned HTTP 404.
+### Repository controls and rehearsal procedure
 
 The following controls are mandatory prerequisites for tag-triggered releases.
 
@@ -378,9 +373,10 @@ The following controls are mandatory prerequisites for tag-triggered releases.
 
 The repository runs CodeQL for Rust and Actions and daily Dependabot updates
 for Cargo and Actions. The pre-merge security policy calls for Cargo audit.
-Path dependencies can escape registry advisory matching. The release job audits
-the real lock, then repeats the audit against the same database with the single
-modified ZIP 9.9.0 path entry mapped to its reviewed registry ancestor. This
+Path dependencies can escape registry advisory matching. The release job first
+audits a copy of the lock with only the modified ZIP 9.9.0 path entry mapped
+to its reviewed registry ancestor. It then audits the actual `Cargo.lock`
+with the same advisory database and fetching disabled. This
 covers upstream advisories by version. Local modifications still require code
 review and tests. The R03 audit blocked ctutils 0.4.2 under RUSTSEC-2026-0385.
 The targeted update to 0.4.9 clears that finding in both scans.
@@ -392,3 +388,74 @@ Maintainer dependency review and a successful fresh audit are prerequisites
 to signing.
 [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0385.html) ·
 [ZIP source review](phase7h5-registration-audit.md)
+
+## I1 acceptance record
+
+**12 December 2026.** [PR #270](https://github.com/lloydsmart/retromount/pull/270)
+integrated the reproducible Linux packages, corresponding source, SBOM and
+authenticated release workflow into `develop` at
+[`dcdf054931ba838bafc0c55b23e24a3f3b4cb177`](https://github.com/lloydsmart/retromount/commit/dcdf054931ba838bafc0c55b23e24a3f3b4cb177).
+I1-R04 is accepted with the qualification below. I1-R05 awaits review.
+The rehearsal used a separate repository, key and workflow identity.
+Production publication and the decision on #233 remain with the maintainer.
+
+### Production protections
+
+The 11 December production read-backs showed repository-level immutable
+releases enabled without owner enforcement. Protected `main` requires signed
+commits, resolved conversations and up-to-date packaging and CodeQL checks
+for Actions and Rust, including for administrators. Only the maintainer can
+create `v*` tags. Updates and deletions have no bypass. Both
+`release-signing` and `release-publication` accept only `v*` tags and require
+the maintainer, with administrative bypass disabled. **Approval is not
+independent.** Self-review is allowed and the branch requires zero approving
+reviews. Recheck immutability before each publication approval.
+
+### I1-R04 hosted observations
+
+[Fixture PR packaging](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48877727462)
+used read-only permissions and triggered no release deployments. The
+[positive run](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48890839519)
+distinguished the annotated tag object from its peeled commit. Independent
+builds matched across 61 installed files and five distribution files.
+Protected signing authenticated the manifest with GitHub OIDC, six SLSA
+subjects and both CycloneDX subjects. The SBOM predicate matched the file.
+
+| Fixture | Outcome |
+| --- | --- |
+| [v0.0.950](https://github.com/lloydsmart/retromount-release-rehearsal/releases/tag/v0.0.950) | The immediate post-create list missed the draft. Delayed visibility remains a hypothesis. [Attempt 2](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48890839519/attempts/2) reused the authenticated artifact and published all nine files on empty draft 479020129. |
+| [v0.0.951](https://github.com/lloydsmart/retromount-release-rehearsal/releases/tag/v0.0.951) | After a deliberate interruption, the [same-run retry](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48910981980/attempts/2) verified and kept two uploads, added seven and published draft 479354196. Further publication was refused. |
+| v0.0.941–945 | Authorisation refused lightweight, unsigned, wrong-signer, version-mismatched and [off-main](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48890804920) tags. |
+| v0.0.946–948 | [Build mismatch](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48890815420), [damaged installation](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48890823893) and [vulnerable graph](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48890832273) each blocked signing and publication. |
+| v0.0.952–953 and replacements | HTTP 400 during fixture setup left two empty drafts. Replacement runs rejected an [unexpected asset](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48972621930) and a [same-size digest conflict](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48972626928). |
+| [v0.0.954](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48910962581) and [v0.0.955](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48910971542) | Both modified drafts were refused. GitHub also changed both REST tag names, so the earlier tag check failed. Only paired **local** replays holding the tag and target fixed isolated the edited directions and foreign run marker. |
+
+Recipients verified all nine assets from each immutable release. The full
+v0.0.950 exercise covered archive relocation, Debian installation, source
+verification and an offline rebuild matching all five files. Production
+identity checks rejected the fixture signature and both attestations.
+
+### I1-R05 local regression evidence
+
+The [publisher](../../scripts/publish_release.py) checks the live tag and
+commit immediately before a single creation request. It uses the returned
+positive integer ID for reads, uploads and publication. Both new and resumed
+drafts must match the tag, target and complete notes including the run marker.
+Reconcile an uncertain creation before retrying the failed job. The fixture
+used the creation response from v0.0.951 onward. The final ID-bound uploads
+and stricter response checks have local coverage only.
+
+The [hosted audit](https://github.com/lloydsmart/retromount-release-rehearsal/actions/runs/48890839519/job/150360063937)
+used the original order. Locally, cargo-audit 0.23.0 reproduced the ZIP
+lookup error with exit 0. The [corrected gate](../../scripts/release-policy/audit.sh)
+rejects diagnostics alongside the JSON report, auditor failures and findings
+outside the accepted unsafe-libyaml 0.2.11 warning (RUSTSEC-2024-0449).
+With the registry ancestor first, a cold cache resolved ZIP 9.9.0, its
+reviewed checksum and `yanked=false`. Both 189-package scans retained that
+one warning and both rejected the pre-#270 lock for ctutils 0.4.2
+(RUSTSEC-2026-0385). Restoring the old order in a local control failed the
+new gate despite two vulnerability-free reports.
+
+All 20 [policy tests](../../scripts/test_release_policy.py) passed. The R05
+packaging check uses the working tree and qualified Rust 1.100.1 builder.
+No production tag or hosted R05 release was exercised.
