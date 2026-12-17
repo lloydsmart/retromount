@@ -30,7 +30,7 @@ env_logger = "0.11.10"
 thiserror = "2.0"                                        # For custom error types
 
 [target.'cfg(target_os = "linux")'.dependencies]
-fuser = "0.19"
+fuser = "0.20"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
