@@ -34,9 +34,10 @@ bitflags cfg-if cfg_aliases equivalent hashbrown indexmap libc log memchr nix pk
 proc-macro2 quote rustversion syn unicode-ident windows-link windows-sys
 adler2 aes block-buffer bumpalo bzip2 cc cipher cmov const-oid constant_time_eq cpubits
 cpufeatures crc32fast crypto-common ctutils deflate64 deranged digest find-msvc-tools
-flate2 getrandom hmac hybrid-array inout jobserver js-sys libbz2-rs-sys lzma-rust2
-miniz_oxide num-conv once_cell pbkdf2 powerfmt ppmd-rust r-efi sha1 sha2 shlex
-simd-adler32 time time-core typed-path typenum wasip2 wasip3 wasm-bindgen
+flate2 futures-core futures-task futures-util getrandom hmac hybrid-array inout
+jobserver js-sys libbz2-rs-sys lzma-rust2 miniz_oxide num-conv once_cell pbkdf2
+pin-project-lite powerfmt ppmd-rust r-efi sha1 sha2 shlex simd-adler32 slab
+time time-core tokio typed-path typenum wasip2 wasip3 wasm-bindgen
 wasm-bindgen-macro wasm-bindgen-macro-support wasm-bindgen-shared wit-bindgen zeroize
 zeroize_derive zip zlib-rs zopfli zstd zstd-safe zstd-sys
 """
